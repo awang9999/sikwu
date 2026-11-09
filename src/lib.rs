@@ -14,5 +14,6 @@
 )]
 #![deny(unsafe_code)]
 
+pub mod hand;
 pub mod tile;
 pub mod wall;
