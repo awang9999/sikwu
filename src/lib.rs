@@ -4,7 +4,7 @@
 //! game and is driven by commands from player clients; a game is a pure
 //! function of the ruleset, the caller-supplied wall, and the command
 //! stream — no RNG, I/O, or threads inside the crate. The high-level
-//! design lives in [docs/architecture.md](docs/architecture.md).
+//! design lives in <https://github.com/awang9999/sikwu/blob/main/docs/architecture.md>.
 #![warn(
     missing_docs,
     clippy::all,
