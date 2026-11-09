@@ -1,0 +1,15 @@
+//! sikwu is a deterministic, command-driven engine for Hong Kong
+//! (Cantonese) mahjong on the full 144-tile set (136 playable tiles plus
+//! 8 flower/season bonus tiles). It holds the authoritative state of a
+//! game and is driven by commands from player clients; a game is a pure
+//! function of the ruleset, the caller-supplied wall, and the command
+//! stream — no RNG, I/O, or threads inside the crate. The high-level
+//! design lives in [docs/architecture.md](docs/architecture.md).
+#![warn(
+    missing_docs,
+    clippy::all,
+    clippy::perf,
+    clippy::style,
+    clippy::correctness
+)]
+#![deny(unsafe_code)]
