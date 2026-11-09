@@ -35,9 +35,20 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: Epic 1 — Foundations (T1.1.1 tile, T1.2.1 wall, T1.3.1 hand,
-  T1.3.2 meld, T1.3.3 rules)
-  - implementer: starting
+- Current task: PAUSED (machine shutdown requested by human).
+  - Epic 1 state on resume:
+    * Pass A DONE + verified green: T1.1.1 tile (9b2dd3f), T1.2.1 wall
+      (2b8ef45), T1.3.1 hand (e2086b4). 34 tests, clippy 0, fmt clean.
+      No questions escalated; local assumptions recorded in pass A report.
+    * Pass B (T1.3.2 meld + T1.3.3 rules): subagent impl-E1b-meld-rules was
+      interrupted at shutdown with NO files landed (working tree clean).
+      A late completion/failure message from it may still arrive — ignore
+      unless it reports commits, in which case re-check `git log` first.
+    * On resume: re-run pass B with the same brief (meld + rules, 2 commits),
+      then run the ONE review cycle over the whole Epic 1 range with BOTH
+      the principal reviewer and the Mahjong Domain Expert (tiles/hand/rules
+      surface) — see the brief already prepared in this session.
+  - note: first impl attempt died at spawn (context size) — keep briefs lean
 - Open questions (from the architecture proposal, `docs/architecture.md` §16):
   - [Q1] (architecture, orchestrator, —) Which published HK fan table is canonical? Context: published tables differ (seven pairs standard or not; nine gates; all-flowers 2 faan vs 1 each; HKMA 10-faan cap vs 13). Assumption: the Wikipedia "Hong Kong mahjong scoring rules" table as written in architecture.md §9, HKMA differences behind Ruleset flags (seven pairs on, cap 13).
   - [Q2] (architecture, orchestrator, —) Dead wall size for a 144-tile wall? Context: 14 is the common convention; some tables use 13+1. Assumption: 14, configurable via `Ruleset::dead_wall`.
