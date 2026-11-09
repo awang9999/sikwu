@@ -15,3 +15,4 @@
 #![deny(unsafe_code)]
 
 pub mod tile;
+pub mod wall;
