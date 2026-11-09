@@ -16,10 +16,13 @@ project and the domain; open items are marked **DECISION**.
 
 ## Toolchain
 
-- Rust + cargo. Baseline bar once code lands: `cargo build`, `cargo test`,
-  `cargo clippy` (zero warnings), `cargo fmt`. Lint strictness (which
-  `#![warn(...)]` groups) will be pinned here when the first crate lands —
-  see `docs/orchestration_notes.md`.
+- Rust + cargo. Pinned (T0.1.1): rustc >= 1.85, edition 2024.
+- Verification bar (every task): `cargo build`, `cargo test`,
+  `cargo clippy --all-targets` (zero warnings), `cargo fmt --check`, and
+  `cargo doc --no-deps` clean.
+- Lint strictness — pinned in `src/lib.rs` (T0.1.1):
+  `#![warn(missing_docs, clippy::all, clippy::perf, clippy::style,
+  clippy::correctness)]` plus `#![deny(unsafe_code)]`.
 
 ## Domain glossary (general Mahjong, not project decisions)
 

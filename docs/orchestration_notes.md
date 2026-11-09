@@ -17,9 +17,12 @@ directory is the `sikwu` Rust Mahjong engine (MIT).
   (`QUESTION_BIAS`, `MAX_REVIEW_CYCLES`). Critical decisions percolate up
   as questions and are batched in the open-questions register below, so
   the human answers them all in one place.
-- Verification bar: `cargo build`, `cargo test`, `cargo clippy` (zero
-  warnings), `cargo fmt`. Once the first crate lands, pin the exact
-  `#![warn(...)]` lint groups here and in `docs/project_context.md`.
+- Verification bar: `cargo build`, `cargo test`, `cargo clippy
+  --all-targets` (zero warnings), `cargo fmt --check`, `cargo doc
+  --no-deps`. Pinned (T0.1.1): toolchain rustc >= 1.85, edition 2024;
+  `src/lib.rs` carries `#![warn(missing_docs, clippy::all, clippy::perf,
+  clippy::style, clippy::correctness)]` + `#![deny(unsafe_code)]` — also
+  recorded in `docs/project_context.md`.
 - Design decisions 1–5 (ruleset, scope, determinism, testing, crate layout)
   are resolved in `docs/architecture.md` §2; remaining open questions are
   registered above (Q1–Q7). Answer them before non-trivial implementation
