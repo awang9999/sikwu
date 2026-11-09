@@ -35,8 +35,10 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: (none)
-- Rejection count: —
+- Current task: T0.1.1 — Crate scaffolding and lint bar (Epic 0)
+  - implementer: done (commits 0572264, 014c47f, a162dc4) — completion report clean,
+    all local assumptions, no questions escalated
+  - next: principal review of those commits
 - Open questions (from the architecture proposal, `docs/architecture.md` §16):
   - [Q1] (architecture, orchestrator, —) Which published HK fan table is canonical? Context: published tables differ (seven pairs standard or not; nine gates; all-flowers 2 faan vs 1 each; HKMA 10-faan cap vs 13). Assumption: the Wikipedia "Hong Kong mahjong scoring rules" table as written in architecture.md §9, HKMA differences behind Ruleset flags (seven pairs on, cap 13).
   - [Q2] (architecture, orchestrator, —) Dead wall size for a 144-tile wall? Context: 14 is the common convention; some tables use 13+1. Assumption: 14, configurable via `Ruleset::dead_wall`.
