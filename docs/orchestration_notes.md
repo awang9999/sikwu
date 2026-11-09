@@ -1,0 +1,64 @@
+# Orchestration notes — carried across sessions
+
+Context notes for the human + any agent picking up this project. The working
+directory is the `sikwu` Rust Mahjong engine (MIT).
+
+## How work flows here
+
+- The human is the project owner; the main agent is the orchestrator.
+- Four personas live in `docs/`: `planner_persona.md` (planner),
+  `software_engineer_persona.md` (implementer/worker),
+  `principal_persona.md` (code reviewer), and
+  `mahjong_domain_expert_persona.md` (rules/scoring reviewer, domain tasks
+  only).
+- Every task runs through the agentic loop in `docs/agentic_loop.md`:
+  determine → implement → review → decide, with a hard pause at the
+  rejection cap (`MAX_REVIEW_CYCLES`) and adjustable settings
+  (`QUESTION_BIAS`, `MAX_REVIEW_CYCLES`). Critical decisions percolate up
+  as questions and are batched in the open-questions register below, so
+  the human answers them all in one place.
+- Verification bar: `cargo build`, `cargo test`, `cargo clippy` (zero
+  warnings), `cargo fmt`. Once the first crate lands, pin the exact
+  `#![warn(...)]` lint groups here and in `docs/project_context.md`.
+- Design decisions 1–5 (ruleset, scope, determinism, testing, crate layout)
+  are resolved in `docs/architecture.md` §2; remaining open questions are
+  registered above (Q1–Q7). Answer them before non-trivial implementation
+  starts, and record resolutions in `docs/project_context.md` when they land.
+
+## Loop state
+
+The orchestrator updates this section at every checkpoint — task start,
+question batch, each verdict, pause, completion — and a fresh orchestrator
+session reads it first. "Open questions" is the single register the human
+answers from.
+
+- Current task: (none)
+- Rejection count: —
+- Open questions (from the architecture proposal, `docs/architecture.md` §16):
+  - [Q1] (architecture, orchestrator, —) Which published HK fan table is canonical? Context: published tables differ (seven pairs standard or not; nine gates; all-flowers 2 faan vs 1 each; HKMA 10-faan cap vs 13). Assumption: the Wikipedia "Hong Kong mahjong scoring rules" table as written in architecture.md §9, HKMA differences behind Ruleset flags (seven pairs on, cap 13).
+  - [Q2] (architecture, orchestrator, —) Dead wall size for a 144-tile wall? Context: 14 is the common convention; some tables use 13+1. Assumption: 14, configurable via `Ruleset::dead_wall`.
+  - [Q3] (architecture, orchestrator, —) Dice and seat-draw ritual in v1? Context: physical setup ritual, not game logic. Assumption: `begin_hand` accepts dealer + pre-ordered wall; optional seeded `dice` utility later.
+  - [Q4] (architecture, orchestrator, —) Liability (包牌) scope? Context: HKMA covers great dragons + twelve-tile; home tables often extend to great winds, all honors, full flush. Assumption: HKMA set on, extensions off, all behind flags.
+  - [Q5] (architecture, orchestrator, —) Seven pairs and kongs? Context: some seven-pairs tables disallow kongs in the hand. Assumption: kongs allowed, configurable.
+  - [Q6] (architecture, orchestrator, —) Claims on the dealer's first discard? Context: some tables forbid them. Assumption: allowed, configurable flag.
+  - [Q7] (architecture, orchestrator, —) 一炮多響 vs 截糊 default for multiple winners? Context: home tables vary. Assumption: multiple winners (一炮多響) on, configurable.
+- Verdict history: (none)
+- Settings in effect: QUESTION_BIAS=BALANCED, MAX_REVIEW_CYCLES=2
+
+## Recently landed
+
+- `docs/architecture.md` — high-level design for the Hong Kong (Cantonese)
+  144-tile engine: state machine, command surface, observation API, fan /
+  payout scoring, determinism, testing strategy, milestones M0–M6. Resolves
+  decisions 1–5 in `project_context.md`; raises Q1–Q8 above.
+- `docs/requirements.md` — requirements with stable FR-*/NFR-* IDs,
+  assumptions A1–A8, system acceptance criteria AC-1–AC-10, and
+  requirement→task traceability.
+- `docs/tasks.md` — implementation breakdown: epics E0–E6, 26 tasks,
+  conventions (tile names, fixture layout, quarter-point money math,
+  invariants, staging notes), dependency order, per-task acceptance
+  criteria and recorded task-level assumptions.
+
+## Carry-over
+
+- (none yet)
