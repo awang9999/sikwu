@@ -13,6 +13,7 @@
 //! take the win context — winds, flowers, win source, flags — as data.
 
 pub mod decompose;
+pub mod fans;
 
 use std::fmt;
 
