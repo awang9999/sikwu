@@ -347,6 +347,16 @@ mod tests {
         assert_eq!(hand.get(suited(Suit::Dots, 5)), 5);
     }
 
+    /// Out-of-range suited ranks must panic even in release builds (a
+    /// silent in-bounds alias would corrupt a different kind's slot):
+    /// `kind_index` enforces the 1–9 rank invariant with a plain assert.
+    #[test]
+    #[should_panic]
+    fn add_out_of_range_suit_rank_panics() {
+        let mut hand = Hand::new();
+        let _ = hand.add(TileKind::Suited(Suit::Dots, 10));
+    }
+
     #[test]
     fn seat_index_round_trips() {
         let seats = [Seat::East, Seat::South, Seat::West, Seat::North];

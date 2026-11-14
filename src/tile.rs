@@ -152,7 +152,7 @@ pub(crate) const NON_FLOWER_KINDS: usize = 34;
 pub(crate) fn kind_index(kind: TileKind) -> usize {
     match kind {
         TileKind::Suited(suit, rank) => {
-            debug_assert!((1..=9).contains(&rank), "tile rank must be 1-9");
+            assert!((1..=9).contains(&rank), "tile rank must be 1-9");
             suit as usize * 9 + (rank as usize - 1)
         }
         TileKind::Honor(honor) => NON_FLOWER_KINDS - 7 + honor as usize,
