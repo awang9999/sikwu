@@ -296,14 +296,21 @@ a 2-fan hand (min_fan=1) under DiscarderHalf (stake 4) → discarder
 zero-sum asserted
 across the full matrix (fan 0–13 × both spicy × both payer modes ×
 both base stakes 8/16).
+**Note (E1 review, rule 4 admits base 4):** base 4 + `DiscarderHalf`
++ `min_fan = 0` admits a 0-fan hand whose quarter split is inexact
+(4/8 = 0.5 quarter-points) — the matrix above covers only bases 8/16.
+Decide explicitly in this task: reject the combination at the payout
+boundary, or tighten rule 4 to `% 8`. Do not let rounding creep in.
 
 #### T2.3.2 — Penalties and liability (FR-N1, FR-N2)
 **Scope:** `src/scoring/penalties.rs`: `false_win_penalty(&Ruleset) ->
 [Points; 4]` (PayCapToAll: offender −3×cap_points, others +cap_points;
 OneLimitHand: −cap_points from the offender split evenly across the
 other three — exact by construction: `Ruleset::validate` rule 5
-requires base % 12 == 0 for this penalty, so cap =
-base × 2^(fan_cap−3) is divisible by 3);
+requires base % 12 == 0 for this penalty, so the Full-spicy cap,
+base × 2^(fan_cap−3), is divisible by 3; rule 5 is a table-independent
+guard, conservatively over-restrictive for Half spicy with an odd
+fan_cap — see the rule 5 doc in `src/rules.rs` and Q10);
 `liability(&FaanContext, &Ruleset) -> Option<Seat>` implementing the
 FR-N2/A8 algorithm: great dragons — the winner's last-completed dragon
 pung (meld order = completion order; concealed pungs complete at win

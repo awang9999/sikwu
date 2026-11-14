@@ -42,10 +42,14 @@ pub enum FalseWin {
     /// players (−3×cap total). The FR-N1 default.
     PayCapToAll,
     /// The offender pays the cap amount in total, split evenly across
-    /// the other three players. The cap amount is
-    /// `base_points_3_fan × 2^(fan_cap − 3)`; the /3 split is exact
-    /// only when the base is a multiple of 3, which
-    /// [`Ruleset::validate`] enforces as `base % 12 == 0` (rule 5).
+    /// the other three players. Under Full spicy (the default) the cap
+    /// amount is `base_points_3_fan × 2^(fan_cap − 3)`; a power of two
+    /// is never divisible by 3, so the /3 split is exact only when the
+    /// base is a multiple of 3. [`Ruleset::validate`] enforces
+    /// `base % 12 == 0` (rule 5) as a table-independent guard —
+    /// deliberately conservative: under `Spicy::Half` with an odd
+    /// `fan_cap` the cap carries a factor of 3, so some bases the rule
+    /// rejects are in fact exact (Q10).
     OneLimitHand,
 }
 
@@ -163,8 +167,10 @@ pub enum InvalidRuleset {
         /// The offending `fan_cap`.
         fan_cap: u8,
     },
-    /// `fan_cap > 13`: 13 is the highest faan any hand can score (the
-    /// limit hands, FR-S1), so a higher cap is unreachable (FR-S3).
+    /// `fan_cap > 13`: 13 is the highest canonical cap — the FR-S3
+    /// default and the top of the common caps (8/10/13). Pre-clamp
+    /// totals can exceed the cap (they are clamped, FR-S3), so a larger
+    /// cap is reachable; this engine simply doesn't support it.
     FanCapTooHigh {
         /// The offending `fan_cap`.
         fan_cap: u8,
@@ -183,10 +189,13 @@ pub enum InvalidRuleset {
         base_points_3_fan: i32,
     },
     /// `false_win == OneLimitHand` with `base_points_3_fan % 12 != 0`:
-    /// the OneLimitHand penalty splits the cap amount
-    /// `base × 2^(fan_cap − 3)` evenly across three players, and a
-    /// power of two is never divisible by 3, so the split is exact only
-    /// when the base itself is (FR-N1; T2.3.2).
+    /// the OneLimitHand penalty splits the cap amount evenly across
+    /// three players (FR-N1; T2.3.2). Under Full spicy the cap is
+    /// `base × 2^(fan_cap − 3)` — a power of two is never divisible by
+    /// 3, so the split is exact only when the base is a multiple of 3.
+    /// Rule 5 enforces `% 12` (with rule 4) as a table-independent
+    /// guard, conservatively over-restrictive for `Spicy::Half` with
+    /// an odd `fan_cap` (Q10).
     OneLimitHandBaseNotDivisibleByThree {
         /// The offending `base_points_3_fan`.
         base_points_3_fan: i32,
@@ -241,8 +250,10 @@ impl Ruleset {
     /// Checks run in this order; the first failure is returned:
     ///
     /// 1. `min_fan <= fan_cap` — otherwise no hand can ever win (FR-V2).
-    /// 2. `fan_cap <= 13` — 13 is the highest faan any hand can score
-    ///    (the limit hands, FR-S1), so a higher cap is unreachable.
+    /// 2. `fan_cap <= 13` — 13 is the highest canonical cap (FR-S3
+    ///    default; common caps are 8/10/13). Pre-clamp totals can
+    ///    exceed the cap (they are clamped, FR-S3), so a larger cap is
+    ///    reachable; this engine doesn't support one.
     /// 3. `base_points_3_fan > 0` — a non-positive base stake is
     ///    unplayable (FR-S6).
     /// 4. `base_points_3_fan % 4 == 0` — the **exact-split
@@ -254,13 +265,23 @@ impl Ruleset {
     ///    half split integral for every spicy value; the standard
     ///    stakes 8/16/32 (multiples of 8) also make the quarter split
     ///    integral (see `tests::base_multiple_of_four_rationale`).
+    ///    For non-standard admitted bases (4, 12, 20, …) the quarter
+    ///    split is exact for every spicy ≥ 2, but a 0-fan (chicken)
+    ///    win at base ≡ 4 (mod 8) — reachable only with `min_fan < 3`
+    ///    — is inexact; the T2.3.1 payout layer must handle that
+    ///    admitted combination explicitly.
     /// 5. `false_win == OneLimitHand` implies `base_points_3_fan % 12
-    ///    == 0`: that penalty splits the cap amount
-    ///    `base × 2^(fan_cap − 3)` evenly across three players
-    ///    (FR-N1), and a power of two is never divisible by 3, so the
-    ///    split is exact only when the base itself is. Combined with
-    ///    rule 4 that is `% 12` (e.g. base 12 → cap 12288 → 4096 each);
-    ///    the standard stakes 8/16/32 cannot use `OneLimitHand`.
+    ///    == 0`: that penalty splits the cap amount evenly across three
+    ///    players (FR-N1). Under Full spicy (the default) the cap is
+    ///    `base × 2^(fan_cap − 3)` and a power of two is never
+    ///    divisible by 3, so the split is exact only when the base is a
+    ///    multiple of 3; combined with rule 4 that is `% 12` (e.g.
+    ///    base 12 → cap 12288 → 4096 each). Rule 5 is a
+    ///    table-independent guard, deliberately conservative: under
+    ///    `Spicy::Half` with an odd `fan_cap` the cap carries a factor
+    ///    of 3, so some bases the rule rejects are in fact exact (e.g.
+    ///    base 8, cap 13 → cap 384 → 128 each; Q10). The standard
+    ///    stakes 8/16/32 cannot use `OneLimitHand`.
     /// 6. `dead_wall < 144` — the dead wall must leave at least one
     ///    live tile (FR-W3).
     pub fn validate(&self) -> Result<(), InvalidRuleset> {
