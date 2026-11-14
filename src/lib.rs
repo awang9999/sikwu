@@ -17,5 +17,6 @@
 pub mod hand;
 pub mod meld;
 pub mod rules;
+pub mod scoring;
 pub mod tile;
 pub mod wall;
