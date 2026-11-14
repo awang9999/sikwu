@@ -35,18 +35,27 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: Epic 1 review — whole-epic range 9b2dd3f..b530310 with
-  BOTH reviewers (principal + Mahjong Domain Expert).
-  - Epic 1 state:
-    * Pass A done: T1.1.1 tile (9b2dd3f), T1.2.1 wall (2b8ef45),
-      T1.3.1 hand (e2086b4).
-    * Pass B done: T1.3.2 meld (9f8b10f), T1.3.3 rules (b470a46). 54 tests,
-      no questions blocking; Q9 raised (spicy default, assumed Full).
-    * Design sync by orchestrator after pass B finding (b530310 + tasks.md
-      fix commit): OneLimitHand /3-split exactness — new validate() rule 5
-      (base % 12 == 0), T2.3.1 DiscarderHalf example corrected (was half
-      the stake), T1.3.3 spec updated. 55 tests, full bar green.
-  - note: first impl attempt died at spawn (context size) — keep briefs lean
+- Current task: Epic 2 (scoring core) — starting. Epic 1 CLOSED
+  (APPROVED, cycle 2; see verdict history).
+  - Epic 1 state: closed.
+    * Pass A: T1.1.1 tile (9b2dd3f), T1.2.1 wall (2b8ef45), T1.3.1 hand
+      (e2086b4). Pass B: T1.3.2 meld (9f8b10f), T1.3.3 rules (b470a46).
+    * Design sync (b530310): OneLimitHand /3-split exactness — validate()
+      rule 5 (base % 12 == 0); Q9–Q11 registered.
+    * Cycle 1: domain APPROVED (3 nitpicks), principal NOT APPROVED
+      (1 blocking: kind_index debug_assert silently aliased ranks in
+      release). Fix 1e10ccc (assert! + should_panic regression test,
+      56 tests). Cycle 2: principal APPROVED (scoped fix re-review;
+      domain verdict stands — the fix changes no domain facts).
+    * Nitpicks closed by orchestrator in caac29f (doc rationale fixes:
+      fan_cap ≤ 13, OneLimitHand Full-spicy scoping ×3 + tasks.md T2.3.2,
+      base-4 edge note → tasks.md T2.3.1).
+  - infra note: the earlier "Context size has been exceeded" subagent
+    failures were KV-cache pool exhaustion on the local llama.cpp server
+    (shared 165632-token pool; a bloated parent session + subagents
+    overflowed it) — not brief size. Mitigations in place: compaction
+    reserveTokens=49152 for the llama model in ~/.pi/agent/settings.json
+    (new sessions only), subagents run SEQUENTIALLY, lean briefs.
 - Open questions (from the architecture proposal, `docs/architecture.md` §16):
   - [Q1] (architecture, orchestrator, —) Which published HK fan table is canonical? Context: published tables differ (seven pairs standard or not; nine gates; all-flowers 2 faan vs 1 each; HKMA 10-faan cap vs 13). Assumption: the Wikipedia "Hong Kong mahjong scoring rules" table as written in architecture.md §9, HKMA differences behind Ruleset flags (seven pairs on, cap 13).
   - [Q2] (architecture, orchestrator, —) Dead wall size for a 144-tile wall? Context: 14 is the common convention; some tables use 13+1. Assumption: 14, configurable via `Ruleset::dead_wall`.
@@ -63,6 +72,18 @@ answers from.
   - T0.1.1: APPROVED (cycle 1, principal only — no tiles/rules touched). 2
     nitpicks (crate-doc link, justfile bar completeness) closed by
     orchestrator in d01fe00; full bar re-run green.
+  - Epic 1 (9b2dd3f..b530310): cycle 1 — domain APPROVED (3 nitpicks,
+    no blocking); principal NOT APPROVED (blocking: kind_index rank
+    guard was debug_assert!-only → release builds silently aliased
+    48 out-of-range rank/suit combos into other kinds' slots; 2
+    nitpicks converged with domain's). Fix pass 1e10ccc (worker, scoped
+    to the blocking finding; verified by orchestrator incl. release
+    mode). Cycle 2 — principal APPROVED (fix resolved; zero new
+    findings; full bar green in debug + release, 56 tests). Nitpicks
+    closed by orchestrator in caac29f. Process note: cycle 2 re-review
+    was scoped to the principal (the blocking-finding raiser); the
+    domain verdict stands because the fix touches no domain facts.
+    Bar at close: 56 tests, clippy/fmt/doc clean, release bar green.
 - Settings in effect: QUESTION_BIAS=BALANCED, MAX_REVIEW_CYCLES=2
 
 ## Recently landed
