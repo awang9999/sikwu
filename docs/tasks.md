@@ -180,7 +180,10 @@ Mahjong Domain Expert reviews this epic against the reference tables
 #### T2.1.1 — Standard 4-sets+pair decomposition
 **Scope:** `src/scoring/mod.rs` (module + shared types: `CompletedHand {
 concealed: Hand, melds: Vec<Meld> }` — invariant: concealed tile count =
-14 − 3×(#chow) − 3×(#pung) − 4×(#kong)); `src/scoring/decompose.rs`:
+14 − 3×(#melds). (A completed hand with k kong melds holds 14 + k
+physical tiles — the kong's fourth tile is the replacement draw or the
+robbed tile, outside the canonical 14 — so concealed = 14 + k − 3×
+(#chow + #pung) − 4×(#kong) = 14 − 3×(#melds).); `src/scoring/decompose.rs`:
 `decompose_standard(&CompletedHand) -> Vec<Decomposition>` where
 `Decomposition { sets: Vec<SetShape>, pair: TileKind }`, `SetShape {
 Chow(TileKind /*start*/), Pung(TileKind), Kong(TileKind) }`; melds are
