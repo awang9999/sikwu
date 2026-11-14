@@ -157,7 +157,10 @@ wrapping 8-9-1 and suit-mix rejections).
 documented defaults (the table in FR-R1 is the spec), `Default`, and
 `validate() -> Result<(), InvalidRuleset>` (`min_fan ≤ fan_cap`,
 `fan_cap ≤ 13`, `base_points_3_fan > 0` and `% 4 == 0` (exact-split
-requirement — see Conventions), `dead_wall < 144`). Add `serde`
+requirement — see Conventions), `false_win_penalty == OneLimitHand`
+⇒ `base_points_3_fan % 12 == 0` (the /3 penalty split must be exact —
+the cap is base × 2^k and 2^k is never divisible by 3),
+`dead_wall < 144`). Add `serde`
 dependency now (used by `Ruleset` later in T6.1.1 — or add the derive in
 T6.1.1; implementer's choice, record it).
 **Acceptance (tests):** `Default` equals the FR-R1 table exactly (one
@@ -288,8 +291,9 @@ FR-S5 (DiscarderAll / DiscarderHalf / tsumo split); `apply_liability
 full amount in place of the three-way split).
 **Acceptance (tests):** the Wikipedia worked example exactly — 3 faan,
 base 8, ron, DiscarderAll → +8/−8/0/0; same hand tsumo → +12/−4/−4/−4;
-a 2-fan hand (min_fan=1) under DiscarderHalf → discarder −1.0, the
-other two −0.5 each (quarter units −4/−2/−2, exact); zero-sum asserted
+a 2-fan hand (min_fan=1) under DiscarderHalf (stake 4) → discarder
+−2.0, the other two −1.0 each (quarter units −8/−4/−4, exact);
+zero-sum asserted
 across the full matrix (fan 0–13 × both spicy × both payer modes ×
 both base stakes 8/16).
 
@@ -297,7 +301,9 @@ both base stakes 8/16).
 **Scope:** `src/scoring/penalties.rs`: `false_win_penalty(&Ruleset) ->
 [Points; 4]` (PayCapToAll: offender −3×cap_points, others +cap_points;
 OneLimitHand: −cap_points from the offender split evenly across the
-other three — exact in quarter units given the base%4==0 validation);
+other three — exact by construction: `Ruleset::validate` rule 5
+requires base % 12 == 0 for this penalty, so cap =
+base × 2^(fan_cap−3) is divisible by 3);
 `liability(&FaanContext, &Ruleset) -> Option<Seat>` implementing the
 FR-N2/A8 algorithm: great dragons — the winner's last-completed dragon
 pung (meld order = completion order; concealed pungs complete at win

@@ -25,7 +25,7 @@ directory is the `sikwu` Rust Mahjong engine (MIT).
   recorded in `docs/project_context.md`.
 - Design decisions 1–5 (ruleset, scope, determinism, testing, crate layout)
   are resolved in `docs/architecture.md` §2; remaining open questions are
-  registered above (Q1–Q7). Answer them before non-trivial implementation
+  registered above (Q1–Q11). Answer them before non-trivial implementation
   starts, and record resolutions in `docs/project_context.md` when they land.
 
 ## Loop state
@@ -35,19 +35,17 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: PAUSED (machine shutdown requested by human).
-  - Epic 1 state on resume:
-    * Pass A DONE + verified green: T1.1.1 tile (9b2dd3f), T1.2.1 wall
-      (2b8ef45), T1.3.1 hand (e2086b4). 34 tests, clippy 0, fmt clean.
-      No questions escalated; local assumptions recorded in pass A report.
-    * Pass B (T1.3.2 meld + T1.3.3 rules): subagent impl-E1b-meld-rules was
-      interrupted at shutdown with NO files landed (working tree clean).
-      A late completion/failure message from it may still arrive — ignore
-      unless it reports commits, in which case re-check `git log` first.
-    * On resume: re-run pass B with the same brief (meld + rules, 2 commits),
-      then run the ONE review cycle over the whole Epic 1 range with BOTH
-      the principal reviewer and the Mahjong Domain Expert (tiles/hand/rules
-      surface) — see the brief already prepared in this session.
+- Current task: Epic 1 review — whole-epic range 9b2dd3f..b530310 with
+  BOTH reviewers (principal + Mahjong Domain Expert).
+  - Epic 1 state:
+    * Pass A done: T1.1.1 tile (9b2dd3f), T1.2.1 wall (2b8ef45),
+      T1.3.1 hand (e2086b4).
+    * Pass B done: T1.3.2 meld (9f8b10f), T1.3.3 rules (b470a46). 54 tests,
+      no questions blocking; Q9 raised (spicy default, assumed Full).
+    * Design sync by orchestrator after pass B finding (b530310 + tasks.md
+      fix commit): OneLimitHand /3-split exactness — new validate() rule 5
+      (base % 12 == 0), T2.3.1 DiscarderHalf example corrected (was half
+      the stake), T1.3.3 spec updated. 55 tests, full bar green.
   - note: first impl attempt died at spawn (context size) — keep briefs lean
 - Open questions (from the architecture proposal, `docs/architecture.md` §16):
   - [Q1] (architecture, orchestrator, —) Which published HK fan table is canonical? Context: published tables differ (seven pairs standard or not; nine gates; all-flowers 2 faan vs 1 each; HKMA 10-faan cap vs 13). Assumption: the Wikipedia "Hong Kong mahjong scoring rules" table as written in architecture.md §9, HKMA differences behind Ruleset flags (seven pairs on, cap 13).
@@ -57,6 +55,10 @@ answers from.
   - [Q5] (architecture, orchestrator, —) Seven pairs and kongs? Context: some seven-pairs tables disallow kongs in the hand. Assumption: kongs allowed, configurable.
   - [Q6] (architecture, orchestrator, —) Claims on the dealer's first discard? Context: some tables forbid them. Assumption: allowed, configurable flag.
   - [Q7] (architecture, orchestrator, —) 一炮多響 vs 截糊 default for multiple winners? Context: home tables vary. Assumption: multiple winners (一炮多響) on, configurable.
+  - [Q8] (architecture, orchestrator, —) Great-dragons liability: which dragon pung counts as "last completed" when a concealed pung and a claimed pung exist? (Superseded context: folded into the FR-N2/A8 algorithm in tasks.md T2.3.2 — meld order = completion order, concealed pungs complete at win time. Kept open only if the domain expert disputes the algorithm in the E1/E2 review.)
+  - [Q9] (rules, implementer pass B, cycle 1) Default spicy table — Full or Half? Context: FR-R1 lists `spicy` as (Full|Half) with no default; the AC-2 worked example can't disambiguate (both tables agree through 4 faan). Assumption: Spicy::Full (primary table in the A1 reference; recorded in `Ruleset::spicy` docs + test).
+  - [Q10] (rules, orchestrator, E1 review prep) OneLimitHand exactness policy: the /3 penalty split is inexact for standard stakes (cap 8192/3 at base 8). Design now enforces base % 12 == 0 via validate() rule 5 (exact-by-construction; standard stakes 8/16/32 must use PayCapToAll). Alternative if rejected: a documented rounding policy in the payout layer instead of a validate rule.
+  - [Q11] (rules, orchestrator, E1 review prep) Confirm the DiscarderHalf (半銃) distribution as designed: ron → discarder pays half the stake, the other two pay quarters each (total = full stake), per FR-S5 / architecture §9.5. Alternative house reading: discarder pays half, others pay nothing (total = half stake).
 - Verdict history:
   - T0.1.1: APPROVED (cycle 1, principal only — no tiles/rules touched). 2
     nitpicks (crate-doc link, justfile bar completeness) closed by
@@ -68,7 +70,7 @@ answers from.
 - `docs/architecture.md` — high-level design for the Hong Kong (Cantonese)
   144-tile engine: state machine, command surface, observation API, fan /
   payout scoring, determinism, testing strategy, milestones M0–M6. Resolves
-  decisions 1–5 in `project_context.md`; raises Q1–Q8 above.
+  decisions 1–5 in `project_context.md`; raises Q1–Q11 above.
 - `docs/requirements.md` — requirements with stable FR-*/NFR-* IDs,
   assumptions A1–A8, system acceptance criteria AC-1–AC-10, and
   requirement→task traceability.
