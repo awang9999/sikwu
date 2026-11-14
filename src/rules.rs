@@ -42,7 +42,10 @@ pub enum FalseWin {
     /// players (−3×cap total). The FR-N1 default.
     PayCapToAll,
     /// The offender pays the cap amount in total, split evenly across
-    /// the other three players.
+    /// the other three players. The cap amount is
+    /// `base_points_3_fan × 2^(fan_cap − 3)`; the /3 split is exact
+    /// only when the base is a multiple of 3, which
+    /// [`Ruleset::validate`] enforces as `base % 12 == 0` (rule 5).
     OneLimitHand,
 }
 
@@ -179,6 +182,15 @@ pub enum InvalidRuleset {
         /// The offending `base_points_3_fan`.
         base_points_3_fan: i32,
     },
+    /// `false_win == OneLimitHand` with `base_points_3_fan % 12 != 0`:
+    /// the OneLimitHand penalty splits the cap amount
+    /// `base × 2^(fan_cap − 3)` evenly across three players, and a
+    /// power of two is never divisible by 3, so the split is exact only
+    /// when the base itself is (FR-N1; T2.3.2).
+    OneLimitHandBaseNotDivisibleByThree {
+        /// The offending `base_points_3_fan`.
+        base_points_3_fan: i32,
+    },
     /// `dead_wall >= 144`: the dead wall would consume the entire wall,
     /// leaving no live tiles (FR-W3; the `wall` module rejects it too).
     DeadWallTooLarge {
@@ -208,6 +220,12 @@ impl fmt::Display for InvalidRuleset {
                     "base_points_3_fan ({base_points_3_fan}) must be a multiple of 4"
                 )
             }
+            InvalidRuleset::OneLimitHandBaseNotDivisibleByThree { base_points_3_fan } => {
+                write!(
+                    f,
+                    "base_points_3_fan ({base_points_3_fan}) must be a multiple of 12 for OneLimitHand (exact /3 penalty split)"
+                )
+            }
             InvalidRuleset::DeadWallTooLarge { dead_wall } => {
                 write!(f, "dead wall of {dead_wall} is >= 144 tiles")
             }
@@ -235,11 +253,15 @@ impl Ruleset {
     ///    `spicy × base / 8`. `base % 4 == 0` makes the total and the
     ///    half split integral for every spicy value; the standard
     ///    stakes 8/16/32 (multiples of 8) also make the quarter split
-    ///    integral (see `tests::base_multiple_of_four_rationale`). The
-    ///    deeper per-fan exactness — e.g. the `OneLimitHand` /3 split —
-    ///    is validated by the payout layer on the quarter-point values
-    ///    (T2.3.1), not here.
-    /// 5. `dead_wall < 144` — the dead wall must leave at least one
+    ///    integral (see `tests::base_multiple_of_four_rationale`).
+    /// 5. `false_win == OneLimitHand` implies `base_points_3_fan % 12
+    ///    == 0`: that penalty splits the cap amount
+    ///    `base × 2^(fan_cap − 3)` evenly across three players
+    ///    (FR-N1), and a power of two is never divisible by 3, so the
+    ///    split is exact only when the base itself is. Combined with
+    ///    rule 4 that is `% 12` (e.g. base 12 → cap 12288 → 4096 each);
+    ///    the standard stakes 8/16/32 cannot use `OneLimitHand`.
+    /// 6. `dead_wall < 144` — the dead wall must leave at least one
     ///    live tile (FR-W3).
     pub fn validate(&self) -> Result<(), InvalidRuleset> {
         if self.min_fan > self.fan_cap {
@@ -260,6 +282,11 @@ impl Ruleset {
         }
         if self.base_points_3_fan % 4 != 0 {
             return Err(InvalidRuleset::BasePointsNotMultipleOfFour {
+                base_points_3_fan: self.base_points_3_fan,
+            });
+        }
+        if self.false_win_penalty == FalseWin::OneLimitHand && self.base_points_3_fan % 12 != 0 {
+            return Err(InvalidRuleset::OneLimitHandBaseNotDivisibleByThree {
                 base_points_3_fan: self.base_points_3_fan,
             });
         }
@@ -433,6 +460,18 @@ mod tests {
                 base_points_3_fan: 6
             })
         );
+        // OneLimitHand with a base that passes %4 but fails %12, plus
+        // an invalid dead wall: check 5 fires before the dead wall (6).
+        let rules = with_changes(|r| {
+            r.false_win_penalty = FalseWin::OneLimitHand;
+            r.dead_wall = 200;
+        });
+        assert_eq!(
+            rules.validate(),
+            Err(InvalidRuleset::OneLimitHandBaseNotDivisibleByThree {
+                base_points_3_fan: 8
+            })
+        );
     }
 
     /// Documents the rationale for the `% 4 == 0` guard (Conventions,
@@ -441,8 +480,8 @@ mod tests {
     /// `spicy × base / 4`, quarter split `spicy × base / 8`. For every
     /// value of both spicy tables and the standard stakes 8/16/32 all
     /// three are integral — no payout or payer split is ever rounded.
-    /// (The `OneLimitHand` /3 split is a separate matter validated by
-    /// the payout layer, T2.3.1.)
+    /// (The `OneLimitHand` /3 split is handled by validate rule 5:
+    /// `base % 12 == 0`.)
     #[test]
     fn base_multiple_of_four_rationale() {
         let half_spicy = [1u32, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384];
@@ -459,5 +498,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Validate rule 5: `OneLimitHand`'s /3 split is exact only when
+    /// the base is a multiple of 3 (the cap is base × 2^k) — with rule
+    /// 4 that is base % 12 (FR-N1; T2.3.2).
+    #[test]
+    fn one_limit_hand_base_must_divide_by_three() {
+        let rules = with_changes(|r| {
+            r.false_win_penalty = FalseWin::OneLimitHand;
+        });
+        assert_eq!(
+            rules.validate(),
+            Err(InvalidRuleset::OneLimitHandBaseNotDivisibleByThree {
+                base_points_3_fan: 8
+            })
+        );
+        // base 12: cap = 12 × 2^10 = 12288 → 4096 each, exact.
+        let rules = with_changes(|r| {
+            r.false_win_penalty = FalseWin::OneLimitHand;
+            r.base_points_3_fan = 12;
+        });
+        rules.validate().unwrap();
     }
 }
