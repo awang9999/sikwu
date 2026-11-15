@@ -14,6 +14,7 @@
 )]
 #![deny(unsafe_code)]
 
+pub mod deal;
 pub mod hand;
 pub mod meld;
 pub mod rules;
