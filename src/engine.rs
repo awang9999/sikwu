@@ -47,9 +47,7 @@ use crate::observation::{Observation, WallCounts, hand_to_ids, meld_views_for};
 use crate::phase::{Outcome, Phase, PhasePublic, TurnSource};
 use crate::rules::{InvalidRuleset, Ruleset};
 use crate::scoring::CompletedHand;
-use crate::scoring::fans::{
-    FaanContext, WinFlags, WinSource, best_scoring_shape, meets_minimum, total_fan,
-};
+use crate::scoring::fans::{FaanContext, WinFlags, WinSource, best_scoring_shape, total_fan};
 use crate::scoring::payout::{Points, apply_liability, payout};
 use crate::scoring::penalties::{false_win_penalty, liability};
 use crate::state::{GameState, Player};
@@ -544,7 +542,8 @@ impl Engine {
     /// claims are structurally absent) is scored through the E2
     /// pipeline: the best-scoring shape over all decompositions and
     /// special shapes (FR-V6, [`best_scoring_shape`]) → [`total_fan`]
-    /// → the minimum-fan check ([`meets_minimum`]).
+    /// → the minimum-fan check (the post-cap total against
+    /// `Ruleset::min_fan`, FR-V2).
     ///
     /// - **No winning shape at all, or a total below `min_fan`** → a
     ///   false win (FR-N1): the hand ends in `Terminal(FalseWin { by,
@@ -562,15 +561,19 @@ impl Engine {
     /// emits carries the step's `seq` (FR-B4) — the same pattern the
     /// exhaustion `Draw` transition uses.
     fn tsumo(&mut self, by: Seat) -> Result<Vec<Event>, CommandError> {
-        let step = self.state.seq + 1;
-        self.state.seq = step;
-
         let player = &self.state.players[by.index()];
         // The completed hand: the 14 concealed tiles plus the melds
         // (empty in Epic 3). The in-turn seat always holds 14
-        // (invariant), so this only guards a corrupt state.
+        // (invariant), so this only guards a corrupt state. The check
+        // runs before the `seq` increment so a rejected command
+        // leaves the state byte-identical (FR-L5) and the step
+        // counter advances once per successful step (FR-B4) — the
+        // same pattern as `discard`.
         let completed = CompletedHand::new(player.hand, player.melds.clone())
             .map_err(|_| CommandError::HandNotComplete { by })?;
+
+        let step = self.state.seq + 1;
+        self.state.seq = step;
 
         let rules = &self.state.rules;
         // The win-condition flags the engine owns (FR-V3, FR-K2,
@@ -608,11 +611,14 @@ impl Engine {
                     concealed_kong_broke_menzen: false,
                 };
                 let total = total_fan(&ctx, rules.fan_cap);
-                if !meets_minimum(&ctx, rules) {
+                if total.total < rules.min_fan {
                     // Below the minimum faan (FR-V2): a false win
                     // (FR-N1) — an `Outcome`, not a `CommandError`
                     // (the `BelowMinimumFaan` error is the claim-side
-                    // rejection, T4.1.1).
+                    // rejection, T4.1.1). The comparison reuses the
+                    // already-computed post-cap total — the same
+                    // check `fans::meets_minimum` performs for its
+                    // other callers.
                     Outcome::FalseWin {
                         by,
                         penalty: false_win_transfers(&self.state, by),
@@ -648,9 +654,18 @@ impl Engine {
     fn tsumo_flags(&self, seat: Seat) -> WinFlags {
         WinFlags {
             // Last catch (FR-K6): the winning tile was the last
-            // live tile of the wall — the live wall is empty after
-            // the draw.
-            last_tile: self.state.wall.live_remaining() == 0,
+            // live-wall tile — the live wall is empty **and** the
+            // turn's final draw came from the head stream (`Head` is
+            // the source of `last_draw`; a flower head-draw flips it
+            // to `Tail`). An empty live wall alone does not qualify:
+            // when the last live tile is a flower, the seat's 14th
+            // tile is a flower replacement from the tail — a
+            // `WinOnKong` win, never a last-catch win.
+            last_tile: self.state.wall.live_remaining() == 0
+                && matches!(
+                    self.state.last_draw,
+                    Some((s, TurnSource::Head)) if s == seat
+                ),
             // Heavenly hand (FR-V3): the dealer won on the initial
             // deal, before any discard — an empty river is the most
             // direct check.
@@ -1736,6 +1751,268 @@ mod tests {
                 "{seat:?} sees the winner's revealed hand"
             );
         }
+    }
+
+    /// FR-K6 pinning (positive): a tsumo on the final live tile —
+    /// the last head draw of the hand, a non-flower — scores
+    /// `LastCatch`: the live wall empties on the head draw and no
+    /// flower is involved.
+    #[test]
+    fn a_tsumo_on_the_final_live_tile_scores_last_catch() {
+        // The labeled wall, remixed (disjoint swaps). South's deal
+        // (2d×4, 6d×4, 1s×4, 4s) is all low-kind: over the 77
+        // no-claim discards South discards its first-held (lowest)
+        // tile on each of its 19 turns, and every such discard is a
+        // low-kind deal tile or a low-kind draw (3d×4, 2d×2 at
+        // draws 14–19) — the winning hand is built entirely from
+        // draws. South's in-game draws (positions 53, 57, …, 129):
+        // 1–13 hold 5s×3, 6s, 7s, 8s×3, 9m×2, 5m, 6m, 7m; 14–19
+        // the low-kind discards; 20 — position 129, the last live
+        // tile — the pung-completing 9m, from the head.
+        let wall = swapped_wall(&[
+            (69, 52),
+            (73, 54),
+            (77, 64),
+            (81, 66),
+            (85, 104),
+            (101, 106),
+            (129, 107),
+            (105, 8),
+            (109, 9),
+            (113, 10),
+            (117, 11),
+            (121, 2),
+            (125, 3),
+        ]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        assert!(
+            engine.state().players.iter().all(|p| p.flowers.is_empty()),
+            "no flower in the deal"
+        );
+
+        // 77 no-claim discards (steps 2–78). At step 78 South
+        // auto-draws the last live tile (position 129, a 9m) from
+        // the head.
+        drive_discards(&mut engine, 77);
+        let state = engine.state();
+        assert_eq!(state.wall.live_remaining(), 0);
+        assert_eq!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Head
+            }
+        );
+        assert_eq!(state.last_draw, Some((Seat::South, TurnSource::Head)));
+        assert_eq!(
+            state.players[1].hand,
+            hand_of(&[
+                "5s", "5s", "5s", "6s", "7s", "8s", "8s", "8s", "5m", "6m", "7m", "9m", "9m", "9m"
+            ])
+        );
+
+        // [NoFlowers, SelfPick, ConcealedHand, LastCatch] = 4 faan →
+        // 16 points → +24/−8/−8/−8 (points; quarter units in the
+        // outcome).
+        let outcome = Outcome::Win {
+            winner: Seat::South,
+            items: vec![
+                (FanName::NoFlowers, 1),
+                (FanName::SelfPick, 1),
+                (FanName::ConcealedHand, 1),
+                (FanName::LastCatch, 1),
+            ],
+            total: 4,
+            points: Points::new(64),
+            transfers: [
+                Points::new(-32),
+                Points::new(96),
+                Points::new(-32),
+                Points::new(-32),
+            ],
+        };
+        let events = engine
+            .apply(Command::Tsumo { by: Seat::South })
+            .expect("the tsumo is legal in turn");
+
+        let state = engine.state();
+        assert_eq!(state.phase, Phase::Terminal(outcome.clone()));
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 79,
+                kind: EventKind::Terminal {
+                    outcome: outcome.clone(),
+                },
+            }]
+        );
+    }
+
+    /// FR-K6 pinning (negative — the domain review's counterexample):
+    /// the last live tile is a flower. South draws it, exposes the
+    /// Spring, and the tail chain runs down the dead zone (Bamboo,
+    /// Chrysanthemum, Orchid, Plum, Winter, Autumn, Summer); South's
+    /// 14th tile is the chain's final tail replacement (position
+    /// 136). The tsumo scores `WinOnKong` and **not** `LastCatch`,
+    /// even though the live wall is empty.
+    #[test]
+    fn a_flower_final_live_tile_is_a_win_on_kong_not_a_last_catch() {
+        // The labeled wall, default dead wall 14, with the
+        // counterexample swap (129 ↔ 136): the last live tile
+        // (position 129) is the Spring. The same low-kind deal and
+        // draw layout as the positive pin builds South's winning
+        // hand from its draws, and position 136 — the chain's final
+        // tail replacement (143 → 136) — holds the pung-completing
+        // 9m.
+        let wall = swapped_wall(&[
+            (129, 136),
+            (136, 107),
+            (69, 52),
+            (73, 54),
+            (77, 64),
+            (81, 66),
+            (85, 104),
+            (101, 106),
+            (105, 8),
+            (109, 9),
+            (113, 10),
+            (117, 11),
+            (121, 2),
+            (125, 3),
+        ]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        assert!(
+            engine.state().players.iter().all(|p| p.flowers.is_empty()),
+            "no flower in the deal"
+        );
+
+        // 77 no-claim discards (steps 2–78). At step 78 South
+        // auto-draws the last live tile (position 129, the Spring),
+        // exposes it, and the tail chain 143 → 136 runs out of the
+        // dead zone's flowers; the final replacement (a 9m)
+        // completes the pung.
+        drive_discards(&mut engine, 77);
+        let state = engine.state();
+        assert_eq!(state.wall.live_remaining(), 0);
+        assert_eq!(state.wall.dead_remaining(), 6);
+        assert_eq!(
+            state.players[1].flowers,
+            vec![
+                Flower::Spring,
+                Flower::Bamboo,
+                Flower::Chrysanthemum,
+                Flower::Orchid,
+                Flower::Plum,
+                Flower::Winter,
+                Flower::Autumn,
+                Flower::Summer,
+            ]
+        );
+        assert_eq!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Tail
+            }
+        );
+        assert_eq!(
+            state.last_draw,
+            Some((Seat::South, TurnSource::Tail)),
+            "the 9m was the flower replacement"
+        );
+        assert_eq!(
+            state.players[1].hand,
+            hand_of(&[
+                "5s", "5s", "5s", "6s", "7s", "8s", "8s", "8s", "5m", "6m", "7m", "9m", "9m", "9m"
+            ])
+        );
+
+        // [AllFourFlowers, AllFourSeasons, SelfPick, ConcealedHand,
+        // WinOnKong] = 7 faan → 128 points → +192/−64/−64/−64
+        // (points; quarter units in the outcome).
+        let outcome = Outcome::Win {
+            winner: Seat::South,
+            items: vec![
+                (FanName::AllFourFlowers, 2),
+                (FanName::AllFourSeasons, 2),
+                (FanName::SelfPick, 1),
+                (FanName::ConcealedHand, 1),
+                (FanName::WinOnKong, 1),
+            ],
+            total: 7,
+            points: Points::new(512),
+            transfers: [
+                Points::new(-256),
+                Points::new(768),
+                Points::new(-256),
+                Points::new(-256),
+            ],
+        };
+        let events = engine
+            .apply(Command::Tsumo { by: Seat::South })
+            .expect("the tsumo is legal in turn");
+
+        let state = engine.state();
+        assert_eq!(state.phase, Phase::Terminal(outcome.clone()));
+        // FR-K6 pinned on the terminal outcome: the fan list carries
+        // `WinOnKong` and not `LastCatch` — the winning tile was a
+        // tail flower replacement, not the last live tile.
+        assert!(
+            matches!(
+                &state.phase,
+                Phase::Terminal(Outcome::Win { items, .. })
+                    if items.iter().any(|(name, _)| *name == FanName::WinOnKong)
+                        && !items
+                            .iter()
+                            .any(|(name, _)| *name == FanName::LastCatch)
+            ),
+            "the fan list must carry WinOnKong and not LastCatch (FR-K6)"
+        );
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 79,
+                kind: EventKind::Terminal {
+                    outcome: outcome.clone(),
+                },
+            }]
+        );
+    }
+
+    /// FR-L5/FR-B4 pinning: a tsumo rejected by the `CompletedHand`
+    /// check (a corrupt in-turn seat holding 13 tiles and no melds)
+    /// leaves the state byte-identical — the `seq` does not advance
+    /// (a rejected command is not a step).
+    #[test]
+    fn a_rejected_tsumo_leaves_the_seq_unchanged() {
+        let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+        // Craft the corrupt state: the in-turn dealer holds 13
+        // tiles (one 1d removed) and no melds, so no `CompletedHand`
+        // can be built.
+        engine.state.players[Seat::East.index()]
+            .hand
+            .remove("1d".parse().expect("a tile name"))
+            .expect("East holds a 1d");
+
+        let before = format!("{:?}", engine.state());
+        let err = engine
+            .apply(Command::Tsumo { by: Seat::East })
+            .expect_err("a 13-tile hand is not complete");
+        assert_eq!(err, CommandError::HandNotComplete { by: Seat::East });
+        // The rejected command left the state byte-identical
+        // (FR-L5) and the step counter did not advance (FR-B4).
+        assert_eq!(
+            format!("{:?}", engine.state()),
+            before,
+            "a rejected tsumo must not change the state"
+        );
+        assert_eq!(engine.state().seq, 1, "a rejected command is not a step");
     }
 
     /// T3.2.2 acceptance (AC-2): the mid-turn flower game — the same
