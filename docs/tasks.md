@@ -287,8 +287,9 @@ and passes `min_fan=2`; 0-faan hand passes only `min_fan=0` (chicken).
 **Scope:** `src/scoring/payout.rs`:
 `spicy_points(fan: u8, Spicy) -> i32` with the two tables pinned in
 tests (full: 1,2,4,8,…,8192; half: 1,2,4,8,16,24,32,48,64,96,128,192,
-256,384); `payout(total_fan: u8, &Ruleset, &WinSource) -> Payout {
-points: Points /*quarter units*/, transfers: [Points; 4] }` per
+256,384); `payout(winner: Seat, total_fan: u8, &Ruleset, &WinSource) ->
+Result<Payout, PayoutError>` with `Payout { points: Points /*quarter
+units*/, transfers: [Points; 4] /*absolute seats*/ }` per
 FR-S5 (DiscarderAll / DiscarderHalf / tsumo split); `apply_liability
 (&mut Payout, liable: Option<Seat>)` (tsumo only: liable seat pays the
 full amount in place of the three-way split).
@@ -302,8 +303,11 @@ both base stakes 8/16).
 **Note (E1 review, rule 4 admits base 4):** base 4 + `DiscarderHalf`
 + `min_fan = 0` admits a 0-fan hand whose quarter split is inexact
 (4/8 = 0.5 quarter-points) — the matrix above covers only bases 8/16.
-Decide explicitly in this task: reject the combination at the payout
-boundary, or tighten rule 4 to `% 8`. Do not let rounding creep in.
+DECIDED (pass D, `0be7c19`): reject the combination at the payout
+boundary — `payout()` returns `PayoutError::InexactSplit` for the
+inexact base-≡4(mod 8) 0-fan × DiscarderHalf case (and any
+unvalidated base); rule 4 stays the table-independent guard. No
+rounding anywhere.
 
 #### T2.3.2 — Penalties and liability (FR-N1, FR-N2)
 **Scope:** `src/scoring/penalties.rs`: `false_win_penalty(&Ruleset) ->
