@@ -1,0 +1,20 @@
+{
+  "fans": [
+    {
+      "name": "heavenly",
+      "faan": 13
+    },
+    {
+      "name": "self_pick",
+      "faan": 1
+    }
+  ],
+  "total_fan": 10,
+  "points": 4096,
+  "transfers": [
+    6144,
+    -2048,
+    -2048,
+    -2048
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "concealed": [
+    "Green",
+    "Green",
+    "Green",
+    "White",
+    "White",
+    "White",
+    "1m",
+    "2m",
+    "3m",
+    "4d",
+    "4d"
+  ],
+  "melds": [
+    {
+      "kind": "pung",
+      "tile": "Red",
+      "source": "S"
+    }
+  ],
+  "win": {
+    "source": "tsumo",
+    "seat_wind": "E",
+    "round_wind": "E",
+    "flowers": [
+      "Summer"
+    ],
+    "concealed_kong_broke_menzen": false,
+    "flags": {}
+  },
+  "ruleset": {
+    "min_fan": 3,
+    "fan_cap": 13,
+    "spicy": "full",
+    "base_points_3_fan": 8,
+    "ron_payer": "discarder_all",
+    "dealer_stays_on_draw": true,
+    "multiple_winners": true,
+    "seven_pairs": true,
+    "concealed_kong_breaks_concealed_hand": false,
+    "orphans_may_rob_concealed_kong": true,
+    "liability": [
+      "great_dragons",
+      "twelve_tile"
+    ],
+    "dead_wall": 14,
+    "false_win_penalty": "pay_cap_to_all",
+    "boat_rule": true,
+    "claim_dealers_first_discard": true
+  }
+}

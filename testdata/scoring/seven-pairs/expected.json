@@ -1,0 +1,24 @@
+{
+  "fans": [
+    {
+      "name": "seven_pairs",
+      "faan": 4
+    },
+    {
+      "name": "no_flowers",
+      "faan": 1
+    },
+    {
+      "name": "self_pick",
+      "faan": 1
+    }
+  ],
+  "total_fan": 6,
+  "points": 256,
+  "transfers": [
+    384,
+    -128,
+    -128,
+    -128
+  ]
+}

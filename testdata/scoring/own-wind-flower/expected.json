@@ -1,0 +1,28 @@
+{
+  "fans": [
+    {
+      "name": "all_chows",
+      "faan": 1
+    },
+    {
+      "name": "own_wind_flower",
+      "faan": 1
+    },
+    {
+      "name": "self_pick",
+      "faan": 1
+    },
+    {
+      "name": "concealed_hand",
+      "faan": 1
+    }
+  ],
+  "total_fan": 4,
+  "points": 64,
+  "transfers": [
+    96,
+    -32,
+    -32,
+    -32
+  ]
+}

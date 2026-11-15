@@ -1,0 +1,20 @@
+{
+  "fans": [
+    {
+      "name": "great_dragons",
+      "faan": 8
+    },
+    {
+      "name": "self_pick",
+      "faan": 1
+    }
+  ],
+  "total_fan": 9,
+  "points": 2048,
+  "transfers": [
+    3072,
+    -1024,
+    -1024,
+    -1024
+  ]
+}
