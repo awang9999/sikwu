@@ -426,17 +426,20 @@ scores in the outcome — the match layer persists it, T5.1.1); valid →
 liability hook from T2.3.2 already wired into E2's `payout` — call it
 here). Terminal observations reveal the winner's full hand to all seats
 (document).
-**Acceptance (tests):** the canonical 3-fan tsumo fixture (e.g. seat
-East: seat-wind pung + red-dragon pung + tsumo = 3 faan → 8 points →
-+12/−4/−4/−4 at base 8 — the fan list must be exactly
-`[SeatWind, RedDragon, SelfPick]`); a below-min tsumo → `FalseWin`
-with the default penalty (−3×cap to offender… note: cap 13 full spicy
-= 8192 → −24576/offender, +8192 each — assert exact values); a
-heavenly-hand fixture (dealer's initial 14 wins: 13 faan, limit — no
-wind/dragon/flower faan, + self-draw clamped by cap → 13 → 8192/384
-under full/half); a win-on-flower-replacement fixture (tsumo on a flower
-replacement with one more 1-fan → `WinOnKong` + `SelfPick` + the extra
-fan = 3).
+**Acceptance (tests):** (Epic 3 has no claims, so every tsumo hand is
+fully concealed and the `concealed_hand` fan always stacks.) The
+canonical tsumo fixture: seat East, seat-wind pung + red-dragon pung
++ tsumo → the fan list must be exactly
+`[SeatWind, RedDragon, ConcealedHand, SelfPick]` = 4 faan → 16 points
+→ +24/−8/−8/−8 at base 8; a below-min tsumo (2 faan: `SelfPick` +
+`ConcealedHand` only) → `FalseWin` with the default penalty
+(−3×cap to offender… note: cap 13 full spicy = 8192 → −24576/offender,
++8192 each — assert exact values); a heavenly-hand fixture (dealer's
+initial 14 wins, no wind/dragon/flower faan: `Heavenly` 13-fan limit +
+`SelfPick` + `ConcealedHand` = raw 15, clamped by the cap → 13 →
+8192/384 under full/half); a win-on-flower-replacement fixture (tsumo
+on a flower replacement with no other faan → `WinOnKong` + `SelfPick`
++ `ConcealedHand` = 3).
 
 **Epic 3 exit:** AC-1, AC-2 (tsumo half), AC-6 (deal + mid-turn), AC-7
 (engine side; match-side replay lands in T5.1.1).
