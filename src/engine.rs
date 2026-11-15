@@ -11,22 +11,21 @@
 //! only window into the state for a client (§11); [`Engine::state`]
 //! is the full state, server-side only.
 //!
-//! ## Staging (Epic 3, T3.2.1)
+//! ## Staging (Epic 3, T3.2.2)
 //!
-//! This pass is the skeleton of the turn loop. Per-command status:
+//! The no-claim fast path of the turn loop is complete:
+//! [`Command::Discard`] runs the full transition — the river append,
+//! the `pending_last_discard` flag, and the auto-advance (the next
+//! seat's head draw, the flower loop, `TurnSource`/`last_draw`
+//! bookkeeping, the lap increment, and exhaustion → `Draw`). Per-
+//! command status:
 //!
-//! | Command | This pass (T3.2.1) | Lands in |
+//! | Command | This pass (T3.2.2) | Lands in |
 //! |---|---|---|
-//! | `Discard` | **partial**: river append + phase to the next seat's `InTurn { Head }` — no auto-draw yet (the next seat acts on 13 tiles) | T3.2.2 (draw, flower replacement, exhaustion → `Draw`) |
-//! | `Tsumo` | rejected — `WrongPhase`: no draw has happened and the win path (validation, scoring, `Outcome`) does not exist yet | T3.2.3 |
+//! | `Discard` | **complete**: river append + auto-advance (head draw; flower → expose + tail replacement, repeat; head exhausted → `Terminal::Draw`), with `TurnSource` tracked per FR-C8 | — |
+//! | `Tsumo` | rejected — `WrongPhase`: the FR-C8 phase check (`source` ∈ {Deal, Head, Tail}) is in place, but the win path (validation, scoring, `Outcome`) does not exist yet | T3.2.3 |
 //! | `Kong` (all kinds) | rejected — `WrongPhase`: kong bookkeeping does not exist yet; no claims phase for `Open` | T4.2.1 / T4.1.1 |
 //! | `Chow` / `Pung` / `Win` / `Pass` | rejected — `WrongPhase`: the claims phase does not exist yet (claims are structurally absent until M4, not disabled by a flag) | T4.1.1 |
-//!
-//! Because the discard is partial, a hand driven through more than a
-//! few discards in this pass degrades (hands shrink instead of
-//! redrawing); the invariants are written for the completed
-//! transition and the tests drive at most one legal discard. T3.2.2
-//! completes the transition — no API change.
 //!
 //! `begin_hand` is an associated function returning
 //! `(Engine, Vec<Event>)`: an engine is **per-hand** — it is created
@@ -36,17 +35,19 @@
 //! sketch shows `&mut self`; the per-hand shape is the cleaner reading
 //! of "Match calls `Engine::begin_hand` with the next `HandSetup`.")
 
-use crate::command::Command;
+use std::collections::BTreeSet;
+
+use crate::command::{Command, KongKind};
 use crate::deal::{DealResult, deal};
 use crate::event::{Event, EventKind};
 use crate::hand::Seat;
 use crate::observation::{Observation, WallCounts, hand_to_ids, meld_views_for};
-use crate::phase::{Phase, PhasePublic, TurnSource};
+use crate::phase::{Outcome, Phase, PhasePublic, TurnSource};
 use crate::rules::{InvalidRuleset, Ruleset};
 use crate::scoring::payout::Points;
 use crate::state::{GameState, Player};
 use crate::tile::{Honor, TileId, TileKind};
-use crate::wall::{InvalidWall, Wall};
+use crate::wall::{InvalidWall, Wall, WallExhausted};
 
 /// Head draws consumed by the deal (FR-D1): three four-tile rounds
 /// (48) plus the five-tile jump block.
@@ -283,16 +284,50 @@ impl Engine {
                     command: cmd,
                 });
             }
-            Phase::InTurn { seat, .. } => match cmd {
+            Phase::InTurn { seat, source } => match cmd {
+                // FR-C1: the in-turn command — always valid in turn
+                // (the tile is checked against the hand in `discard`).
                 Command::Discard { by, tile } => {
                     if by != *seat {
                         return Err(CommandError::NotYourTurn { by, in_turn: *seat });
                     }
                     self.discard(by, tile)?
                 }
-                // Staging (T3.2.1): no win path, no kong bookkeeping,
-                // no claims phase — see the module docs.
-                _ => {
+                // FR-C8: the in-turn win/kong commands are legal only
+                // when the turn was entered by a draw (`source` in
+                // {Deal, Head, Tail}). `TurnSource::Claim` is
+                // unreachable today — no claims phase exists until M4
+                // (T4.1.1 adds `ClaimsOpen`) — and the handlers do
+                // not exist yet either (Tsumo: T3.2.3, kong: T4.2.1),
+                // so every in-turn Tsumo/Kong is still rejected
+                // `WrongPhase` in this pass; the next pass adds its
+                // handler behind exactly this source check.
+                Command::Tsumo { .. }
+                | Command::Kong {
+                    kind: KongKind::Concealed | KongKind::Added,
+                    ..
+                } => {
+                    debug_assert!(
+                        !matches!(source, TurnSource::Claim),
+                        "TurnSource::Claim is unreachable until the claims phase lands (M4)"
+                    );
+                    return Err(CommandError::WrongPhase {
+                        by: cmd.by(),
+                        command: cmd,
+                    });
+                }
+                // Claims (Chow, Pung, Win, Pass, and the kong claim
+                // `Open`): the claims phase does not exist yet —
+                // structurally absent until M4, not disabled by a flag
+                // (Conventions, staging note).
+                Command::Chow { .. }
+                | Command::Pung { .. }
+                | Command::Win { .. }
+                | Command::Pass { .. }
+                | Command::Kong {
+                    kind: KongKind::Open,
+                    ..
+                } => {
                     return Err(CommandError::WrongPhase {
                         by: cmd.by(),
                         command: cmd,
@@ -339,37 +374,125 @@ impl Engine {
         &self.state
     }
 
-    /// The partial discard transition (T3.2.1 staging — see the
-    /// module docs): remove the tile from the in-turn seat's hand,
-    /// append it to the river, and hand the turn to the next seat
-    /// (`InTurn { Head }`, no draw yet — T3.2.2 performs the
-    /// auto-draw, the flower replacement, and the exhaustion check).
+    /// The completed discard transition (T3.2.2, FR-L1–L4): remove
+    /// the tile from the in-turn seat's hand, append it to the river
+    /// in order, set the final-discard and dealer-discard flags, and
+    /// auto-advance — the next seat draws from the head and acts, or
+    /// the hand ends in a draw. One engine step: every event it
+    /// emits carries the step's `seq` (FR-B4). Event order within
+    /// the step: the [`EventKind::Discard`], then, for a hand that
+    /// continues, each [`EventKind::FlowerExposed`] the next seat
+    /// exposed and the tile-less [`EventKind::Drew`]; for an
+    /// exhausted head, the [`EventKind::Terminal`] instead.
     fn discard(&mut self, by: Seat, tile: TileKind) -> Result<Vec<Event>, CommandError> {
         let index = by.index();
         if self.state.players[index].hand.get(tile) == 0 {
             return Err(CommandError::InvalidTile { by, tile });
         }
 
-        self.state.seq += 1;
+        let step = self.state.seq + 1;
+        self.state.seq = step;
         let id = GameState::river_tile_id(&self.state.discards[index], tile);
         self.state.players[index]
             .hand
             .remove(tile)
             .expect("the tile was just checked to be in the hand");
         self.state.discards[index].push(id);
-        // T3.2.2 will: draw from the head for the next seat (flower
-        // → expose + tail replacement, repeat), set `last_draw`,
-        // `pending_last_discard` (live wall empty), `first_dealer_discard_seen`,
-        // and the lap/`passed_wins` bookkeeping.
-        self.state.phase = Phase::InTurn {
-            seat: seat_after(by, 1),
-            source: TurnSource::Head,
-        };
-        let events = vec![Event {
-            seq: self.state.seq,
+
+        // FR-V4: the dealer has now discarded at least once (read by
+        // the earthly-hand detection, T4.1.1).
+        if by == self.state.dealer {
+            self.state.first_dealer_discard_seen = true;
+        }
+        // FR-L4: the live wall is empty — this is the final discard
+        // of the hand (the last-catch fan for a win on it, FR-K6).
+        if self.state.wall.live_remaining() == 0 {
+            self.state.pending_last_discard = true;
+        }
+
+        let mut events = vec![Event {
+            seq: step,
             kind: EventKind::Discard { by, tile },
         }];
+        // The auto-advance: the next seat draws (or the hand ends).
+        events.extend(self.advance_after_discard(by, step));
         Ok(events)
+    }
+
+    /// The auto-advance after a discard (FR-L1, FR-L2): the next seat
+    /// draws from the **head**; a flower is exposed and tail-replaced,
+    /// repeating while the replacements are flowers, until a
+    /// non-flower enters the hand; a head that is exhausted before a
+    /// non-flower draw ends the hand in a draw (FR-L4).
+    ///
+    /// Returns the step's events after the `Discard`: each
+    /// [`EventKind::FlowerExposed`] in exposure order, then the
+    /// tile-less [`EventKind::Drew`] — or the
+    /// [`EventKind::Terminal`] `Draw` when the head is exhausted. All
+    /// carry `step` (one engine step, FR-B4).
+    ///
+    /// The turn's [`TurnSource`] is the stream that supplied the tile
+    /// the seat now holds: `Head` for a plain head draw, `Tail` when
+    /// the turn's final tile is a flower replacement (FR-L2) — the
+    /// same distinction `last_draw` records for the win-condition
+    /// flags (T3.2.3).
+    fn advance_after_discard(&mut self, from: Seat, step: u64) -> Vec<Event> {
+        let next = seat_after(from, 1);
+        let mut events = Vec::new();
+
+        let drawn = match self.state.wall.draw_head() {
+            Err(WallExhausted) => {
+                // FR-L4: no live tile left for the next seat — the
+                // hand ends in a draw (no score change).
+                self.state.phase = Phase::Terminal(Outcome::Draw);
+                events.push(Event {
+                    seq: step,
+                    kind: EventKind::Terminal {
+                        outcome: Outcome::Draw,
+                    },
+                });
+                return events;
+            }
+            Ok(id) => id,
+        };
+
+        // The flower loop (FR-L2): expose and tail-replace until a
+        // non-flower enters the hand. Bounded: at most 8 flowers
+        // exist, and every replacement consumes one.
+        let mut kind = drawn.kind();
+        let mut source = TurnSource::Head;
+        while let TileKind::Flower(flower) = kind {
+            self.state.players[next.index()].flowers.push(flower);
+            events.push(Event {
+                seq: step,
+                kind: EventKind::FlowerExposed { by: next, flower },
+            });
+            let replacement = self.state.wall.draw_tail().expect(
+                "the tail stream holds every flower replacement: at most 8 tail draws in the whole hand",
+            );
+            source = TurnSource::Tail;
+            kind = replacement.kind();
+        }
+        self.state.players[next.index()]
+            .hand
+            .add(kind)
+            .expect("the loop stops at a non-flower kind");
+        self.state.last_draw = Some((next, source));
+
+        // The turn has returned to the dealer: the go-round
+        // completes (FR-P5 lap bookkeeping, with the boat-rule
+        // passed kinds cleared for the new lap).
+        if next == self.state.dealer {
+            self.state.lap += 1;
+            self.state.passed_wins = std::array::from_fn(|_| BTreeSet::new());
+        }
+
+        self.state.phase = Phase::InTurn { seat: next, source };
+        events.push(Event {
+            seq: step,
+            kind: EventKind::Drew { by: next },
+        });
+        events
     }
 }
 
@@ -383,7 +506,6 @@ fn seat_after(from: Seat, offset: usize) -> Seat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::KongKind;
     use crate::tile::Honor;
 
     /// The labeled wall: position `i` holds canonical ID `i` (the
@@ -802,13 +924,15 @@ mod tests {
         }
     }
 
-    /// The partial discard transition (T3.2.1 staging): river append
-    /// with the canonical ID, hand 14 → 13, phase to the next seat's
-    /// `InTurn { Head }`, one seq-2 Discard event, invariants hold.
+    /// T3.2.2 acceptance: the completed discard transition — river
+    /// append with the canonical ID, hand 14 → 13, the auto-advance
+    /// (the next seat's head draw, `TurnSource::Head`, `last_draw`),
+    /// and the step's events (Discard + the tile-less Drew, one seq).
     #[test]
-    fn a_legal_discard_is_partial_in_this_pass() {
+    fn a_legal_discard_completes_the_turn() {
         let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
         let five_d: TileKind = "5d".parse().expect("a tile name");
+        let five_s: TileKind = "5s".parse().expect("a tile name");
 
         let events = engine
             .apply(Command::Discard {
@@ -823,13 +947,17 @@ mod tests {
         for seat in 1..4 {
             assert!(state.discards[seat].is_empty());
         }
-        // East's hand is down to 13; the others are untouched at 13.
+        // East's hand is down to 13; South auto-drew the next head
+        // tile (wall index 53 = 5s) and holds 14; the others wait on
+        // 13.
         assert_eq!(state.players[0].hand.len(), 13);
-        for seat in 1..4 {
+        assert_eq!(state.players[1].hand.len(), 14);
+        assert_eq!(state.players[1].hand.get(five_s), 1);
+        for seat in 2..4 {
             assert_eq!(state.players[seat].hand.len(), 13);
         }
-        // Phase: the next seat (South) in turn, source Head — with no
-        // draw yet (T3.2.2 performs it), so South acts on 13.
+        // Phase: South in turn on the head draw, with the draw
+        // recorded (FR-C8 keys off the source; T3.2.3 off the record).
         assert_eq!(
             state.phase,
             Phase::InTurn {
@@ -837,26 +965,34 @@ mod tests {
                 source: TurnSource::Head
             }
         );
+        assert_eq!(state.last_draw, Some((Seat::South, TurnSource::Head)));
         assert_eq!(state.seq, 2);
-        assert_eq!(state.last_draw, None, "no draw has happened");
 
-        // The event stream: the seq-2 discard with the tile (public).
+        // The step's events: the discard and the tile-less draw — one
+        // step, one seq (FR-B4).
         assert_eq!(
             events,
-            vec![Event {
-                seq: 2,
-                kind: EventKind::Discard {
-                    by: Seat::East,
-                    tile: five_d
-                }
-            }]
+            vec![
+                Event {
+                    seq: 2,
+                    kind: EventKind::Discard {
+                        by: Seat::East,
+                        tile: five_d
+                    },
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::Drew { by: Seat::South },
+                },
+            ]
         );
 
         // South's observation now shows the public river and its own
-        // hand; East's river tile is public to everyone.
+        // 14-tile hand (the drawn tile is visible to South only);
+        // East's river tile is public to everyone.
         let south = engine.observe(Seat::South);
         assert_eq!(south.rivers[0], vec![TileId(16)]);
-        assert_eq!(south.hand.len(), 13);
+        assert_eq!(south.hand.len(), 14);
         let east = engine.observe(Seat::East);
         assert_eq!(east.rivers[0], vec![TileId(16)]);
         assert_eq!(
@@ -866,6 +1002,365 @@ mod tests {
                 source: TurnSource::Head
             }
         );
+    }
+
+    /// The in-turn seat of a live hand (the tests drive the no-claim
+    /// fast path).
+    fn in_turn(engine: &Engine) -> Seat {
+        match &engine.state().phase {
+            Phase::InTurn { seat, .. } => *seat,
+            Phase::Terminal(_) => panic!("the hand has ended"),
+        }
+    }
+
+    /// The first kind `seat` holds (a deterministic discard).
+    fn first_kind_of(engine: &Engine, seat: Seat) -> TileKind {
+        engine.state().players[seat.index()]
+            .hand
+            .iter()
+            .next()
+            .expect("the in-turn seat holds a tile")
+            .0
+    }
+
+    /// Drive `count` no-claim discards (each seat discarding its
+    /// first held kind), collecting all their events.
+    fn drive_discards(engine: &mut Engine, count: usize) -> Vec<Event> {
+        let mut all = Vec::new();
+        for _ in 0..count {
+            let seat = in_turn(engine);
+            let tile = first_kind_of(engine, seat);
+            all.extend(
+                engine
+                    .apply(Command::Discard { by: seat, tile })
+                    .expect("a no-claim discard is legal in turn"),
+            );
+        }
+        all
+    }
+
+    /// Drive the no-claim game to its terminal, collecting the
+    /// discards' events (the deal's events are the caller's).
+    fn drive_until_terminal(engine: &mut Engine) -> Vec<Event> {
+        let mut all = Vec::new();
+        while matches!(engine.state().phase, Phase::InTurn { .. }) {
+            let seat = in_turn(engine);
+            let tile = first_kind_of(engine, seat);
+            all.extend(
+                engine
+                    .apply(Command::Discard { by: seat, tile })
+                    .expect("a no-claim discard is legal in turn"),
+            );
+        }
+        all
+    }
+
+    /// T3.2.2 acceptance (AC-1): the no-claim game on a wall whose
+    /// dead zone parks all 8 flowers (the labeled wall: flowers at
+    /// indices 136..143 inside the dead zone [130, 144)) ends in
+    /// `Terminal::Draw` after exactly 53 deal draws + 77 head draws
+    /// (130 − 53) — 78 discards total — with an empty score delta.
+    #[test]
+    fn the_no_claim_game_ends_in_a_draw_at_exhaustion() {
+        let (mut engine, deal_events) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+        let mut events = deal_events;
+        events.extend(drive_until_terminal(&mut engine));
+
+        let state = engine.state();
+        // The hand ended in a draw (FR-L4) with no score change.
+        assert!(matches!(state.phase, Phase::Terminal(Outcome::Draw)));
+        for player in &state.players {
+            assert_eq!(player.score, Points::new(0), "a draw changes no score");
+        }
+
+        // Exactly 78 discards: each of the 77 in-game head draws was
+        // followed by a discard, and the 78th (final) discard found
+        // the live wall already empty. East and South discard 20
+        // times each (the 78th is South's), West and North 19.
+        let per_seat: [usize; 4] = [0, 1, 2, 3].map(|i| state.discards[i].len());
+        assert_eq!(per_seat, [20, 20, 19, 19]);
+        assert_eq!(per_seat.iter().sum::<usize>(), 78);
+
+        // The wall: all 130 live tiles drawn (53 deal + 77 turn),
+        // the 14 dead-zone tiles untouched, no flower ever exposed.
+        assert_eq!(state.wall.head, 130);
+        assert_eq!(state.wall.live_remaining(), 0);
+        assert_eq!(state.wall.dead_remaining(), 14);
+        assert!(state.players.iter().all(|p| p.flowers.is_empty()));
+
+        // The turn-loop bookkeeping: the final discard is flagged,
+        // the dealer has discarded, and the turn lapsed back to the
+        // dealer on discards 4, 8, …, 76 — 19 laps.
+        assert!(
+            state.pending_last_discard,
+            "the 78th discard is the final discard"
+        );
+        assert!(state.first_dealer_discard_seen);
+        assert_eq!(state.lap, 19);
+
+        // The event stream: the seq-1 HandStarted, then 77 steps of
+        // (Discard, Drew) and the final step (Discard, Terminal) —
+        // 157 events, the last at seq 79 (step = the deal + 78
+        // discards).
+        assert_eq!(events.len(), 157);
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e.kind, EventKind::FlowerExposed { .. })),
+            "no flower is ever drawn in this wall"
+        );
+        assert_eq!(
+            events.last(),
+            Some(&Event {
+                seq: 79,
+                kind: EventKind::Terminal {
+                    outcome: Outcome::Draw
+                },
+            })
+        );
+    }
+
+    /// T3.2.2 acceptance (AC-2): the mid-turn flower game — the same
+    /// seat that auto-draws draws a flower, the engine exposes it and
+    /// tail-replaces it, and the seat discards with 14 tiles; the
+    /// `FlowerExposed` event fires in the discard's step.
+    #[test]
+    fn a_mid_turn_flower_is_exposed_and_tail_replaced() {
+        // Bamboo (ID 143) to head index 53 — the first in-game head
+        // draw (South's, after East's first discard) — and its ID 53
+        // to the tail start, so the replacement is a plain tile (5s).
+        let mut wall = TileId::all();
+        wall.swap(53, 143);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let bamboo = crate::tile::Flower::Bamboo;
+
+        // East discards; the auto-advance draws the flower for South.
+        let east_tile = first_kind_of(&engine, Seat::East);
+        let events = engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: east_tile,
+            })
+            .expect("the discard is legal in turn");
+
+        let state = engine.state();
+        // South exposed the flower and drew the tail replacement:
+        // 14 tiles, a `Tail` turn (the turn's final tile came from
+        // the tail, FR-L2), the draw recorded.
+        assert_eq!(state.players[1].hand.len(), 14);
+        assert_eq!(state.players[1].flowers, vec![bamboo]);
+        assert_eq!(
+            state.players[1]
+                .hand
+                .get("5s".parse().expect("a tile name")),
+            1
+        );
+        assert_eq!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Tail
+            }
+        );
+        assert_eq!(state.last_draw, Some((Seat::South, TurnSource::Tail)));
+
+        // The step's events: the discard, the flower exposure, the
+        // tile-less draw — one step, one seq (FR-B4).
+        assert_eq!(
+            events,
+            vec![
+                Event {
+                    seq: 2,
+                    kind: EventKind::Discard {
+                        by: Seat::East,
+                        tile: east_tile,
+                    },
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::South,
+                        flower: bamboo,
+                    },
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::Drew { by: Seat::South },
+                },
+            ]
+        );
+
+        // South then discards; the loop continues on the head: West
+        // draws a plain tile (wall index 54) and holds 14.
+        let south_tile = first_kind_of(&engine, Seat::South);
+        let events = engine
+            .apply(Command::Discard {
+                by: Seat::South,
+                tile: south_tile,
+            })
+            .expect("the discard is legal in turn");
+        let state = engine.state();
+        assert_eq!(state.players[2].hand.len(), 14);
+        assert_eq!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::West,
+                source: TurnSource::Head
+            }
+        );
+        assert_eq!(state.last_draw, Some((Seat::West, TurnSource::Head)));
+        assert_eq!(
+            events,
+            vec![
+                Event {
+                    seq: 3,
+                    kind: EventKind::Discard {
+                        by: Seat::South,
+                        tile: south_tile,
+                    },
+                },
+                Event {
+                    seq: 3,
+                    kind: EventKind::Drew { by: Seat::West },
+                },
+            ]
+        );
+    }
+
+    /// T3.2.2 acceptance (AC-3): the exhaustion boundary is exact —
+    /// the 77th in-game head draw is the last live tile (the live
+    /// wall is empty, the in-turn seat holds it, no final-discard
+    /// flag yet), and the 78th discard sets `pending_last_discard`
+    /// and ends the hand in a draw.
+    #[test]
+    fn the_exhaustion_boundary_is_exact() {
+        let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+
+        // 77 discards consume the 77 in-game head draws: the last
+        // live tile (wall index 129) is drawn.
+        drive_discards(&mut engine, 77);
+        let state = engine.state();
+        assert_eq!(
+            state.wall.live_remaining(),
+            0,
+            "the 77th head draw took the last live tile"
+        );
+        assert_eq!(state.wall.dead_remaining(), 14);
+        let seat = match state.phase {
+            Phase::InTurn { seat, .. } => seat,
+            _ => panic!("the hand must still be live after 77 discards"),
+        };
+        assert_eq!(
+            state.players[seat.index()].hand.len(),
+            14,
+            "the in-turn seat holds the last live tile"
+        );
+        assert!(
+            !state.pending_last_discard,
+            "the final discard has not happened yet"
+        );
+        assert_eq!(state.seq, 78, "the deal + 77 discard steps");
+
+        // The 78th discard: the final discard — `pending_last_discard`
+        // is set, the head cannot draw, and the hand ends in a draw.
+        let tile = first_kind_of(&engine, seat);
+        let events = engine
+            .apply(Command::Discard { by: seat, tile })
+            .expect("the discard is legal in turn");
+        let state = engine.state();
+        assert!(state.pending_last_discard);
+        assert!(matches!(state.phase, Phase::Terminal(Outcome::Draw)));
+        assert_eq!(state.discards.iter().map(Vec::len).sum::<usize>(), 78);
+        assert_eq!(
+            events.last(),
+            Some(&Event {
+                seq: 79,
+                kind: EventKind::Terminal {
+                    outcome: Outcome::Draw
+                },
+            })
+        );
+    }
+
+    /// The lap increments when the turn returns to the dealer, and
+    /// the boat-rule `passed_wins` bookkeeping is cleared with it
+    /// (FR-P5; the boat rule itself lands in T4.1.1).
+    #[test]
+    fn the_lap_increments_when_the_turn_returns_to_the_dealer() {
+        let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+        let passed: TileKind = "1m".parse().expect("a tile name");
+        // Seed the boat-rule bookkeeping the lap must clear (the
+        // claims path that populates it lands in T4.1.1).
+        for set in &mut engine.state.passed_wins {
+            set.insert(passed);
+        }
+        assert_eq!(engine.state().lap, 0);
+
+        // One full go-round: East, South, West, North → East.
+        drive_discards(&mut engine, 4);
+
+        let state = engine.state();
+        assert_eq!(state.lap, 1, "the turn lapped back to the dealer");
+        assert!(
+            state.passed_wins.iter().all(|s| s.is_empty()),
+            "the lap increment clears passed_wins"
+        );
+        // The dealer is in turn again, on a head draw.
+        assert_eq!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::East,
+                source: TurnSource::Head
+            }
+        );
+        assert_eq!(state.last_draw, Some((Seat::East, TurnSource::Head)));
+    }
+
+    /// Tsumo and the in-turn kongs are `WrongPhase` in this pass even
+    /// though FR-C8 admits them (`source` ∈ {Deal, Head, Tail}) — the
+    /// handlers land in T3.2.3/T4.2.1; the state stays untouched.
+    #[test]
+    fn in_turn_tsumo_and_kong_are_rejected_until_their_passes() {
+        let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+
+        // On the deal turn (source Deal — FR-C8-legal), all three are
+        // still rejected: the win/kong paths do not exist yet.
+        let cases = [
+            Command::Tsumo { by: Seat::East },
+            Command::Kong {
+                by: Seat::East,
+                kind: KongKind::Concealed,
+                tile: one_d,
+            },
+            Command::Kong {
+                by: Seat::East,
+                kind: KongKind::Added,
+                tile: one_d,
+            },
+        ];
+        for cmd in cases {
+            let before = format!("{:?}", engine.state());
+            let err = engine
+                .apply(cmd)
+                .expect_err("the handler does not exist yet");
+            assert_eq!(
+                err,
+                CommandError::WrongPhase {
+                    by: cmd.by(),
+                    command: cmd,
+                },
+                "{cmd:?} must be WrongPhase until its handler lands"
+            );
+            assert_eq!(
+                format!("{:?}", engine.state()),
+                before,
+                "a rejected command must not change the state"
+            );
+        }
     }
 
     /// Commands after a terminal outcome are `WrongPhase` — pin the

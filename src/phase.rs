@@ -42,6 +42,10 @@ pub enum TurnSource {
     Tail,
     /// The seat claimed another player's discard and acts without
     /// drawing: it may only discard (FR-P6, FR-C8).
+    ///
+    /// Currently unreachable: no claims phase exists until M4 (T4.1.1
+    /// adds `ClaimsOpen`), so the engine never constructs it —
+    /// discards go straight to the next turn's auto-draw.
     Claim,
 }
 

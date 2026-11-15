@@ -118,12 +118,14 @@ pub struct GameState {
     /// The current phase (FR-B1: the phase and in-turn seat).
     pub phase: Phase,
     /// The go-round (一巡) counter for the boat rule (FR-P5). Starts
-    /// at 0; incremented when the turn laps back past the dealer
-    /// (T3.2.2), which also clears [`GameState::passed_wins`].
+    /// at 0; incremented when the turn laps back to the dealer (the
+    /// discard transition's auto-advance), which also clears
+    /// [`GameState::passed_wins`].
     pub lap: u8,
     /// Per seat, the tile kinds the seat passed on as a winning
     /// discard in the current lap (the boat rule, FR-P5). Cleared on
-    /// each lap increment (T3.2.2).
+    /// each lap increment (the claims path that populates it lands in
+    /// T4.1.1).
     pub passed_wins: [BTreeSet<TileKind>; 4],
     /// The monotonic step counter (FR-B4): every engine step
     /// (`begin_hand` and each successful command) increments it by one
@@ -132,15 +134,15 @@ pub struct GameState {
     pub seq: u64,
     /// Whether the next unclaimed discard is the final discard of the
     /// hand (the live wall is empty): a win on it scores the
-    /// last-catch fan (FR-K6). Set by the discard transition (T3.2.2).
+    /// last-catch fan (FR-K6). Set by the discard transition when the
+    /// live wall is empty.
     pub pending_last_discard: bool,
     /// Whether the dealer has discarded at least once (FR-V4 earthly
     /// hand detection; the flag is consumed by the ron path, T4.1.1).
     pub first_dealer_discard_seen: bool,
     /// The most recent draw: which seat drew and from which stream.
-    /// `None` straight after the deal (the deal is not a draw) and in
-    /// the T3.2.1 staging states where the next turn has not drawn
-    /// yet; set by head/tail draws (T3.2.2) and read by the
+    /// `None` straight after the deal (the deal is not a draw); set
+    /// by the turn loop's head/tail draws and read by the
     /// win-condition flags (T3.2.3).
     pub last_draw: Option<(Seat, TurnSource)>,
 }

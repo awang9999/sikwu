@@ -39,8 +39,8 @@ pub struct Event {
 /// What happened at one step (see the module docs for the visibility
 /// rules).
 ///
-/// Grows in later passes: the claim and meld events (T4.1.1/T4.2.1)
-/// and the draw announcement (`Drew`) start being *emitted* in
+/// Grows in later passes: the claim and meld events (T4.1.1/T4.2.1).
+/// The draw announcement (`Drew`) is emitted by the turn loop from
 /// T3.2.2.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -63,7 +63,9 @@ pub enum EventKind {
         flower: Flower,
     },
     /// `by` drew a tile (public announcement, tile-less — §11).
-    /// Emitted from T3.2.2 (the turn-loop draws).
+    /// Emitted by the turn loop (T3.2.2): one per completed turn, for
+    /// the tile the seat now holds — a head draw that is a flower is
+    /// a [`EventKind::FlowerExposed`], not a `Drew`.
     Drew {
         /// The seat that drew.
         by: Seat,
