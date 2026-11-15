@@ -28,15 +28,20 @@ use std::fmt;
 use crate::tile::{TileId, TileKind, kind_index, kind_of_id};
 
 /// A 144-tile wall with head/tail draw streams.
+///
+/// The fields are crate-visible (not public) so the engine's debug
+/// invariant checks (FR-E2, the wall-pointers monotonicity check in the
+/// `state` module) and its tests can inspect or corrupt them; construct
+/// a wall via [`Wall::new`] and mutate it only through the draw methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wall {
-    tiles: [TileId; 144],
+    pub(crate) tiles: [TileId; 144],
     /// Next index the head stream would draw; advances 0 → `144 - dead`.
-    head: usize,
+    pub(crate) head: usize,
     /// Last index the tail stream can still draw; retreats 143 → `dead`.
-    tail: usize,
+    pub(crate) tail: usize,
     /// Size of the dead wall (`144 - dead` is the live/dead boundary).
-    dead: usize,
+    pub(crate) dead: usize,
 }
 
 /// The wall could not be constructed (see [`Wall::new`]).

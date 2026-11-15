@@ -1,0 +1,271 @@
+//! The per-seat view of the game (architecture §11, FR-B3).
+//!
+//! [`Observation`] is what a client sees — the **only** way a client
+//! sees the game. [`Engine::observe`](crate::engine::Engine::observe)
+//! is the single builder: no other code constructs an
+//! [`Observation`], so "no other player's concealed tile kind may
+//! appear in any observation" (FR-B3) holds by construction.
+//!
+//! **Opacity rules pinned by tests (§11):**
+//!
+//! - Other seats' concealed tiles appear in no public type:
+//!   [`Observation::hand`] holds only the observing seat's concealed
+//!   tiles, and the rivers, flowers, and melds are the public
+//!   information only (pinned by the `engine` module's
+//!   information-hiding test).
+//! - Concealed kongs: [`MeldView::tile`] is `Option<TileKind>` — a
+//!   concealed kong is `None` for the other three seats and `Some`
+//!   for its owner; open/added kongs and chows/pungs are always
+//!   public (pinned here, `tests::meld_view_opacity`; the in-game
+//!   leak scenario lands with the kong pass, T4.2.1 — no melds exist
+//!   yet in this pass).
+//!
+//! Serde derives land at T6.1.1 (NFR-4).
+
+use crate::hand::{Hand, Seat};
+use crate::meld::Meld;
+use crate::phase::PhasePublic;
+use crate::scoring::payout::Points;
+use crate::state::Player;
+use crate::tile::{Flower, TileId, TileKind, kind_index};
+
+/// A claim the observing seat may send right now (FR-C9; populated by
+/// the claim pass, T4.1.1 — always empty in Epic 3, where no claims
+/// phase exists). Drives the client's claim buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimOption {
+    /// Claim a chow with this specific three-tile run (FR-C4).
+    Chow {
+        /// The chow's three tiles.
+        run: [TileKind; 3],
+    },
+    /// Claim a pung of the current discard (FR-C5).
+    Pung,
+    /// Claim an open kong of the current discard (FR-C3).
+    Kong,
+    /// Claim a win (ron) on the current discard (FR-C6).
+    Win,
+    /// Pass (FR-C7).
+    Pass,
+}
+
+/// One exposed meld as a seat sees it (FR-B1, §11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeldView {
+    /// The seat that owns the meld.
+    pub by: Seat,
+    /// The meld's shape (a chow's three tiles are always public).
+    pub kind: crate::meld::MeldKind,
+    /// The meld's tile — `None` for a concealed kong as seen by a
+    /// seat that is not its owner (FR-K4, §11); always `Some` for
+    /// chows, pungs, and open/added kongs.
+    pub tile: Option<TileKind>,
+    /// The seat that discarded the tile this meld was claimed from;
+    /// `None` for melds declared from the owner's own hand (public
+    /// provenance — it drives the liability display, FR-N2).
+    pub source: Option<Seat>,
+}
+
+/// The wall counts a client may see (FR-B1: "wall counts"). The
+/// undrawn tiles themselves are private.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WallCounts {
+    /// Undrawn tiles remaining in the live zone.
+    pub live_remaining: usize,
+    /// Undrawn tiles remaining in the dead zone.
+    pub dead_remaining: usize,
+}
+
+/// The per-seat view of the game (architecture §11, FR-B3).
+///
+/// Built only by [`Engine::observe`](crate::engine::Engine::observe).
+/// Contains no other seat's concealed tile kind (module docs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    /// The seat this observation is for.
+    pub seat: Seat,
+    /// The dealer of the hand (FR-B3: "round wind/dealer").
+    pub dealer: Seat,
+    /// The prevailing wind.
+    pub round_wind: crate::tile::Honor,
+    /// The public form of the current phase.
+    pub phase: PhasePublic,
+    /// ONLY this seat's concealed tiles (the canonical ID of each
+    /// copy, in canonical kind order).
+    pub hand: Vec<TileId>,
+    /// Every exposed meld of all four players, in completion order
+    /// per owner, with concealed-kong opacity (module docs).
+    pub melds: Vec<MeldView>,
+    /// All four discard rivers (public, in order).
+    pub rivers: [Vec<TileId>; 4],
+    /// All four exposed flower racks (public, in exposure order).
+    pub flowers: [Vec<Flower>; 4],
+    /// The wall counts (the undrawn tiles are private).
+    pub wall: WallCounts,
+    /// The discard under claim (the discarder and its tile) —
+    /// `Some` while a claims phase is open (M4); always `None` in
+    /// Epic 3.
+    pub current_discard: Option<(Seat, TileId)>,
+    /// The claim commands THIS seat may send right now (module docs).
+    pub my_claims: Vec<ClaimOption>,
+    /// The four scores in quarter points (FR-B1, FR-M1).
+    pub scores: [Points; 4],
+    /// The monotonic step number (FR-B4).
+    pub seq: u64,
+}
+
+/// The concealed hand as a deterministic `Vec<TileId>`: for each kind
+/// in canonical order, the kind's `count` canonical copy IDs in
+/// ascending order. (The copies of a kind are interchangeable; this
+/// is the canonical encoding the client renders.)
+pub(crate) fn hand_to_ids(hand: &Hand) -> Vec<TileId> {
+    let mut ids = Vec::with_capacity(hand.len());
+    for (kind, count) in hand.iter() {
+        let base = kind_index(kind) as u16 * 4;
+        for copy in 0..count {
+            ids.push(TileId(base + copy as u16));
+        }
+    }
+    ids
+}
+
+/// The per-seat projection of the four players' melds (the single
+/// place [`MeldView`]s are built — the concealed-kong opacity rule of
+/// the module docs lives here).
+pub(crate) fn meld_views_for(seat: Seat, players: &[Player; 4]) -> Vec<MeldView> {
+    let mut views = Vec::new();
+    for (owner_idx, player) in players.iter().enumerate() {
+        let owner = Seat::from_index(owner_idx).expect("owner index is in 0..4");
+        for meld in &player.melds {
+            views.push(meld_view_for(seat, owner, meld));
+        }
+    }
+    views
+}
+
+/// Project one meld to a single seat's view (the opacity rule):
+/// a concealed kong's tile is visible to its owner only; everything
+/// else is public.
+pub(crate) fn meld_view_for(seat: Seat, owner: Seat, meld: &Meld) -> MeldView {
+    let hidden =
+        matches!(meld.kind, crate::meld::MeldKind::Kong { concealed: true }) && seat != owner;
+    MeldView {
+        by: owner,
+        kind: meld.kind,
+        tile: (!hidden).then_some(meld.tile),
+        source: meld.source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meld::{Chow, MeldKind};
+
+    /// A board with one of every meld shape: East a concealed kong of
+    /// Red, West a claimed pung of Green (from East's discard), North
+    /// a chow (claimed from South's 3m discard).
+    fn crafted_players() -> [Player; 4] {
+        let mut players: [Player; 4] = std::array::from_fn(|_| Player::new(Points::new(0)));
+        players[0].melds.push(Meld {
+            kind: MeldKind::Kong { concealed: true },
+            tile: TileKind::Honor(crate::tile::Honor::Red),
+            source: None,
+        });
+        players[2].melds.push(Meld {
+            kind: MeldKind::Pung,
+            tile: TileKind::Honor(crate::tile::Honor::Green),
+            source: Some(Seat::East),
+        });
+        players[3].melds.push(Meld {
+            kind: MeldKind::Chow(
+                Chow::try_new([
+                    TileKind::Suited(crate::tile::Suit::Characters, 2),
+                    TileKind::Suited(crate::tile::Suit::Characters, 3),
+                    TileKind::Suited(crate::tile::Suit::Characters, 4),
+                ])
+                .expect("a valid run"),
+            ),
+            tile: TileKind::Suited(crate::tile::Suit::Characters, 3),
+            source: Some(Seat::South),
+        });
+        players
+    }
+
+    /// §11 opacity: a concealed kong's tile is `None` for the other
+    /// three seats and `Some` for its owner; chows, pungs, and the
+    /// kong's shape/provenance are public to everyone.
+    #[test]
+    fn meld_view_opacity() {
+        let players = crafted_players();
+        let red = TileKind::Honor(crate::tile::Honor::Red);
+        let green = TileKind::Honor(crate::tile::Honor::Green);
+
+        // East (the owner) sees its own concealed kong's tile.
+        let owner = meld_views_for(Seat::East, &players);
+        assert_eq!(owner.len(), 3);
+        assert_eq!(owner[0].by, Seat::East);
+        assert!(matches!(owner[0].kind, MeldKind::Kong { concealed: true }));
+        assert_eq!(owner[0].tile, Some(red));
+        assert_eq!(owner[0].source, None);
+
+        // South sees the same kong with the tile hidden — but the
+        // shape, the owner, and (for the others) the provenance stay
+        // public.
+        let other = meld_views_for(Seat::South, &players);
+        assert_eq!(other[0].by, Seat::East);
+        assert!(matches!(other[0].kind, MeldKind::Kong { concealed: true }));
+        assert_eq!(other[0].tile, None, "concealed kong tile hidden");
+
+        // West's claimed pung is public with its source, for everyone.
+        assert_eq!(other[1].by, Seat::West);
+        assert_eq!(other[1].tile, Some(green));
+        assert_eq!(other[1].source, Some(Seat::East));
+
+        // North's chow is public with its claimed discard.
+        assert_eq!(other[2].by, Seat::North);
+        assert!(matches!(other[2].kind, MeldKind::Chow(_)));
+        assert_eq!(
+            other[2].tile,
+            Some(TileKind::Suited(crate::tile::Suit::Characters, 3))
+        );
+        assert_eq!(other[2].source, Some(Seat::South));
+    }
+
+    /// An open (face-up) kong is public to everyone, owner or not.
+    #[test]
+    fn an_open_kong_is_public() {
+        let mut players: [Player; 4] = std::array::from_fn(|_| Player::new(Points::new(0)));
+        players[1].melds.push(Meld {
+            kind: MeldKind::Kong { concealed: false },
+            tile: TileKind::Honor(crate::tile::Honor::White),
+            source: Some(Seat::West),
+        });
+        let views = meld_views_for(Seat::East, &players);
+        assert_eq!(views.len(), 1);
+        assert_eq!(
+            views[0].tile,
+            Some(TileKind::Honor(crate::tile::Honor::White))
+        );
+        assert_eq!(views[0].source, Some(Seat::West));
+    }
+
+    /// The hand→IDs encoding is the canonical kind order with the
+    /// canonical copy IDs.
+    #[test]
+    fn hand_ids_are_canonical() {
+        let mut hand = Hand::new();
+        hand.add(TileKind::Suited(crate::tile::Suit::Dots, 5))
+            .expect("accepts a tile");
+        hand.add(TileKind::Suited(crate::tile::Suit::Dots, 1))
+            .expect("accepts a tile");
+        hand.add(TileKind::Honor(crate::tile::Honor::East))
+            .expect("accepts a tile");
+        hand.add(TileKind::Honor(crate::tile::Honor::East))
+            .expect("accepts a tile");
+        let ids = hand_to_ids(&hand);
+        // 1d (base 0) ×1, 5d (base 16) ×1, E (base 108) ×2 — sorted
+        // by kind, copies ascending.
+        assert_eq!(ids, vec![TileId(0), TileId(16), TileId(108), TileId(109)]);
+    }
+}

@@ -24,7 +24,10 @@ use std::fmt;
 use std::str::FromStr;
 
 /// A suited tile's suit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// The derived order (Dots < Bamboo < Characters) matches the
+/// canonical kind order (see [`TileKind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Suit {
     /// Dots (circles) — tile names `1d`–`9d`.
     Dots,
@@ -35,7 +38,10 @@ pub enum Suit {
 }
 
 /// An honor tile kind: a wind or a dragon. Four copies of each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// The derived order (East, South, West, North, Red, Green, White)
+/// matches the canonical kind order (see [`TileKind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Honor {
     /// East wind — name `E`.
     East,
@@ -55,7 +61,10 @@ pub enum Honor {
 
 /// A flower (bonus) tile: a season or a plant. One copy of each; flowers
 /// never enter a concealed hand (see `hand` module).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// The derived order (Spring…Bamboo) matches the canonical kind order
+/// (see [`TileKind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Flower {
     /// Spring — name `Spring`.
     Spring,
@@ -80,7 +89,14 @@ pub enum Flower {
 /// Invariant: `Suited` ranks are 1–9. Every constructor in this crate
 /// (`TileKind::all`, [`FromStr`]) upholds it; direct construction must
 /// too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// The derived [`PartialOrd`] / [`Ord`] is the **canonical kind order**
+/// (the order of [`TileKind::all`]): suited < honors < flowers, and
+/// within each block the same order as there (rank-major dots, bamboo,
+/// characters; E, S, W, N, Red, Green, White; Spring…Bamboo). The
+/// engine's boat-rule bookkeeping (`BTreeSet<TileKind>`, Epic 3) relies
+/// on it being total and deterministic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TileKind {
     /// A suited tile: suit + rank 1–9. Four copies.
     Suited(Suit, u8),
@@ -578,6 +594,24 @@ mod tests {
                 _ => assert_eq!(kind.copies(), 4),
             }
         }
+    }
+
+    /// Pins the derived `Ord` to the canonical kind order (it is what
+    /// the engine's `BTreeSet<TileKind>` bookkeeping sorts by).
+    #[test]
+    fn derived_order_is_the_canonical_kind_order() {
+        let all = TileKind::all();
+        for pair in all.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "{:?} must sort before {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        // Spot-check the block boundaries.
+        assert!(TileKind::Suited(Suit::Characters, 9) < TileKind::Honor(Honor::East));
+        assert!(TileKind::Honor(Honor::White) < TileKind::Flower(Flower::Spring));
     }
 
     #[test]

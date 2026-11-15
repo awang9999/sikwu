@@ -1,0 +1,86 @@
+//! The public event stream (architecture §6, §11, FR-B4).
+//!
+//! Every engine step (`begin_hand`, each successful command) emits its
+//! [`Event`]s, each carrying the step's monotonic sequence number
+//! (`seq`, FR-B4). The stream is the complete **public** log of the
+//! hand — ordered by `seq`, it is what the server pushes to every
+//! client and what the golden fixtures assert (T6.1.2).
+//!
+//! **Visibility rules (§11).** Events never carry private tiles: a
+//! draw or a kong/flower replacement is announced *without* the tile
+//! ([`EventKind::Drew`]); the tile itself is visible only in the
+//! drawer's own [`Observation`](crate::observation::Observation).
+//! Public events — discards, flowers, terminal outcomes — carry their
+//! data for all seats (rivers, flower racks, and the terminal outcome
+//! are public information, FR-B3). Claim and meld events land with
+//! the claim and kong passes (T4.1.1, T4.2.1).
+//!
+//! Serde derives land at T6.1.1; the canonical serde names are
+//! snake_case and stable from that point on (task-level assumption
+//! 10).
+
+use crate::hand::Seat;
+use crate::phase::Outcome;
+use crate::tile::{Flower, TileKind};
+
+/// One public step of the hand: the monotonic sequence number (FR-B4)
+/// plus what happened at that step.
+///
+/// `seq` is the post-increment counter of the emitting step: the deal
+/// (step 1) emits seq 1, the first applied command seq 2, and so on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    /// The monotonic step number this event belongs to (FR-B4).
+    pub seq: u64,
+    /// What happened at that step.
+    pub kind: EventKind,
+}
+
+/// What happened at one step (see the module docs for the visibility
+/// rules).
+///
+/// Grows in later passes: the claim and meld events (T4.1.1/T4.2.1)
+/// and the draw announcement (`Drew`) start being *emitted* in
+/// T3.2.2.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EventKind {
+    /// A hand started: the deal (including the flower passes) is
+    /// complete and the dealer is in turn (FR-D3).
+    HandStarted {
+        /// The dealer of the hand.
+        dealer: Seat,
+        /// The prevailing wind.
+        round_wind: crate::tile::Honor,
+    },
+    /// A flower was exposed on `by`'s flower rack (public — the rack
+    /// is face-up). The tail replacement it triggered is private and
+    /// rides no event: the drawer learns it from its own observation.
+    FlowerExposed {
+        /// The seat that exposed the flower.
+        by: Seat,
+        /// The flower kind exposed.
+        flower: Flower,
+    },
+    /// `by` drew a tile (public announcement, tile-less — §11).
+    /// Emitted from T3.2.2 (the turn-loop draws).
+    Drew {
+        /// The seat that drew.
+        by: Seat,
+    },
+    /// A tile was discarded into `by`'s river (public — rivers are
+    /// face-up, FR-L3).
+    Discard {
+        /// The seat that discarded.
+        by: Seat,
+        /// The tile kind discarded.
+        tile: TileKind,
+    },
+    /// The hand ended with its outcome (public: the terminal outcome
+    /// is data for all seats, FR-V5/§11 — including, for a win, the
+    /// winner's full hand revealed by the terminal observations).
+    Terminal {
+        /// The outcome the hand ended in.
+        outcome: Outcome,
+    },
+}
