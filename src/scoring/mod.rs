@@ -14,6 +14,8 @@
 
 pub mod decompose;
 pub mod fans;
+pub mod payout;
+pub mod penalties;
 
 use std::fmt;
 
