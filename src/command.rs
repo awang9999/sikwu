@@ -11,14 +11,14 @@
 //! connections per table; the engine is connection-agnostic and
 //! validates `by` against the current phase (architecture §8).
 //!
-//! **Staging (Epic 3, T3.2.2):** what each command *does* is rolled
-//! out across Epic 3–4. In this pass only [`Command::Discard`] is
-//! executable — fully, since T3.2.2 (the river append and the
-//! auto-advance: the head draw, the flower loop, and exhaustion →
-//! `Draw`); `Tsumo`, `Kong`, and the claim commands
-//! (`Chow`/`Pung`/`Win`/`Pass`) are rejected with
+//! **Staging (end of Epic 3):** what each command *does* is rolled
+//! out across Epic 3–4. As of the end of Epic 3, [`Command::Discard`]
+//! and [`Command::Tsumo`] are fully executable (the river append and
+//! the auto-advance: the head draw, the flower loop, and exhaustion →
+//! `Draw`; the validated tsumo win and the false win). `Kong` and the
+//! claim commands (`Chow`/`Pung`/`Win`/`Pass`) are rejected with
 //! [`CommandError::WrongPhase`](crate::engine::CommandError::WrongPhase)
-//! until their phases and handlers exist (T3.2.3, T4.1.1, T4.2.1).
+//! until their phases and handlers exist (T4.1.1, T4.2.1).
 //! See [`Engine`](crate::engine::Engine) for the per-command staging
 //! status.
 
