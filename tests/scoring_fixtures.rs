@@ -30,9 +30,8 @@ use sikwu::hand::{Hand, Seat};
 use sikwu::meld::{Chow, Meld, MeldKind};
 use sikwu::rules::Ruleset;
 use sikwu::scoring::CompletedHand;
-use sikwu::scoring::decompose::{decompose_special, decompose_standard};
 use sikwu::scoring::fans::{
-    BestShape, FaanContext, FanName, WinFlags, WinSource, meets_minimum, total_fan,
+    FaanContext, FanName, WinFlags, WinSource, best_scoring_shape, meets_minimum, total_fan,
 };
 use sikwu::scoring::payout::{Points, apply_liability, payout};
 use sikwu::scoring::penalties::liability;
@@ -306,22 +305,6 @@ fn scoring_fixtures_match_the_public_api() {
         )
         .expect("a valid completed hand");
 
-        // The best shape (FR-V6): the special shape when the hand has
-        // one, else the first standard decomposition (every fixture
-        // hand has at most one of each).
-        let special = decompose_special(&hand);
-        let standard = decompose_standard(&hand);
-        let best = if !special.is_empty() {
-            BestShape::Special(&special[0])
-        } else {
-            assert!(
-                !standard.is_empty(),
-                "{}: the hand must standard-decompose",
-                fixture.name
-            );
-            BestShape::Standard(&standard[0])
-        };
-
         let rules = Ruleset {
             fan_cap: fixture
                 .fan_cap
@@ -330,9 +313,26 @@ fn scoring_fixtures_match_the_public_api() {
         };
         rules.validate().expect("the fixture ruleset is valid");
 
+        // The best shape (FR-V6) — the shared selection over all
+        // decompositions and special shapes; the engine's tsumo path
+        // scores through this same helper. (Every fixture hand
+        // admits at most one winning shape, so this agrees with the
+        // former inline selection — special if present, else the
+        // standard — and every pinned outcome below is unchanged.)
+        let choice = best_scoring_shape(
+            &hand,
+            fixture.seat_wind,
+            fixture.round_wind,
+            fixture.flowers,
+            WinSource::Tsumo,
+            fixture.flags,
+            false,
+        )
+        .expect("the fixture hand is a win");
+
         let ctx = FaanContext {
             hand: &hand,
-            best,
+            best: choice.as_borrowed(),
             seat_wind: fixture.seat_wind,
             round_wind: fixture.round_wind,
             flowers: fixture.flowers,

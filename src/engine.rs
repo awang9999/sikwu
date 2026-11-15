@@ -11,19 +11,21 @@
 //! only window into the state for a client (§11); [`Engine::state`]
 //! is the full state, server-side only.
 //!
-//! ## Staging (Epic 3, T3.2.2)
+//! ## Staging (Epic 3, T3.2.3)
 //!
-//! The no-claim fast path of the turn loop is complete:
-//! [`Command::Discard`] runs the full transition — the river append,
-//! the `pending_last_discard` flag, and the auto-advance (the next
-//! seat's head draw, the flower loop, `TurnSource`/`last_draw`
-//! bookkeeping, the lap increment, and exhaustion → `Draw`). Per-
-//! command status:
+//! The no-claim fast path of the turn loop and the tsumo win are
+//! complete: [`Command::Discard`] runs the full transition — the
+//! river append, the `pending_last_discard` flag, and the auto-advance
+//! (the next seat's head draw, the flower loop, `TurnSource`/
+//! `last_draw` bookkeeping, the lap increment, and exhaustion →
+//! `Draw`) — and [`Command::Tsumo`] scores the in-turn hand through
+//! E2 (best shape → fan → minimum check) into `Outcome::Win` or
+//! `Outcome::FalseWin`. Per-command status:
 //!
-//! | Command | This pass (T3.2.2) | Lands in |
+//! | Command | This pass (T3.2.3) | Lands in |
 //! |---|---|---|
 //! | `Discard` | **complete**: river append + auto-advance (head draw; flower → expose + tail replacement, repeat; head exhausted → `Terminal::Draw`), with `TurnSource` tracked per FR-C8 | — |
-//! | `Tsumo` | rejected — `WrongPhase`: the FR-C8 phase check (`source` ∈ {Deal, Head, Tail}) is in place, but the win path (validation, scoring, `Outcome`) does not exist yet | T3.2.3 |
+//! | `Tsumo` | **complete** (T3.2.3): the completed hand is scored through E2 — best shape over all decompositions and special shapes (FR-V6), `total_fan`, the `min_fan` check — valid → `Outcome::Win` (tsumo split + the liability hook), no shape or below the minimum → `Outcome::FalseWin` (FR-N1, an `Outcome`, not an error). Terminal observations reveal the winner's full concealed hand to every seat | — |
 //! | `Kong` (all kinds) | rejected — `WrongPhase`: kong bookkeeping does not exist yet; no claims phase for `Open` | T4.2.1 / T4.1.1 |
 //! | `Chow` / `Pung` / `Win` / `Pass` | rejected — `WrongPhase`: the claims phase does not exist yet (claims are structurally absent until M4, not disabled by a flag) | T4.1.1 |
 //!
@@ -44,7 +46,12 @@ use crate::hand::Seat;
 use crate::observation::{Observation, WallCounts, hand_to_ids, meld_views_for};
 use crate::phase::{Outcome, Phase, PhasePublic, TurnSource};
 use crate::rules::{InvalidRuleset, Ruleset};
-use crate::scoring::payout::Points;
+use crate::scoring::CompletedHand;
+use crate::scoring::fans::{
+    FaanContext, WinFlags, WinSource, best_scoring_shape, meets_minimum, total_fan,
+};
+use crate::scoring::payout::{Points, apply_liability, payout};
+use crate::scoring::penalties::{false_win_penalty, liability};
 use crate::state::{GameState, Player};
 use crate::tile::{Honor, TileId, TileKind};
 use crate::wall::{InvalidWall, Wall, WallExhausted};
@@ -293,17 +300,31 @@ impl Engine {
                     }
                     self.discard(by, tile)?
                 }
-                // FR-C8: the in-turn win/kong commands are legal only
-                // when the turn was entered by a draw (`source` in
-                // {Deal, Head, Tail}). `TurnSource::Claim` is
-                // unreachable today — no claims phase exists until M4
-                // (T4.1.1 adds `ClaimsOpen`) — and the handlers do
-                // not exist yet either (Tsumo: T3.2.3, kong: T4.2.1),
-                // so every in-turn Tsumo/Kong is still rejected
-                // `WrongPhase` in this pass; the next pass adds its
-                // handler behind exactly this source check.
-                Command::Tsumo { .. }
-                | Command::Kong {
+                // FR-C2: the in-turn self-drawn win — legal when the
+                // turn was entered by a draw (`source` in {Deal, Head,
+                // Tail}, the deal admitted for the heavenly hand).
+                // `TurnSource::Claim` is unreachable today — no claims
+                // phase exists until M4 (T4.1.1 adds `ClaimsOpen`).
+                // The handler scores the hand through E2 (T3.2.3):
+                // a declaration that does not validate is a false win
+                // — an `Outcome`, not a `CommandError` (FR-N1).
+                Command::Tsumo { by } => {
+                    debug_assert!(
+                        !matches!(source, TurnSource::Claim),
+                        "TurnSource::Claim is unreachable until the claims phase lands (M4)"
+                    );
+                    if by != *seat {
+                        return Err(CommandError::NotYourTurn { by, in_turn: *seat });
+                    }
+                    self.tsumo(by)?
+                }
+                // FR-C8: the in-turn kong commands are legal only when
+                // the turn was entered by a draw (`source` in {Deal,
+                // Head, Tail}); `TurnSource::Claim` is unreachable
+                // today (no claims phase until M4). The handler does
+                // not exist yet (T4.2.1), so in-turn kongs are still
+                // rejected `WrongPhase` in this pass.
+                Command::Kong {
                     kind: KongKind::Concealed | KongKind::Added,
                     ..
                 } => {
@@ -342,18 +363,38 @@ impl Engine {
     /// The per-seat view of the game (architecture §11, FR-B3) — the
     /// only way a client sees the board. The single builder of
     /// [`Observation`]; no other seat's concealed tile kind appears
-    /// in the result (see the `observation` module docs).
+    /// in the result — with one exception, the terminal reveal: once
+    /// the hand has ended in a win (or a false win), the winner's (or
+    /// false-winner's) full concealed hand is public information and
+    /// is carried in [`Observation::winner_hand`] for **every**
+    /// seat's observation (see the `observation` module docs).
     ///
     /// `current_discard` and `my_claims` are always `None`/empty in
     /// Epic 3 — no claims phase exists until M4.
     pub fn observe(&self, seat: Seat) -> Observation {
         let state = &self.state;
+        // The terminal reveal: after a win or a false win, the
+        // winner's (or the false-winner's — the hand that declared
+        // the win) full concealed hand is revealed to all seats
+        // (FR-V5/§11). In every live phase and on a draw it is
+        // `None`.
+        let winner_hand = match &state.phase {
+            Phase::Terminal(outcome) => match outcome {
+                Outcome::Win { winner, .. } => {
+                    Some(hand_to_ids(&state.players[winner.index()].hand))
+                }
+                Outcome::FalseWin { by, .. } => Some(hand_to_ids(&state.players[by.index()].hand)),
+                Outcome::Draw => None,
+            },
+            Phase::InTurn { .. } => None,
+        };
         Observation {
             seat,
             dealer: state.dealer,
             round_wind: state.round_wind,
             phase: PhasePublic::from_phase(&state.phase),
             hand: hand_to_ids(&state.players[seat.index()].hand),
+            winner_hand,
             melds: meld_views_for(seat, &state.players),
             rivers: state.discards.clone(),
             flowers: [0usize, 1, 2, 3].map(|i| state.players[i].flowers.clone()),
@@ -494,6 +535,171 @@ impl Engine {
         });
         events
     }
+
+    /// The tsumo transition (T3.2.3, FR-C2, FR-V2/V3/V5, FR-N1,
+    /// FR-K2): the in-turn seat declares a self-drawn win on its 14th
+    /// tile.
+    ///
+    /// The completed hand (14 concealed + the melds — empty in Epic 3,
+    /// claims are structurally absent) is scored through the E2
+    /// pipeline: the best-scoring shape over all decompositions and
+    /// special shapes (FR-V6, [`best_scoring_shape`]) → [`total_fan`]
+    /// → the minimum-fan check ([`meets_minimum`]).
+    ///
+    /// - **No winning shape at all, or a total below `min_fan`** → a
+    ///   false win (FR-N1): the hand ends in `Terminal(FalseWin { by,
+    ///   penalty })` with the ruleset's [`false_win_penalty`] transfers
+    ///   (the offender-relative array mapped onto the seats). The hand
+    ///   is **terminal** — replaying it with the same wall is the
+    ///   match layer's job (FR-M4, T5.1.1), not the engine's.
+    /// - **A valid win** → `Outcome::Win`: the tsumo split
+    ///   ([`payout`]) plus the [`apply_liability`] hook (FR-N2,
+    ///   T2.3.2 — wired into every tsumo win; dormant in Epic 3, where
+    ///   no melds can exist and `liability` never finds a claimed
+    ///   set).
+    ///
+    /// One engine step: the single [`EventKind::Terminal`] event it
+    /// emits carries the step's `seq` (FR-B4) — the same pattern the
+    /// exhaustion `Draw` transition uses.
+    fn tsumo(&mut self, by: Seat) -> Result<Vec<Event>, CommandError> {
+        let step = self.state.seq + 1;
+        self.state.seq = step;
+
+        let player = &self.state.players[by.index()];
+        // The completed hand: the 14 concealed tiles plus the melds
+        // (empty in Epic 3). The in-turn seat always holds 14
+        // (invariant), so this only guards a corrupt state.
+        let completed = CompletedHand::new(player.hand, player.melds.clone())
+            .map_err(|_| CommandError::HandNotComplete { by })?;
+
+        let rules = &self.state.rules;
+        // The win-condition flags the engine owns (FR-V3, FR-K2,
+        // FR-K6 — the `fans` module treats them as opaque data and
+        // never re-derives them).
+        let flags = self.tsumo_flags(by);
+        let choice = best_scoring_shape(
+            &completed,
+            seat_wind_of(by),
+            self.state.round_wind,
+            &player.flowers,
+            WinSource::Tsumo,
+            flags,
+            // No concealed kong can exist in Epic 3: the
+            // menzen-break fact is false (E4 sets it from the kong
+            // bookkeeping + `Ruleset::concealed_kong_breaks_concealed_hand`).
+            false,
+        );
+
+        let outcome = match choice {
+            // No winning shape at all (FR-V2): a false win (FR-N1).
+            None => Outcome::FalseWin {
+                by,
+                penalty: false_win_transfers(&self.state, by),
+            },
+            Some(choice) => {
+                let ctx = FaanContext {
+                    hand: &completed,
+                    best: choice.as_borrowed(),
+                    seat_wind: seat_wind_of(by),
+                    round_wind: self.state.round_wind,
+                    flowers: &player.flowers,
+                    source: WinSource::Tsumo,
+                    flags,
+                    concealed_kong_broke_menzen: false,
+                };
+                let total = total_fan(&ctx, rules.fan_cap);
+                if !meets_minimum(&ctx, rules) {
+                    // Below the minimum faan (FR-V2): a false win
+                    // (FR-N1) — an `Outcome`, not a `CommandError`
+                    // (the `BelowMinimumFaan` error is the claim-side
+                    // rejection, T4.1.1).
+                    Outcome::FalseWin {
+                        by,
+                        penalty: false_win_transfers(&self.state, by),
+                    }
+                } else {
+                    // A valid win (FR-V5): the tsumo split, with the
+                    // liability hook wired in (FR-N2, T2.3.2).
+                    let mut pay = payout(by, total.total, rules, &WinSource::Tsumo).expect(
+                        "a validated ruleset makes every tsumo split exact (base % 4 == 0)",
+                    );
+                    apply_liability(&mut pay, liability(&ctx, rules));
+                    Outcome::Win {
+                        winner: by,
+                        items: total.items,
+                        total: total.total,
+                        points: pay.points,
+                        transfers: pay.transfers,
+                    }
+                }
+            }
+        };
+
+        self.state.phase = Phase::Terminal(outcome.clone());
+        Ok(vec![Event {
+            seq: step,
+            kind: EventKind::Terminal { outcome },
+        }])
+    }
+
+    /// The win-condition flags of a tsumo by `seat` (the engine-owned
+    /// win-condition data for the E2 pipeline — the `fans` module
+    /// treats it as opaque inputs).
+    fn tsumo_flags(&self, seat: Seat) -> WinFlags {
+        WinFlags {
+            // Last catch (FR-K6): the winning tile was the last
+            // live tile of the wall — the live wall is empty after
+            // the draw.
+            last_tile: self.state.wall.live_remaining() == 0,
+            // Heavenly hand (FR-V3): the dealer won on the initial
+            // deal, before any discard — an empty river is the most
+            // direct check.
+            heavenly: seat == self.state.dealer && self.state.discards.iter().all(Vec::is_empty),
+            // Win on kong via a flower replacement (FR-K2): the
+            // winning tile was a tail flower replacement. In Epic 3
+            // every tail draw is a flower replacement (kong
+            // replacements land in Epic 4, T4.2.1), so the tail
+            // source of the seat's last draw is the fact.
+            on_flower_replacement: self.state.last_draw == Some((seat, TurnSource::Tail)),
+            // Unreachable in Epic 3 (documented): kong replacements
+            // and double kongs (T4.2.1), earthly hands (ron on the
+            // dealer's first discard, T4.1.1), and robbed kongs
+            // (T4.2.1) all need the claim/kong paths that do not
+            // exist until Epic 4.
+            on_kong_replacement: false,
+            on_kong_replacement_of_kong: false,
+            earthly: false,
+            robbed_kong: false,
+        }
+    }
+}
+
+/// The seat's wind: the [`Honor`] of the same name as the seat (the
+/// `hand` module's seat-wind note — the seat winds are the winds of
+/// the same names).
+fn seat_wind_of(seat: Seat) -> Honor {
+    match seat {
+        Seat::East => Honor::East,
+        Seat::South => Honor::South,
+        Seat::West => Honor::West,
+        Seat::North => Honor::North,
+    }
+}
+
+/// The false-win (FR-N1) penalty transfers, per seat: the
+/// offender-relative [`false_win_penalty`] array mapped onto the
+/// absolute seats — entry 0 onto the offender, entries 1–3 (identical
+/// in both penalty modes) onto each of the other three. Zero-sum.
+fn false_win_transfers(state: &GameState, by: Seat) -> [Points; 4] {
+    let relative = false_win_penalty(&state.rules);
+    let mut transfers = [Points::new(0); 4];
+    transfers[by.index()] = relative[0];
+    for (index, transfer) in transfers.iter_mut().enumerate() {
+        if index != by.index() {
+            *transfer = relative[1];
+        }
+    }
+    transfers
 }
 
 /// The seat `offset` places after `from` in counter-clockwise play
@@ -506,7 +712,8 @@ fn seat_after(from: Seat, offset: usize) -> Seat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tile::Honor;
+    use crate::scoring::fans::FanName;
+    use crate::tile::{Flower, Honor};
 
     /// The labeled wall: position `i` holds canonical ID `i` (the
     /// T3.1.1 fixture wall).
@@ -811,11 +1018,12 @@ mod tests {
                 },
             ),
             (
-                // Tsumo: no win path exists yet (staging).
-                Command::Tsumo { by: Seat::East },
-                CommandError::WrongPhase {
-                    by: Seat::East,
-                    command: Command::Tsumo { by: Seat::East },
+                // Tsumo: South is not in turn — the win path exists
+                // (T3.2.3), but an out-of-turn seat cannot enter it.
+                Command::Tsumo { by: Seat::South },
+                CommandError::NotYourTurn {
+                    by: Seat::South,
+                    in_turn: Seat::East,
                 },
             ),
             (
@@ -1120,6 +1328,416 @@ mod tests {
         );
     }
 
+    // ------------------------------------------------------------------
+    // T3.2.3 acceptance: the tsumo (win / false win) — four cases
+    // ------------------------------------------------------------------
+
+    /// A labeled wall with the given position swaps applied in order
+    /// (the fixture walls for the T3.2.3 acceptance — each test
+    /// documents its layout above the swap list). All swap lists
+    /// below are disjoint pairs.
+    fn swapped_wall(swaps: &[(usize, usize)]) -> [TileId; 144] {
+        let mut wall = TileId::all();
+        for &(a, b) in swaps {
+            wall.swap(a, b);
+        }
+        wall
+    }
+
+    /// T3.2.3 acceptance (1): the canonical tsumo — seat East tsumos
+    /// on a hand with exactly four fans: the seat-wind pung, the
+    /// red-dragon pung, self-drawn, concealed. 4 faan, full spicy,
+    /// base 8: 2^4 = 16 points, the tsumo split +24/−8/−8/−8
+    /// (points; quarter units in the outcome).
+    #[test]
+    fn the_canonical_tsumo_scores_exactly_four_fans() {
+        // The labeled wall, remixed (disjoint swaps):
+        // - East's deal slots: 1d (0), East×3 (1–3), 2s/3s (16–17),
+        //   1m/2m (18–19), 3m (32), a 6s (33), Red×3 (34, 35, 52);
+        //   slot 48 is the Bamboo flower, whose tail replacement
+        //   (143) is the 4s — East exposes exactly one flower, so
+        //   no no-flowers fan.
+        // - East's tsumo draw (head position 56) is a 6s: it
+        //   completes the pair.
+        // - Round wind South (not East): the East pung is the seat
+        //   wind only — a round wind of East would add a
+        //   prevailing-wind fan.
+        let wall = swapped_wall(&[
+            (1, 108),
+            (2, 109),
+            (3, 110),
+            (16, 40),
+            (17, 44),
+            (18, 72),
+            (19, 76),
+            (32, 80),
+            (33, 57),
+            (34, 124),
+            (35, 125),
+            (48, 143),
+            (52, 126),
+        ]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        setup.round_wind = Honor::South;
+
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        // East's deal: 1d, East×3, 2s, 3s, 1m, 2m, 3m, 6s, Red×3,
+        // plus the Bamboo flower replaced by the 4s (one exposure).
+        let state = engine.state();
+        assert_eq!(state.players[0].flowers, vec![Flower::Bamboo]);
+        assert!(
+            state.players[1..].iter().all(|p| p.flowers.is_empty()),
+            "no other seat holds a flower"
+        );
+
+        // One full go-round of no-claim discards (East, South, West,
+        // North) — East's tsumo draw (position 56) is the 6s.
+        drive_discards(&mut engine, 4);
+
+        let outcome = Outcome::Win {
+            winner: Seat::East,
+            items: vec![
+                (FanName::SeatWind, 1),
+                (FanName::RedDragon, 1),
+                (FanName::SelfPick, 1),
+                (FanName::ConcealedHand, 1),
+            ],
+            total: 4,
+            points: Points::new(64),
+            transfers: [
+                Points::new(96),
+                Points::new(-32),
+                Points::new(-32),
+                Points::new(-32),
+            ],
+        };
+        let events = engine
+            .apply(Command::Tsumo { by: Seat::East })
+            .expect("the tsumo is legal in turn");
+
+        let state = engine.state();
+        assert_eq!(state.phase, Phase::Terminal(outcome.clone()));
+        // The step's single event: the terminal outcome (step 6: the
+        // deal + 4 discards + the tsumo).
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 6,
+                kind: EventKind::Terminal {
+                    outcome: outcome.clone(),
+                },
+            }]
+        );
+        // The engine records no score change (FR-M1: the transfers
+        // are data for the match layer).
+        for player in &state.players {
+            assert_eq!(player.score, Points::new(0));
+        }
+        // The terminal observation reveals the winner's full
+        // concealed hand to every seat.
+        let revealed = hand_to_ids(&state.players[Seat::East.index()].hand);
+        for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
+            assert_eq!(
+                engine.observe(seat).winner_hand,
+                Some(revealed.clone()),
+                "{seat:?} sees the winner's revealed hand"
+            );
+        }
+    }
+
+    /// T3.2.3 acceptance (2): a tsumo below the minimum — exactly 2
+    /// faan (self-drawn + concealed hand, no shape/wind/dragon/
+    /// flower fans) is a false win with the default penalty
+    /// (PayCapToAll, cap 13, full spicy = 8192 points): −24576 to
+    /// the offender, +8192 to each of the other three (points;
+    /// quarter units in the outcome).
+    #[test]
+    fn a_tsumo_below_the_minimum_is_a_false_win() {
+        // The labeled wall, remixed (disjoint swaps):
+        // - South's deal slots: 1m×3 (4–6), West×3 (7, 20, 21),
+        //   North×3 (22, 23, 39), 2s/3s/4s (36–38); slot 49 is the
+        //   Bamboo flower, whose tail replacement (143) is the 4s —
+        //   South exposes exactly one flower, so no no-flowers fan.
+        // - South's draw (head position 53) is a 4s: the hand (chow
+        //   234s, chow 123m, West pung, North pung, 4s pair) scores
+        //   exactly self-drawn + concealed hand = 2 faan — below
+        //   the 3-fan minimum.
+        let wall = swapped_wall(&[
+            (36, 40),
+            (37, 44),
+            (38, 48),
+            (4, 72),
+            (5, 73),
+            (6, 74),
+            (7, 116),
+            (20, 117),
+            (21, 118),
+            (22, 120),
+            (23, 121),
+            (39, 122),
+            (49, 143),
+            (53, 50),
+        ]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let state = engine.state();
+        assert_eq!(state.players[1].flowers, vec![Flower::Bamboo]);
+        assert!(
+            state.players[0].flowers.is_empty()
+                && state.players[2..].iter().all(|p| p.flowers.is_empty()),
+            "no other seat holds a flower"
+        );
+
+        // East discards; South draws position 53 (a 4s) and declares
+        // the tsumo — the hand scores 2 faan, below the minimum.
+        drive_discards(&mut engine, 1);
+
+        // Default penalty (PayCapToAll, cap 13, full spicy, base 8):
+        // cap = 2^13 = 8192 points = 32768 quarter units; the
+        // offender pays each of the other three.
+        let outcome = Outcome::FalseWin {
+            by: Seat::South,
+            penalty: [
+                Points::new(32768),
+                Points::new(-98304),
+                Points::new(32768),
+                Points::new(32768),
+            ],
+        };
+        let events = engine
+            .apply(Command::Tsumo { by: Seat::South })
+            .expect("the tsumo is legal in turn");
+
+        let state = engine.state();
+        assert_eq!(state.phase, Phase::Terminal(outcome.clone()));
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 3,
+                kind: EventKind::Terminal {
+                    outcome: outcome.clone(),
+                },
+            }]
+        );
+        // The engine records no score change (FR-M1: the penalty
+        // transfers are data for the match layer).
+        for player in &state.players {
+            assert_eq!(player.score, Points::new(0));
+        }
+        // The terminal observation reveals the false-winner's hand
+        // (the hand that declared the win) to every seat.
+        let revealed = hand_to_ids(&state.players[Seat::South.index()].hand);
+        for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
+            assert_eq!(
+                engine.observe(seat).winner_hand,
+                Some(revealed.clone()),
+                "{seat:?} sees the false-winner's revealed hand"
+            );
+        }
+    }
+
+    /// T3.2.3 acceptance (3): the heavenly hand — the dealer's
+    /// initial 14 tiles win before any discard. Fan list [Heavenly,
+    /// SelfPick, ConcealedHand], raw 15, clamped at the 13-fan cap:
+    /// 2^13 = 8192 points at full spicy, 384 at half spicy.
+    #[test]
+    fn the_heavenly_hand_clamps_at_the_fan_cap() {
+        // The labeled wall, remixed (disjoint swaps): East's deal
+        // slots hold a complete hand on the initial deal — 2d×3
+        // (0–2), 9s×2 (3, 19), the 123s chow (16–18), the 456m
+        // chow (32–34), 7d×3 (35, 48, 52) — with no flower
+        // anywhere in the deal.
+        let wall = swapped_wall(&[
+            (0, 4),
+            (1, 5),
+            (2, 6),
+            (3, 68),
+            (16, 36),
+            (17, 37),
+            (18, 38),
+            (19, 69),
+            (32, 84),
+            (33, 88),
+            (34, 92),
+            (35, 24),
+            (48, 25),
+            (52, 26),
+        ]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        assert!(
+            engine.state().players.iter().all(|p| p.flowers.is_empty()),
+            "no flower in the deal"
+        );
+
+        // The heavenly hand: the dealer tsumos on the deal turn
+        // (source Deal, no discards yet).
+        let outcome = Outcome::Win {
+            winner: Seat::East,
+            items: vec![
+                (FanName::Heavenly, 13),
+                (FanName::SelfPick, 1),
+                (FanName::ConcealedHand, 1),
+            ],
+            total: 13,
+            points: Points::new(32768),
+            transfers: [
+                Points::new(49152),
+                Points::new(-16384),
+                Points::new(-16384),
+                Points::new(-16384),
+            ],
+        };
+        let events = engine
+            .apply(Command::Tsumo { by: Seat::East })
+            .expect("the heavenly tsumo is legal on the deal turn");
+
+        let state = engine.state();
+        assert_eq!(state.phase, Phase::Terminal(outcome.clone()));
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 2,
+                kind: EventKind::Terminal {
+                    outcome: outcome.clone(),
+                },
+            }]
+        );
+
+        // Half spicy: the same hand is worth 384 points (the tsumo
+        // split +576/−192/−192/−192; quarter units in the outcome).
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        setup.rules.spicy = crate::rules::Spicy::Half;
+
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let outcome = Outcome::Win {
+            winner: Seat::East,
+            items: vec![
+                (FanName::Heavenly, 13),
+                (FanName::SelfPick, 1),
+                (FanName::ConcealedHand, 1),
+            ],
+            total: 13,
+            points: Points::new(1536),
+            transfers: [
+                Points::new(2304),
+                Points::new(-768),
+                Points::new(-768),
+                Points::new(-768),
+            ],
+        };
+        engine
+            .apply(Command::Tsumo { by: Seat::East })
+            .expect("the heavenly tsumo is legal on the deal turn");
+        assert_eq!(engine.state().phase, Phase::Terminal(outcome));
+    }
+
+    /// T3.2.3 acceptance (4): a tsumo on a flower replacement —
+    /// South draws the Spring from the head, exposes it, and the
+    /// tail replacement (a 6s) completes the pair: [SelfPick,
+    /// ConcealedHand, WinOnKong] = exactly the 3-fan minimum.
+    #[test]
+    fn a_tsumo_on_a_flower_replacement_wins() {
+        // The labeled wall, remixed (disjoint swaps):
+        // - South's deal slots: 1m×3 (4–6), West×3 (7, 20, 21),
+        //   North×3 (22, 23, 39), 2s/3s/4s (36–38), 6s (49) — no
+        //   flower in the deal.
+        // - Position 53 (South's draw) is the Spring flower: its
+        //   tail replacement (143) is the 6s that completes the
+        //   pair.
+        let wall = swapped_wall(&[
+            (36, 40),
+            (37, 44),
+            (38, 48),
+            (4, 72),
+            (5, 73),
+            (6, 74),
+            (7, 116),
+            (20, 117),
+            (21, 118),
+            (22, 120),
+            (23, 121),
+            (39, 122),
+            (49, 57),
+            (53, 136),
+            (143, 56),
+        ]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        assert!(
+            engine.state().players.iter().all(|p| p.flowers.is_empty()),
+            "no flower in the deal"
+        );
+
+        // East discards; South draws the Spring, exposes it, and
+        // takes the 6s from the tail.
+        drive_discards(&mut engine, 1);
+        let state = engine.state();
+        assert_eq!(state.players[1].flowers, vec![Flower::Spring]);
+        assert_eq!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Tail
+            }
+        );
+        assert_eq!(
+            state.last_draw,
+            Some((Seat::South, TurnSource::Tail)),
+            "the 6s was the flower replacement"
+        );
+
+        let outcome = Outcome::Win {
+            winner: Seat::South,
+            items: vec![
+                (FanName::SelfPick, 1),
+                (FanName::ConcealedHand, 1),
+                (FanName::WinOnKong, 1),
+            ],
+            total: 3,
+            points: Points::new(32),
+            transfers: [
+                Points::new(-16),
+                Points::new(48),
+                Points::new(-16),
+                Points::new(-16),
+            ],
+        };
+        let events = engine
+            .apply(Command::Tsumo { by: Seat::South })
+            .expect("the tsumo is legal in turn");
+
+        let state = engine.state();
+        assert_eq!(state.phase, Phase::Terminal(outcome.clone()));
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 3,
+                kind: EventKind::Terminal {
+                    outcome: outcome.clone(),
+                },
+            }]
+        );
+        // The terminal observation reveals the winner's hand to
+        // every seat.
+        let revealed = hand_to_ids(&state.players[Seat::South.index()].hand);
+        for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
+            assert_eq!(
+                engine.observe(seat).winner_hand,
+                Some(revealed.clone()),
+                "{seat:?} sees the winner's revealed hand"
+            );
+        }
+    }
+
     /// T3.2.2 acceptance (AC-2): the mid-turn flower game — the same
     /// seat that auto-draws draws a flower, the engine exposes it and
     /// tail-replaces it, and the seat discards with 14 tiles; the
@@ -1319,18 +1937,19 @@ mod tests {
         assert_eq!(state.last_draw, Some((Seat::East, TurnSource::Head)));
     }
 
-    /// Tsumo and the in-turn kongs are `WrongPhase` in this pass even
-    /// though FR-C8 admits them (`source` ∈ {Deal, Head, Tail}) — the
-    /// handlers land in T3.2.3/T4.2.1; the state stays untouched.
+    /// The in-turn kongs are `WrongPhase` in this pass even though
+    /// FR-C8 admits them (`source` ∈ {Deal, Head, Tail}) — the kong
+    /// handler lands in T4.2.1; the state stays untouched. (Tsumo is
+    /// handled — T3.2.3: the acceptance tests below pin the win and
+    /// false-win paths.)
     #[test]
-    fn in_turn_tsumo_and_kong_are_rejected_until_their_passes() {
+    fn in_turn_kong_is_rejected_until_its_pass() {
         let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
         let one_d: TileKind = "1d".parse().expect("a tile name");
 
-        // On the deal turn (source Deal — FR-C8-legal), all three are
-        // still rejected: the win/kong paths do not exist yet.
+        // On the deal turn (source Deal — FR-C8-legal), both kongs
+        // are still rejected: the kong path does not exist yet.
         let cases = [
-            Command::Tsumo { by: Seat::East },
             Command::Kong {
                 by: Seat::East,
                 kind: KongKind::Concealed,
@@ -1364,8 +1983,7 @@ mod tests {
     }
 
     /// Commands after a terminal outcome are `WrongPhase` — pin the
-    /// phase boundary on a crafted terminal state (the win path
-    /// itself lands in T3.2.3).
+    /// phase boundary on a crafted terminal state.
     #[test]
     fn commands_after_a_terminal_are_rejected() {
         let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");

@@ -12,7 +12,13 @@
 //!   [`Observation::hand`] holds only the observing seat's concealed
 //!   tiles, and the rivers, flowers, and melds are the public
 //!   information only (pinned by the `engine` module's
-//!   information-hiding test).
+//!   information-hiding test). The single exception is the
+//!   **terminal reveal** ([`Observation::winner_hand`]): once the
+//!   hand has ended in a win (or a false win), the winner's (or
+//!   false-winner's) full concealed hand is public information — the
+//!   hand is over, and the reveal is carried for every seat's
+//!   observation.
+//!   In every live phase (and on a draw) it is `None`.
 //! - Concealed kongs: [`MeldView::tile`] is `Option<TileKind>` — a
 //!   concealed kong is `None` for the other three seats and `Some`
 //!   for its owner; open/added kongs and chows/pungs are always
@@ -93,6 +99,12 @@ pub struct Observation {
     /// ONLY this seat's concealed tiles (the canonical ID of each
     /// copy, in canonical kind order).
     pub hand: Vec<TileId>,
+    /// The terminal reveal (module docs): the winner's — or,
+    /// for a false win, the false-winner's (the hand that declared
+    /// the win) — full concealed hand, for every seat's observation.
+    /// `Some` in `Terminal(Win)` and `Terminal(FalseWin)`, `None` in
+    /// every live phase and on a draw.
+    pub winner_hand: Option<Vec<TileId>>,
     /// Every exposed meld of all four players, in completion order
     /// per owner, with concealed-kong opacity (module docs).
     pub melds: Vec<MeldView>,

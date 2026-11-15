@@ -108,7 +108,9 @@ use crate::rules::Ruleset;
 use crate::tile::{Flower, Honor, NON_FLOWER_KINDS, TileKind, kind_at, kind_index};
 
 use super::CompletedHand;
-use super::decompose::{Decomposition, SetShape, SpecialShape};
+use super::decompose::{
+    Decomposition, SetShape, SpecialShape, decompose_special, decompose_standard,
+};
 
 /// How the winning tile was obtained (the win-condition data for the
 /// FR-S1 win-condition fan).
@@ -1406,6 +1408,92 @@ pub fn total_fan(ctx: &FaanContext, fan_cap: u8) -> FaanTotal {
 /// the cap clamps to `fan_cap >= min_fan`, so it passes either way.
 pub fn meets_minimum(ctx: &FaanContext, rules: &Ruleset) -> bool {
     total_fan(ctx, rules.fan_cap).total >= rules.min_fan
+}
+
+/// The best-scoring winning shape of a completed hand, by value
+/// (FR-V6).
+///
+/// The owned counterpart of [`BestShape`]: shape selection evaluates
+/// candidates it owns (the decompositions and special shapes are
+/// produced here), so the winner is returned by value.
+/// [`BestShapeChoice::as_borrowed`] projects it onto the borrowed
+/// [`BestShape`] a [`FaanContext`] is scored on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BestShapeChoice {
+    /// The best-scoring standard 4-sets + pair decomposition.
+    Standard(Decomposition),
+    /// The best-scoring special shape.
+    Special(SpecialShape),
+}
+
+impl BestShapeChoice {
+    /// Project onto the borrowed [`BestShape`] a [`FaanContext`] holds.
+    pub fn as_borrowed(&self) -> BestShape<'_> {
+        match self {
+            Self::Standard(decomposition) => BestShape::Standard(decomposition),
+            Self::Special(shape) => BestShape::Special(shape),
+        }
+    }
+}
+
+/// The best-scoring winning shape of a completed hand (FR-V6), or
+/// `None` when the hand admits no winning shape at all (a non-win —
+/// the engine's false-win path, FR-N1).
+///
+/// Every candidate — the standard decompositions in search order, then
+/// the special shapes in their table order — is scored with
+/// [`collect_fans`] against the same non-shape context (winds,
+/// flowers, source, flags, menzen), and the candidate with the
+/// highest raw total wins. Raw totals order the candidates identically
+/// to post-cap ones: the cap is a clamp (`total = min(raw, fan_cap)`,
+/// [`total_fan`]), clamps are order-preserving, and the cap is a
+/// ruleset value that cannot distinguish two shapes of one hand — so
+/// the selection is ruleset-independent and needs no `Ruleset`
+/// argument. (The caller clamps its own winner's total with
+/// [`total_fan`] as the §9 pipeline prescribes.) Ties keep the
+/// first-listed candidate: the module docs guarantee the set-based
+/// predicates see dual-representation hands (four kongs through
+/// either representation) through both forms, so a tie between the
+/// forms of one hand cannot change the collected faan.
+///
+/// Shared by the engine (the tsumo path; the ron path in Epic 4) and
+/// the scoring-fixture mirror test — the single FR-V6 selection.
+pub fn best_scoring_shape(
+    hand: &CompletedHand,
+    seat_wind: Honor,
+    round_wind: Honor,
+    flowers: &[Flower],
+    source: WinSource,
+    flags: WinFlags,
+    concealed_kong_broke_menzen: bool,
+) -> Option<BestShapeChoice> {
+    let mut best: Option<(u8, BestShapeChoice)> = None;
+    let score = |shape: BestShape| -> u8 {
+        let ctx = FaanContext {
+            hand,
+            best: shape,
+            seat_wind,
+            round_wind,
+            flowers,
+            source,
+            flags,
+            concealed_kong_broke_menzen,
+        };
+        collect_fans(&ctx).iter().map(|&(_, value)| value).sum()
+    };
+    for decomposition in decompose_standard(hand) {
+        let total = score(BestShape::Standard(&decomposition));
+        if best.as_ref().is_none_or(|(current, _)| total > *current) {
+            best = Some((total, BestShapeChoice::Standard(decomposition.clone())));
+        }
+    }
+    for shape in decompose_special(hand) {
+        let total = score(BestShape::Special(&shape));
+        if best.as_ref().is_none_or(|(current, _)| total > *current) {
+            best = Some((total, BestShapeChoice::Special(shape)));
+        }
+    }
+    best.map(|(_, choice)| choice)
 }
 
 #[cfg(test)]
