@@ -22,3 +22,4 @@ target
 
 # Stray node build artifacts (not part of this Rust project)
 build/
+.pi/
