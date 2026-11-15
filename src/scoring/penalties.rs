@@ -85,8 +85,11 @@ fn cap_points(rules: &Ruleset) -> i64 {
 ///   construction for a validated [`Ruleset`]: `validate` rule 5
 ///   requires `base_points_3_fan % 12 == 0` for this penalty, so
 ///   `base / 2` is a multiple of 6 and the cap amount (see
-///   `cap_points`) is divisible by 3 (Q10). A ruleset that skips `validate` is a
-///   contract violation (debug builds assert it).
+///   `cap_points`) is divisible by 3 (Q10). A ruleset that skips
+///   `validate` is a contract violation — the assert below rejects it
+///   in every build rather than truncating the split: a truncated `/3`
+///   would silently emit a non-zero-sum penalty into the score ledger
+///   (fail-fast, 1e10ccc).
 ///
 /// The cap amount is the value of a `fan_cap`-faan hand (FR-S4) — the
 /// most any hand can be worth.
@@ -100,7 +103,7 @@ pub fn false_win_penalty(rules: &Ruleset) -> [Points; 4] {
             Points::new(cap),
         ],
         FalseWin::OneLimitHand => {
-            debug_assert!(
+            assert!(
                 cap % 3 == 0,
                 "OneLimitHand requires a validated ruleset (base % 12 == 0) for an exact /3 split"
             );
@@ -553,6 +556,19 @@ mod tests {
             ]
         );
         assert_zero_sum(&penalty);
+    }
+
+    #[test]
+    #[should_panic = "OneLimitHand requires a validated ruleset (base % 12 == 0) for an exact /3 split"]
+    fn one_limit_hand_unvalidated_base_panics() {
+        // base 8 (the Ruleset::default) fails validate rule 5 (base %
+        // 12 == 0): the /3 split would truncate to a non-zero-sum
+        // penalty in release — the assert rejects it in every build.
+        let rules = rules_with(|r| {
+            r.false_win_penalty = FalseWin::OneLimitHand;
+            r.base_points_3_fan = 8;
+        });
+        let _ = false_win_penalty(&rules);
     }
 
     #[test]

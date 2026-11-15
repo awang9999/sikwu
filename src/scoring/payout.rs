@@ -178,7 +178,7 @@ pub fn payout(
         }
         WinSource::Ron { dealer_in, .. } => {
             let dealer_in = *dealer_in;
-            debug_assert!(winner != dealer_in, "the winner cannot be the discarder");
+            assert!(winner != dealer_in, "the winner cannot be the discarder");
             match rules.ron_payer {
                 RonPayer::DiscarderAll => {
                     transfers[dealer_in.index()] = Points(-total);
@@ -488,6 +488,19 @@ mod tests {
                 divisor: 2
             })
         );
+    }
+
+    // -- release-mode invariants --------------------------------------
+
+    #[test]
+    #[should_panic = "the winner cannot be the discarder"]
+    fn winner_cannot_be_the_discarder_panics() {
+        // Unreachable in a real game (a player cannot win on their own
+        // discard): in release the assert rejects the ron-shaped input
+        // rather than letting the discarder's -total overwrite the
+        // winner's +total entry and break the zero-sum invariant.
+        let rules = Ruleset::default();
+        let _ = payout(Seat::East, 3, &rules, &ron(Seat::East));
     }
 
     // -- T2.3.1: apply_liability -------------------------------------
