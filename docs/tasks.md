@@ -295,8 +295,9 @@ FR-S5 (DiscarderAll / DiscarderHalf / tsumo split); `apply_liability
 full amount in place of the three-way split).
 **Acceptance (tests):** the Wikipedia worked example exactly — 3 faan,
 base 8, ron, DiscarderAll → +8/−8/0/0; same hand tsumo → +12/−4/−4/−4;
-a 2-fan hand (min_fan=1) under DiscarderHalf (stake 4) → discarder
-−2.0, the other two −1.0 each (quarter units −8/−4/−4, exact);
+a 2-fan hand (min_fan=1, base 8 — stake 4 points) under DiscarderHalf →
+discarder −2.0, the other two −1.0 each (quarter units −8/−4/−4,
+exact);
 zero-sum asserted
 across the full matrix (fan 0–13 × both spicy × both payer modes ×
 both base stakes 8/16).

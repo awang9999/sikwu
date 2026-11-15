@@ -460,8 +460,9 @@ fn wind_index(honor: Honor) -> Option<usize> {
 /// Tile counts over the 34 non-flower kinds of the winner's complete
 /// hand: the concealed multiset plus the exposed melds expanded (a
 /// chow contributes its three tiles, a pung three copies of its tile,
-/// a kong four).
-fn hand_tile_counts(hand: &CompletedHand) -> [u8; NON_FLOWER_KINDS] {
+/// a kong four). Shared by the fan predicates and the liability
+/// checks so both fire on exactly the same hand shape.
+pub(crate) fn hand_tile_counts(hand: &CompletedHand) -> [u8; NON_FLOWER_KINDS] {
     let mut counts = [0u8; NON_FLOWER_KINDS];
     for (kind, count) in hand.concealed.iter() {
         counts[kind_index(kind)] += count;
@@ -1365,9 +1366,12 @@ pub struct FaanTotal {
     /// limit-hand formula), in table order.
     pub items: Vec<(FanName, u8)>,
     /// The sum of [`FaanTotal::items`] — the total before the cap.
-    /// Bounded well below 255 on the current table: the categories
-    /// sum to at most 13 (hand) + 5 (wind/dragon) + 4 (flower) + 10
-    /// (win-condition) = 32, so the `u8` sum cannot overflow.
+    /// Bounded well below 255 on the current table: the limit-hand
+    /// formula bounds the hand contribution at the highest limit
+    /// value (13), and the other categories add at most 5
+    /// (wind/dragon), 4 (flower), and 13 (win-condition) each — even
+    /// summed independently that is 35, so the `u8` sum cannot
+    /// overflow.
     pub raw: u8,
     /// The total after the cap: `min(raw, fan_cap)` (FR-S3).
     pub total: u8,

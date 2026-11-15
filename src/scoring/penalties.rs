@@ -9,37 +9,12 @@
 //! terminal; both are pure functions of the context and the ruleset.
 
 use crate::hand::Seat;
-use crate::meld::{Meld, MeldKind};
+use crate::meld::Meld;
 use crate::rules::{FalseWin, LiabilityPattern, Ruleset};
-use crate::tile::{Honor, NON_FLOWER_KINDS, TileKind, kind_index};
+use crate::tile::{Honor, NON_FLOWER_KINDS, TileKind};
 
-use super::CompletedHand;
-use super::fans::{FaanContext, WinSource};
+use super::fans::{FaanContext, WinSource, hand_tile_counts};
 use super::payout::{Points, spicy_points};
-
-/// Tile counts over the 34 non-flower kinds of the winner's complete
-/// hand: the concealed multiset plus the exposed melds expanded (a
-/// chow contributes its three tiles, a pung three copies of its tile,
-/// a kong four). Mirrors the fan table's own count helper so the
-/// liability conditions fire exactly when the corresponding fans fire.
-fn hand_tile_counts(hand: &CompletedHand) -> [u8; NON_FLOWER_KINDS] {
-    let mut counts = [0u8; NON_FLOWER_KINDS];
-    for (kind, count) in hand.concealed.iter() {
-        counts[kind_index(kind)] += count;
-    }
-    for meld in &hand.melds {
-        match meld.kind {
-            MeldKind::Chow(chow) => {
-                for tile in chow.tiles() {
-                    counts[kind_index(tile)] += 1;
-                }
-            }
-            MeldKind::Pung => counts[kind_index(meld.tile)] += 3,
-            MeldKind::Kong { .. } => counts[kind_index(meld.tile)] += 4,
-        }
-    }
-    counts
-}
 
 /// Whether the complete hand is a full flush (清一色): all tiles one
 /// suit, no honors. The [`super::fans::FanName::FullFlush`] predicate's
@@ -224,8 +199,9 @@ fn is_dragon(tile: TileKind) -> bool {
 mod tests {
     use super::*;
     use crate::hand::Hand;
-    use crate::meld::{Chow, Meld};
+    use crate::meld::{Chow, Meld, MeldKind};
     use crate::rules::{Liability, Spicy};
+    use crate::scoring::CompletedHand;
     use crate::scoring::decompose::{Decomposition, decompose_standard};
     use crate::scoring::fans::{BestShape, WinFlags};
     use crate::tile::Suit;

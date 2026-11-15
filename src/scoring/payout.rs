@@ -220,6 +220,24 @@ pub fn apply_liability(payout: &mut Payout, liable: Option<Seat>) {
     let Some(liable) = liable else {
         return;
     };
+    // Contract: a tsumo-shaped payout — exactly one positive entry
+    // (the winner's gain) and three equal negatives. A ron-shaped
+    // payout here is a misuse of the API; fail fast in debug.
+    let positives = payout
+        .transfers
+        .iter()
+        .filter(|p| p.quarter_points() > 0)
+        .count();
+    let negatives: Vec<i64> = payout
+        .transfers
+        .iter()
+        .filter(|p| p.quarter_points() <= 0)
+        .map(|p| p.quarter_points())
+        .collect();
+    debug_assert!(
+        positives == 1 && negatives.len() == 3 && negatives.iter().all(|v| *v == negatives[0]),
+        "apply_liability expects a tsumo-shaped payout: exactly one positive entry and three equal negatives"
+    );
     // The winner's gain — the unique positive entry of a tsumo split —
     // is the full amount the liable seat takes on.
     let full = payout
