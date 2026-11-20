@@ -58,6 +58,12 @@ use crate::wall::{InvalidWall, Wall, WallExhausted};
 /// (48) plus the five-tile jump block.
 const DEAL_HEAD_DRAWS: usize = 53;
 
+/// The minimum dead-wall size the engine accepts (FR-K1/FR-D2): the
+/// tail stream is the flower replacement pool, and the hand's 8
+/// flowers need 8 slots in it in the worst case — the proof is in
+/// [`InvalidSetup::DeadWallTooSmall`].
+const MIN_DEAD_WALL: usize = 8;
+
 /// The input to a hand (architecture §6): the rules, the winds, the
 /// dealer, the caller-owned wall ordering (determinism, NFR-1 — the
 /// engine never shuffles), and the entering scores.
@@ -99,6 +105,25 @@ pub enum InvalidSetup {
     InsufficientLiveTiles {
         /// Live tiles the wall holds (`144 - dead_wall`).
         live: usize,
+        /// The rejected dead-wall size.
+        dead_wall: usize,
+    },
+    /// The dead wall is too small (`dead_wall < 8`): the tail stream
+    /// is the flower replacement pool and the hand's 8 flowers need 8
+    /// tail draws in the worst case — one per flower, every exposed
+    /// flower replaced before play continues (FR-K1, FR-D2). Proof:
+    /// with `dead ≥ 8`, the k-th tail draw of the hand (k ≤ 8)
+    /// happens at `tail = 144 − k ≥ 136` while `head ≤
+    /// 144 − dead ≤ 136`, so the streams never cross; and tail
+    /// exhaustion (`tail < dead`) would need `k > 144 − dead ≥
+    /// 53 > 8`, where `144 − dead ≥ 53` is the
+    /// [`Self::InsufficientLiveTiles`] bound (`dead ≤ 91`). The
+    /// `wall` module keeps supporting `dead = 0` for generic stream
+    /// use; this bound is the engine's (FR-E1).
+    #[error(
+        "the dead wall of {dead_wall} is smaller than the {MIN_DEAD_WALL}-tile minimum (one slot per flower replacement)"
+    )]
+    DeadWallTooSmall {
         /// The rejected dead-wall size.
         dead_wall: usize,
     },
@@ -212,6 +237,15 @@ impl Engine {
     pub fn begin_hand(setup: HandSetup) -> Result<(Self, Vec<Event>), InvalidSetup> {
         setup.rules.validate()?;
         let mut wall = Wall::new(setup.wall, setup.rules.dead_wall)?;
+        // The engine's wall bounds (FR-E1), beside the `wall`
+        // module's own: the replacement pool must hold every flower
+        // (see [`InvalidSetup::DeadWallTooSmall`] for the proof) and
+        // the live wall must hold the deal's 53 head draws.
+        if setup.rules.dead_wall < MIN_DEAD_WALL {
+            return Err(InvalidSetup::DeadWallTooSmall {
+                dead_wall: setup.rules.dead_wall,
+            });
+        }
         let live = wall.live_remaining();
         if live < DEAL_HEAD_DRAWS {
             return Err(InvalidSetup::InsufficientLiveTiles {
@@ -920,6 +954,63 @@ mod tests {
         assert_eq!(events, expected);
     }
 
+    /// The `dead_wall = 8` boundary deal: all 8 flowers parked in the
+    /// first 8 wall positions, so the deal's passes make exactly 8
+    /// tail draws and consume the entire 8-tile dead zone (the full
+    /// tail) without panicking.
+    #[test]
+    fn a_flower_heavy_deal_at_dead_wall_8_consumes_the_full_dead_zone() {
+        // Park all 8 flowers in positions 0–7 (all drawn by the
+        // first deal round), displacing the 1d/2d copies to the dead
+        // zone (positions 136–143).
+        let mut wall = TileId::all();
+        for i in 0..8usize {
+            wall.swap(i, 136 + i);
+        }
+        let mut setup = labeled_setup();
+        setup.rules.dead_wall = 8;
+        setup.wall = wall;
+
+        let (engine, _) = Engine::begin_hand(setup).expect("the boundary deal is valid");
+        let state = engine.state();
+
+        // All 8 flowers are exposed: East's first-packet 4 in pass
+        // order, South's next 4, none for the other seats.
+        assert_eq!(
+            state.players[0].flowers,
+            vec![
+                Flower::Spring,
+                Flower::Summer,
+                Flower::Autumn,
+                Flower::Winter,
+            ]
+        );
+        assert_eq!(
+            state.players[1].flowers,
+            vec![
+                Flower::Plum,
+                Flower::Orchid,
+                Flower::Chrysanthemum,
+                Flower::Bamboo,
+            ]
+        );
+        assert!(state.players[2].flowers.is_empty());
+        assert!(state.players[3].flowers.is_empty());
+
+        // The passes restored the sizes: East 14, the others 13.
+        assert_eq!(state.players[0].hand.len(), 14);
+        for seat in 1..4 {
+            assert_eq!(state.players[seat].hand.len(), 13);
+        }
+
+        // 53 head draws + 8 tail draws: head = 53, tail = 135, the
+        // entire 8-tile dead zone (positions 136–143) consumed.
+        assert_eq!(state.wall.head, 53);
+        assert_eq!(state.wall.tail, 135);
+        assert_eq!(state.wall.live_remaining(), 83);
+        assert_eq!(state.wall.dead_remaining(), 0);
+    }
+
     /// Setup validation: bad rules, a bad wall permutation, and a
     /// dead wall too large to deal from are all refused (FR-E1),
     /// before any state exists.
@@ -958,6 +1049,26 @@ mod tests {
         // Dead wall 91 leaves exactly 53: the boundary case deals.
         let mut setup = labeled_setup();
         setup.rules.dead_wall = 91;
+        assert!(Engine::begin_hand(setup).is_ok());
+    }
+
+    /// The engine's dead bound (FR-K1/FR-D2): the replacement pool
+    /// must hold all 8 flowers — `dead_wall = 7` is refused,
+    /// `dead_wall = 8` deals. The boundary, both sides pinned (the
+    /// mirror of the 91 live-tile boundary above).
+    #[test]
+    fn begin_hand_refuses_a_dead_wall_too_small_for_the_replacements() {
+        // Dead wall 7 holds 7 replacement slots < 8 flowers: refused.
+        let mut setup = labeled_setup();
+        setup.rules.dead_wall = 7;
+        assert_eq!(
+            Engine::begin_hand(setup).unwrap_err(),
+            InvalidSetup::DeadWallTooSmall { dead_wall: 7 }
+        );
+
+        // Dead wall 8 holds exactly 8: the boundary case deals.
+        let mut setup = labeled_setup();
+        setup.rules.dead_wall = 8;
         assert!(Engine::begin_hand(setup).is_ok());
     }
 
@@ -2178,6 +2289,74 @@ mod tests {
                 },
             })
         );
+    }
+
+    /// The principal review's BLOCKING-1 construction wall, driven to
+    /// the terminal `Draw` at the `dead_wall = 8` boundary: seven
+    /// flowers at wall positions 53–59 (the first in-game head
+    /// draws), the eighth at position 136 (the dead-zone boundary),
+    /// the displaced non-flowers at 137–143 (the first tail draws).
+    /// The no-claim game ends in `Draw` on live exhaustion without
+    /// panicking — the eighth flower sits in the dead zone and is
+    /// never exposed. (The same construction with `dead_wall < 8`
+    /// crossed the streams: the eighth flower would be head-drawn at
+    /// position 136 and the flower loop's `draw_tail` would panic in
+    /// release; `begin_hand` now refuses such setups.)
+    #[test]
+    fn the_review_construction_reaches_the_terminal_draw_at_dead_wall_8() {
+        // Seven flowers at positions 53–59, the eighth (Bamboo, ID
+        // 143) at position 136, the displaced non-flowers (the
+        // original 53–59 IDs) at 137–143; everything else labeled.
+        let mut wall = TileId::all();
+        for (pos, id) in (53..60).zip(136..143) {
+            wall[pos] = TileId(id);
+        }
+        wall[136] = TileId(143);
+        for (pos, id) in (137..144).zip(53..60) {
+            wall[pos] = TileId(id);
+        }
+        let mut setup = labeled_setup();
+        setup.rules.dead_wall = 8;
+        setup.wall = wall;
+
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        // No flowers in the deal (positions 0–52): no deal passes.
+        assert!(engine.state().players.iter().all(|p| p.flowers.is_empty()));
+
+        drive_until_terminal(&mut engine);
+
+        let state = engine.state();
+        // The hand ended in a draw on live exhaustion (FR-L4) with
+        // no score change — no panic in the flower loop.
+        assert!(matches!(state.phase, Phase::Terminal(Outcome::Draw)));
+        for player in &state.players {
+            assert_eq!(player.score, Points::new(0), "a draw changes no score");
+        }
+
+        // The first 7 in-game head draws (53–59) were the 7 flowers,
+        // each tail-replaced from 143–137 (the displaced non-flowers);
+        // the head then ran 60 → 136, the live/dead boundary.
+        assert_eq!(state.wall.head, 136);
+        assert_eq!(state.wall.live_remaining(), 0);
+        // The eighth flower (Bamboo) sits at position 136 — the
+        // dead-zone boundary — undrawn: 1 dead tile remains.
+        assert_eq!(state.wall.tiles[136], TileId(143));
+        assert_eq!(state.wall.tail, 136);
+        assert_eq!(state.wall.dead_remaining(), 1);
+
+        // Exactly 7 flowers were ever exposed; the 8th stayed in the
+        // dead zone.
+        assert_eq!(
+            state.players.iter().map(|p| p.flowers.len()).sum::<usize>(),
+            7,
+            "the eighth flower is parked in the dead zone"
+        );
+
+        // 84 discards: 83 in-game head draws (53–135), each preceded
+        // by a discard, and the 84th (final) discard on an exhausted
+        // live wall — 21 per seat.
+        let per_seat: [usize; 4] = [0, 1, 2, 3].map(|i| state.discards[i].len());
+        assert_eq!(per_seat, [21, 21, 21, 21]);
     }
 
     /// The lap increments when the turn returns to the dealer, and

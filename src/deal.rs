@@ -45,12 +45,14 @@
 //!
 //! ## Preconditions
 //!
-//! `deal` has no error path (error types land with the engine in
-//! T3.2.1). The wall must hold at least 53 live tiles (dead ≤ 91), or
-//! the packet draws panic with a clear message. The tail stream is
-//! always deep enough for the replacements: at most 8 tail draws
-//! happen in total, and 53 head draws plus 8 tail draws never cross
-//! the streams.
+//! `deal` has no error path: the engine (`begin_hand`) enforces the
+//! deal bounds with `InvalidSetup` — the live bound (`dead ≤ 91`,
+//! `InvalidSetup::InsufficientLiveTiles`) and the dead bound
+//! (`dead ≥ 8`, `InvalidSetup::DeadWallTooSmall`) — and a direct
+//! call with a too-small wall panics in the packet draws. The tail
+//! stream is always deep enough for the replacements: at most 8 tail
+//! draws happen in total, and 53 head draws plus 8 tail draws never
+//! cross the streams.
 
 use crate::hand::{Hand, Seat};
 use crate::tile::{Flower, TileKind};
@@ -85,8 +87,10 @@ pub struct DealResult {
 /// the dealer — each exposed flower draws a tail replacement, and a
 /// replacement that is itself a flower waits for the next pass.
 ///
-/// Panics if the wall has fewer than 53 live tiles: `deal` has no error
-/// path until the engine (T3.2.1) supplies one.
+/// Panics if the wall has fewer than 53 live tiles: `deal` has no
+/// error path — the engine (`begin_hand`) enforces the deal bounds
+/// with `InvalidSetup`; a direct call with a too-small wall panics
+/// in the packet draws.
 pub fn deal(wall: &mut Wall, dealer: Seat) -> DealResult {
     let mut hands: [Hand; 4] = [Hand::new(); 4];
     // Flowers drawn during the 53 head draws are not yet exposed: they
