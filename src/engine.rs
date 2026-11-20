@@ -133,10 +133,9 @@ pub enum InvalidSetup {
 /// context, never a panic and never a silent ignore — and the state
 /// is unchanged by a rejected command.
 ///
-/// The variants are the full FR-E1 list; the later passes construct
-/// the ones this pass does not yet emit (`ClaimUnavailable` and
-/// `BelowMinimumFaan`/`BoatRuleBlocked` with the claims and tsumo
-/// paths, T4.1.1/T3.2.3). Serde for the server echo lands at T6.1.1.
+/// The variants are the full FR-E1 list; `ClaimUnavailable`,
+/// `BelowMinimumFaan`, and `BoatRuleBlocked` are constructed with the
+/// claims path (T4.1.1). Serde for the server echo lands at T6.1.1.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CommandError {
@@ -183,7 +182,7 @@ pub enum CommandError {
     /// A win declaration that reaches the minimum-fan check and fails
     /// it — as a *claim* rejection. (A `Tsumo` below the minimum is a
     /// false win — an `Outcome`, not an error, FR-N1.) Constructed
-    /// with the tsumo/claims paths (T3.2.3/T4.1.1).
+    /// with the claims path (T4.1.1).
     #[error("{by:?}: the hand scores {total} faan, below the {min_fan} minimum")]
     BelowMinimumFaan {
         /// The seat that sent the command.
