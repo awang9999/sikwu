@@ -74,19 +74,24 @@ answers from.
       time) and approved it — Q8's keep-open condition was not met.
   - infra note: the recurring "Context size has been exceeded" subagent
     failures are KV-cache pool exhaustion on the local llama.cpp server
-    (shared 165632-token pool; a bloated parent session + subagents
-    overflow it) — not brief size. Mitigations in place: compaction
-    reserveTokens=49152 for the llama model in ~/.pi/agent/settings.json
-    (NEW SESSIONS ONLY — a session started before the change keeps the
-    old 149k threshold and can bloat past the pool headroom), subagents
-    run SEQUENTIALLY, lean briefs. Two more lessons: (1) FAILED
-    subagent sessions keep holding their cached KV — after repeated
-    failures, restart the service (`systemctl --user restart
-    llama-server`) to flush the pool; the router reloads the model on
-    demand. (2) Before spawning a subagent, check the parent session's
-    slot size in the journal (`journalctl --user -u llama-server | grep
-    n_tokens`); if parent + expected subagent peak > 165k, compact
-    first (`/compact` in the TUI or let a message cross the threshold).
+    (one unified KV pool shared across slots; a bloated parent session +
+    subagents overflow it) — not brief size. The pool was 165,632 tokens;
+    on 2026-11-19 it was raised to ~202,496 with no speed loss (option B:
+    models.ini `n-gpu-layers=50` + `cache-ram=-1` — 15 layers' KV spills
+    to the 128 GB of system RAM; measured 63.3 → 64.4 tok/s; the
+    configured 262,144 ctx still does not fit, unified-KV sizing caps at
+    ~202k). Mitigations in place: compaction reserveTokens=49152 for the
+    llama model in ~/.pi/agent/settings.json (NEW SESSIONS ONLY — a
+    session started before the change keeps its old threshold and can
+    bloat past the pool headroom), subagents run SEQUENTIALLY, lean
+    briefs. Two more lessons: (1) FAILED subagent sessions keep holding
+    their cached KV — after repeated failures, restart the service
+    (`systemctl --user restart llama-server`) to flush the pool; the
+    router reloads the model on demand. (2) Before spawning a subagent,
+    check the parent session's slot size in the journal (`journalctl
+    --user -u llama-server | grep n_tokens`); if parent + expected
+    subagent peak > ~200k, compact first (`/compact` in the TUI or let a
+    message cross the threshold).
 - Open questions (from the architecture proposal, `docs/architecture.md` §16):
   - [Q1] (architecture, orchestrator, —) Which published HK fan table is canonical? Context: published tables differ (seven pairs standard or not; nine gates; all-flowers 2 faan vs 1 each; HKMA 10-faan cap vs 13). Assumption: the Wikipedia "Hong Kong mahjong scoring rules" table as written in architecture.md §9, HKMA differences behind Ruleset flags (seven pairs on, cap 13).
   - [Q2] (architecture, orchestrator, —) Dead wall size for a 144-tile wall? Context: 14 is the common convention; some tables use 13+1. Assumption: 14, configurable via `Ruleset::dead_wall`.
