@@ -35,8 +35,61 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: Epic 3 (engine: state, deal, turn loop) — starting.
-  Epic 2 CLOSED (APPROVED: domain cycle 1 + principal cycle 2; see
+- Current task: PAUSED at user request (2026-11-20) — Epic 3 CLOSED
+  (APPROVED, both reviewers), Epic 4 (claims and kongs) not yet started.
+  Epic 3 state: closed. Bar at close: 197 unit + 1 integration tests,
+    clippy/fmt/doc clean, release bar green; first external dependency
+    landed: thiserror 2 (NFR-6 allow-list).
+    * Pass A (30cd14d): T3.1.1 deal + flower passes (src/deal.rs).
+    * Pass B (e7607ec): T3.2.1 engine skeleton — state/phase/command/
+      event/observation + Engine, thiserror, Ord derives on tile kinds,
+      wall fields pub(crate).
+    * Pass C (081e419): T3.2.2 discard → draw loop, flower loop,
+      exhaustion → Draw, lap + passed_wins.
+    * Pass D (818f6b7): T3.2.3 tsumo + false win; best_scoring_shape
+      extracted into src/scoring/fans.rs (shared with the fixture test).
+    * Spec syncs: 91cac42 (T3.2.3 acceptance examples fixed for the
+      no-claim era — concealed_hand always stacks), 24c756b (command
+      module staging note).
+    * Cycle 1 — domain NOT APPROVED (2 blocking: last_tile set on an
+      empty live wall — a flower-as-last-tile hand double-scored
+      LastCatch + WinOnKong; seq incremented before the fallible
+      CompletedHand check). Fix 159237b (asserts + 3 pinning tests).
+      Principal NOT APPROVED (1 blocking, reproduced in release: the
+      flower-loop draw_tail().expect() panics for a valid HandSetup
+      with dead_wall < 8 — streams cross before the 8th replacement).
+    * Fix ae512ed: begin_hand rejects dead_wall < 8 via
+      InvalidSetup::DeadWallTooSmall (proof: k-th tail draw at
+      tail = 144−k ≥ 136 while head ≤ 144−dead ≤ 136) + 3 pinning
+      tests. Cycle 2 — principal APPROVED (scoped re-review; tests
+      proven discriminating in a pre-fix worktree; zero new findings).
+      Domain verdict stands (both fixes are the domain reviewer's own
+      proposals; the dead-wall bound is structural, no domain facts).
+    * Nitpicks closed: domain N1 (deal-pass event grouping — kept,
+      documented), N2 (meets_minimum recompute — cached total),
+      principal N1 (stale T3.2.3 docs — ae512ed + 299c531).
+    * Epic 4 seams (registered, NOT fixed — Epic 4 prep):
+      - Q12 (was Q-E3-1, strengthened by principal): kongs add tail
+        draws beyond 8 — M4 must define the explicit tail-exhaustion
+        outcome (physical rule: the hand ends in a draw) and the
+        dead-wall bound may need raising; the .expect() must not
+        survive M4.
+      - Q13 (was Q-E3-2): on_flower_replacement is derived from
+        TurnSource::Tail, which kong replacements will share — M4
+        needs a richer last-draw record.
+      - Q14 (was Q-E3-3, RESOLVED — orchestrator confirmed): a
+        heavenly hand completed by a deal-pass flower replacement does
+        not score WinOnKong (a deal pass is not a gameplay replacement;
+        the total is clamped at 13 regardless — items list only).
+      - Principal N2: before M4 starts, extend the state invariants to
+        guard the flags Epic 4 will consume: !pending_last_discard ||
+        live wall empty; !first_dealer_discard_seen || dealer river
+        non-empty; InTurn { source: Head|Tail } ⇒ last_draw ==
+        Some((seat, source)) full equality.
+      - Principal N3: in T4.1.1, convert the TurnSource::Claim
+        debug_assert! canaries into real rejections (tsumo/concealed/
+        added kong → WrongPhase on a Claim turn).
+  - Epic 2 CLOSED (APPROVED: domain cycle 1 + principal cycle 2; see
   verdict history).
   - Epic 2 state: closed. Bar at close: 158 unit + 1 integration tests,
     clippy/fmt/doc clean, release bar green; zero dependencies.
@@ -107,6 +160,8 @@ answers from.
   - [Q9] (rules, implementer pass B, cycle 1) Default spicy table — Full or Half? Context: FR-R1 lists `spicy` as (Full|Half) with no default; the AC-2 worked example can't disambiguate (both tables agree through 4 faan). Assumption: Spicy::Full (primary table in the A1 reference; recorded in `Ruleset::spicy` docs + test).
   - [Q10] (rules, orchestrator, E1 review prep) OneLimitHand exactness policy: the /3 penalty split is inexact for standard stakes (cap 8192/3 at base 8). Design now enforces base % 12 == 0 via validate() rule 5 (exact-by-construction; standard stakes 8/16/32 must use PayCapToAll). Alternative if rejected: a documented rounding policy in the payout layer instead of a validate rule.
   - [Q11] (rules, orchestrator, E1 review prep) Confirm the DiscarderHalf (半銃) distribution as designed: ron → discarder pays half the stake, the other two pay quarters each (total = full stake), per FR-S5 / architecture §9.5. Alternative house reading: discarder pays half, others pay nothing (total = half stake).
+  - [Q12] (engine, E3 principal review, Epic 4 prep) Tail-exhaustion outcome for M4: kongs add tail draws beyond the 8 flower replacements, and begin_hand currently rejects dead_wall < 8 with the flower-only proof. M4 must (a) raise the bound for the kong-replacement demand (or size it per ruleset) and (b) define the explicit outcome when the tail stream is exhausted (physical rule: the hand ends in a draw) — the .expect() in the flower loop must not survive M4. (Strengthened from Q-E3-1.)
+  - [Q13] (engine, E3 domain review, Epic 4 prep) Distinguish flower vs kong replacements in the last-draw record: on_flower_replacement is currently derived from TurnSource::Tail, which kong replacements will share — M4 needs a richer last-draw record (extra TurnSource variant or a state field) so WinOnKong fires for both and the flags stay correct.
 - Verdict history:
   - T0.1.1: APPROVED (cycle 1, principal only — no tiles/rules touched). 2
     nitpicks (crate-doc link, justfile bar completeness) closed by
@@ -136,9 +191,38 @@ answers from.
     orchestrator in e345bac. Bar at close: 158 unit + 1 integration
     tests, clippy/fmt/doc clean, release bar green, zero dependencies,
     7 scoring fixtures in testdata/scoring/.
+  - Epic 3 (30cd14d..299c531): cycle 1 — domain NOT APPROVED (2
+    blocking: last_tile FR-K6 corner — a flower as the last live tile
+    double-scored LastCatch + WinOnKong, doubling the payout; seq
+    mutated before a fallible check in tsumo); principal NOT APPROVED
+    (1 blocking, reproduced in release: the flower-loop draw_tail
+    expect panicked for a valid HandSetup with dead_wall < 8 — the 8th
+    tail replacement crossed the head stream). Fix passes 159237b
+    (domain's own proposal) and ae512ed (InvalidSetup::DeadWallTooSmall,
+    dead ≥ 8, with proof). Cycle 2 — principal APPROVED (scoped
+    re-review of ae512ed; fix point-for-point, tests proven
+    discriminating in a pre-fix worktree, zero new findings). Domain
+    verdict stands (the fix was the domain reviewer's own proposal;
+    the dead-wall bound is structural, no domain facts). Nitpicks
+    closed by orchestrator (deal-pass event grouping kept +
+    documented; meets_minimum recompute; stale T3.2.3 docs ×2 in
+    ae512ed + 299c531). Epic-4 seams registered as Q12/Q13 + two
+    invariant/canary TODOs (principal N2/N3). Bar at close: 197 unit
+    + 1 integration tests, clippy/fmt/doc clean, release bar green,
+    thiserror 2 (first dependency, NFR-6 allow-list), 7 scoring
+    fixtures unchanged.
+- Settings in effect: QUESTION_BIAS=BALANCED, MAX_REVIEW_CYCLES=2
 
 ## Recently landed
 
+- Engine core (Epic 3) — `src/deal.rs`, `src/state.rs`, `src/phase.rs`,
+  `src/command.rs`, `src/event.rs`, `src/observation.rs`, `src/engine.rs`:
+  the deal (53 head draws, 8-bounded round-robin flower passes), the
+  turn loop (flower loop, exhaustion → Draw, lap bookkeeping), the
+  tsumo win + false win through the E2 pipeline, per-seat
+  `Observation` with terminal winner-hand reveal, and the full
+  `Command`/`Event`/`Outcome` surface (claims land in Epic 4).
+  Approved by domain + principal; see verdict history.
 - `src/scoring/` (Epic 2) — the scoring core: `CompletedHand` boundary,
   standard/special decomposition, the full 34-entry fan table with
   FR-S2 exclusions + limit-hand formula, `total_fan`/`meets_minimum`,
