@@ -128,16 +128,26 @@ answers from.
   - infra note: the recurring "Context size has been exceeded" subagent
     failures are KV-cache pool exhaustion on the local llama.cpp server
     (one unified KV pool shared across slots; a bloated parent session +
-    subagents overflow it) — not brief size. The pool was 165,632 tokens;
-    on 2026-11-19 it was raised to ~202,496 with no speed loss (option B:
-    models.ini `n-gpu-layers=50` + `cache-ram=-1` — 15 layers' KV spills
-    to the 128 GB of system RAM; measured 63.3 → 64.4 tok/s; the
-    configured 262,144 ctx still does not fit, unified-KV sizing caps at
-    ~202k). Mitigations in place: compaction reserveTokens=49152 for the
-    llama model in ~/.pi/agent/settings.json (NEW SESSIONS ONLY — a
+    subagents overflow it) — not brief size. CORRECTED (2026-11-19
+    post-mortem, A/B verified): the pool is auto-sized at model load and
+    VARIES PER LOAD (journal `n_ctx_slot` history: 165,632 → 199,168 on
+    consecutive loads the same day, same stock config; range observed
+    165,632–203,264, typical ~200k). The 165,632 figure I pinned as
+    "the pool" was a low outlier, not the steady state. The "option B"
+    layer offload (`n-gpu-layers=50` + `cache-ram=-1`) was tested and
+    REVERTED: it changed the pool by <1% (noise) and decode speed by 0%
+    (warm: ~76 tok/s small ctx, ~37 tok/s at 16k ctx; the earlier
+    63.3/64.4 tok/s figures were cold-slot artifacts). Config is stock
+    again: `n-gpu-layers=99`, `parallel=1`, `ctx-size=262144` (the
+    configured 262k is never reached — the unified-KV sizing settles
+    ~200–202k; that's the working pool). Mitigations in place:
+    compaction reserveTokens=49152 for the llama model in
+    ~/.pi/agent/settings.json (NEW SESSIONS ONLY — a
     session started before the change keeps its old threshold and can
     bloat past the pool headroom), subagents run SEQUENTIALLY, lean
-    briefs. Two more lessons: (1) FAILED subagent sessions keep holding
+    briefs, and a low load (n_ctx_slot < ~180k) is usually cured by
+    `systemctl --user restart llama-server`. Two more lessons:
+    (1) FAILED subagent sessions keep holding
     their cached KV — after repeated failures, restart the service
     (`systemctl --user restart llama-server`) to flush the pool; the
     router reloads the model on demand. (2) Before spawning a subagent,
