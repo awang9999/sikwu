@@ -35,8 +35,9 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: Epic 4 (claims and kongs) — A1 LANDED (2026-11-25),
-  A2 PENDING (paused at user request).
+- Current task: Epic 4 (claims and kongs) — T4.1.1 COMPLETE (A1 +
+  A2 both landed, 2026-11-25); B (T4.2.1 in-turn kongs + robbing) is
+  next, pending user go-ahead.
   A1 = T4.1.1 part 1 (ClaimsOpen phase, eligibility
   ron/pung/chow, collect-then-commit, priority, multiple rons,
   boat rule, Pass bookkeeping, chow/pung hand-off, ron outcomes with
@@ -88,6 +89,27 @@ answers from.
   matches the spec; the domain reviewer will adjudicate the design
   choices (always-claims + zero-eligibility auto-advance, D7 ron
   resolution, kind-based boat rule) at review.
+  NOTE (2026-11-25): A2 implementer subagent COMPLETED in 88m42s —
+  no overflow; the surgical reading list worked. Commit 93853aa:
+  open kong as a discard claim — eligibility (>=3 in hand, no exposed
+  pung of the kind), ClaimOption::Kong offered in my_claims, priority
+  win > kong > pung > chow, resolution (triplet leaves hand, claimed
+  tile pops from the discarder's river, face-up kong meld with
+  source, EventKind::Kong, replacement draw from the tail with the
+  full flower chain). D1 honored at BOTH tail-draw sites (replacement
+  and its flower chain) — exhaustion → explicit Terminal(Draw); the
+  pre-existing advance_after_discard flower loop got the same fix.
+  D2 via new state.last_tail_draw_was_kong: on_kong_replacement and
+  on_flower_replacement are now mutually exclusive; a tsumo on the
+  kong replacement scores WinOnKong (acceptance test pins 7 faan:
+  SelfPick + WinOnKong + RedDragon + AllFourSeasons + AllFourFlowers).
+  In-turn Kong{Concealed, Added} remain WrongPhase (T4.2.1). 6 new
+  tests (219 unit total); the invariant counts kong melds as 4 tiles;
+  DeadWallTooSmall doc extended per D1. Both A1 staging pins
+  (Kong{Open} → WrongPhase in claims) replaced with
+  kong_commands_are_rejected_outside_their_phases. Orchestrator
+  independently re-ran the full bar: 219+1 debug/release, clippy 0,
+  fmt, doc, demo — all green.
   Orchestrator decisions recorded (local choices; domain reviewer may
   flag at review):
   - D1/Q12 RESOLVED: tail exhaustion during a kong replacement →
