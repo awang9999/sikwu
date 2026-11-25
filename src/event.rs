@@ -39,9 +39,11 @@ pub struct Event {
 /// What happened at one step (see the module docs for the visibility
 /// rules).
 ///
-/// Grows in later passes: the claim and meld events (T4.1.1/T4.2.1).
+/// Grows in later passes: the open-kong and rob-kong events (T4.2.1).
 /// The draw announcement (`Drew`) is emitted by the turn loop from
-/// T3.2.2.
+/// T3.2.2. The ron claim itself rides the [`EventKind::Terminal`]
+/// outcome (a win is a terminal fact); the pung and chow claims are
+/// non-terminal and have their own events (T4.1.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EventKind {
@@ -84,5 +86,27 @@ pub enum EventKind {
     Terminal {
         /// The outcome the hand ended in.
         outcome: Outcome,
+    },
+    /// `by` claimed a pung of `tile` on `from`'s discard (public — the
+    /// meld is face-up, T4.1.1). `by` now holds the turn and must
+    /// discard.
+    Pung {
+        /// The seat that claimed the pung.
+        by: Seat,
+        /// The punged tile kind.
+        tile: TileKind,
+        /// The seat whose discard was claimed.
+        from: Seat,
+    },
+    /// `by` claimed a chow of `run` on `from`'s discard (public — the
+    /// meld is face-up, T4.1.1). `by` now holds the turn and must
+    /// discard.
+    Chow {
+        /// The seat that claimed the chow.
+        by: Seat,
+        /// The three consecutive same-suit tiles of the claimed run.
+        run: [TileKind; 3],
+        /// The seat whose discard was claimed.
+        from: Seat,
     },
 }

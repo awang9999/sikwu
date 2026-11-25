@@ -8,21 +8,22 @@
 //! the turn was entered ([`TurnSource`]); [`Phase::Terminal`] ends the
 //! hand with an [`Outcome`].
 //!
-//! **Staging (Epic 3, T3.2.1):** the two claim phases —
-//! `ClaimsOpen { discard, from, eligible }` (a discard awaiting
-//! answers) and `RobKongClaims { tile, konger }` (the other three may
-//! ron an added kong) — land in **Epic 4 (M4)**: T4.1.1 adds
-//! `ClaimsOpen`, T4.2.1 adds `RobKongClaims`. Until then claims are
-//! structurally absent from the state machine, not disabled by a flag
-//! (Conventions, staging note in `docs/tasks.md`): claim commands are
-//! rejected with
+//! **Staging (Epic 4, T4.1.1):** `ClaimsOpen { discard, from }` is
+//! live — a discard enters it (with its per-seat eligibility kept
+//! engine-internal, in
+//! [`GameState::claims`](crate::state::GameState::claims)) and
+//! resolves to a claimant's `InTurn { Claim }` or to the next
+//! turn's auto-draw. `RobKongClaims { tile, konger }` (the other
+//! three may ron an added kong) still lands in **T4.2.1**, and the
+//! in-turn kongs and the `Open` kong claim with it (a `Kong` command
+//! is rejected with
 //! [`CommandError::WrongPhase`](crate::engine::CommandError::WrongPhase)
-//! and a discard goes straight to the next turn. When M4 flips the
-//! transition, no `Command`/serde shape changes.
+//! until then). No `Command`/serde shape changes when that flips.
 
 use crate::hand::Seat;
 use crate::scoring::fans::FanName;
 use crate::scoring::payout::Points;
+use crate::tile::TileId;
 
 /// Why the in-turn seat holds the action (architecture §5, FR-L1–L2).
 ///
@@ -41,12 +42,22 @@ pub enum TurnSource {
     /// flower replacement or a kong replacement (FR-L2, FR-K1).
     Tail,
     /// The seat claimed another player's discard and acts without
-    /// drawing: it may only discard (FR-P6, FR-C8).
-    ///
-    /// Currently unreachable: no claims phase exists until M4 (T4.1.1
-    /// adds `ClaimsOpen`), so the engine never constructs it —
-    /// discards go straight to the next turn's auto-draw.
+    /// drawing: it may only discard (FR-P6, FR-C8) — a `Tsumo` and a
+    /// `Kong` on a claimed turn are rejected `WrongPhase` (D5).
     Claim,
+}
+
+/// One winner's result in an [`Outcome::Win`] (FR-V5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Winner {
+    /// The winning seat.
+    pub winner: Seat,
+    /// The named fans that score, in fan-table order (FR-V5).
+    pub items: Vec<(FanName, u8)>,
+    /// The total faan after the cap: `min(raw, fan_cap)` (FR-S3).
+    pub total: u8,
+    /// The points value of the total faan (FR-S4).
+    pub points: Points,
 }
 
 /// The terminal outcome of a hand (architecture §5).
@@ -57,18 +68,16 @@ pub enum TurnSource {
 /// (T4.1.1). Defined now so [`Phase::Terminal`] is complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// A win (FR-V5): the full faan breakdown, the total after the
-    /// fan cap, the points value, and the per-seat point transfers
-    /// (quarter points, seat-indexed — zero-sum).
+    /// A win (FR-V5): each winner's faan breakdown, total, and points
+    /// value, and the per-seat point transfers (quarter points,
+    /// seat-indexed — zero-sum). One winner: every tsumo and a
+    /// single-winner ron. More than one: a 一炮多響 ron
+    /// (`multiple_winners`, FR-P3) — `transfers` is the sum of each
+    /// winner's payout.
     Win {
-        /// The winning seat.
-        winner: Seat,
-        /// The named fans that score, in fan-table order (FR-V5).
-        items: Vec<(FanName, u8)>,
-        /// The total faan after the cap: `min(raw, fan_cap)` (FR-S3).
-        total: u8,
-        /// The points value of the total faan (FR-S4).
-        points: Points,
+        /// The winners, in seat order (one entry for a tsumo or a
+        /// single-winner ron, more than one for a 一炮多響 ron).
+        winners: Vec<Winner>,
         /// The per-seat transfers (FR-S5, FR-N2); the match layer
         /// applies them (T5.1.1).
         transfers: [Points; 4],
@@ -97,9 +106,8 @@ pub enum Outcome {
 /// the property is structural (the `state` module's invariant checks
 /// document this).
 ///
-/// **M4:** `ClaimsOpen { discard: TileId, from: Seat, eligible:
-/// [bool; 4] }` (T4.1.1) and `RobKongClaims { tile: TileId, konger:
-/// Seat }` (T4.2.1) are added here — see the module docs.
+/// `RobKongClaims { tile: TileId, konger: Seat }` is added here in
+/// T4.2.1 — see the module docs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Phase {
@@ -111,6 +119,18 @@ pub enum Phase {
         /// How the turn was entered.
         source: TurnSource,
     },
+    /// A discard is under claim (T4.1.1, FR-P1): `from` discarded
+    /// `discard` and the eligible seats must answer (a claim or a
+    /// pass) before the turn advances. The per-seat eligibility is
+    /// engine-internal bookkeeping in
+    /// [`GameState::claims`](crate::state::GameState::claims) — the
+    /// public projection carries only the discard and its discarder.
+    ClaimsOpen {
+        /// The tile under claim.
+        discard: TileId,
+        /// The seat that discarded it.
+        from: Seat,
+    },
     /// The hand has ended with `outcome`.
     Terminal(Outcome),
 }
@@ -118,12 +138,11 @@ pub enum Phase {
 /// The phase as a client sees it (architecture §11): whose turn, what
 /// the turn's source is, or the terminal outcome.
 ///
-/// A public projection of [`Phase`] — today 1:1 with it. When M4 adds
-/// the claim phases, `Phase` will additionally carry engine-internal
-/// data (per-seat claim eligibility); this type is what
-/// [`Engine::observe`](crate::engine::Engine::observe) exposes, and
-/// the claim variants (`ClaimsOpen`, `RobKongClaims`) land here in the
-/// same pass they land on [`Phase`].
+/// A public projection of [`Phase`]: `ClaimsOpen` is projected 1:1
+/// (the per-seat eligibility stays engine-internal), and
+/// `RobKongClaims` lands here in T4.2.1 in the same pass it lands on
+/// [`Phase`]. This type is what
+/// [`Engine::observe`](crate::engine::Engine::observe) exposes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PhasePublic {
@@ -133,6 +152,15 @@ pub enum PhasePublic {
         seat: Seat,
         /// How the turn was entered.
         source: TurnSource,
+    },
+    /// A discard is under claim: `from` discarded `discard` and the
+    /// eligible seats must answer before the turn advances (T4.1.1,
+    /// FR-P1).
+    ClaimsOpen {
+        /// The tile under claim.
+        discard: TileId,
+        /// The seat that discarded it.
+        from: Seat,
     },
     /// The hand has ended with `outcome`.
     Terminal(Outcome),
@@ -148,6 +176,10 @@ impl PhasePublic {
                 seat: *seat,
                 source: *source,
             },
+            Phase::ClaimsOpen { discard, from } => Self::ClaimsOpen {
+                discard: *discard,
+                from: *from,
+            },
             Phase::Terminal(outcome) => Self::Terminal(outcome.clone()),
         }
     }
@@ -157,8 +189,9 @@ impl PhasePublic {
 mod tests {
     use super::*;
 
-    /// The public projection is 1:1 with the internal phase today
-    /// (M4 will diverge it once the claim phases carry internal data).
+    /// The public projection mirrors the internal phase (`ClaimsOpen`
+    /// 1:1 — the per-seat eligibility is engine-internal and never
+    /// projected).
     #[test]
     fn public_projection_mirrors_the_internal_phase() {
         let in_turn = Phase::InTurn {
@@ -179,30 +212,41 @@ mod tests {
             PhasePublic::Terminal(Outcome::Draw)
         );
 
+        let claims_open = Phase::ClaimsOpen {
+            discard: TileId(7),
+            from: Seat::East,
+        };
+        assert_eq!(
+            PhasePublic::from_phase(&claims_open),
+            PhasePublic::ClaimsOpen {
+                discard: TileId(7),
+                from: Seat::East,
+            }
+        );
+
+        // Zero-sum, the winner (North, index 3) is the positive entry.
         let win = Outcome::Win {
-            winner: Seat::North,
-            items: vec![(FanName::AllChows, 1)],
-            total: 1,
-            points: Points::new(4),
+            winners: vec![Winner {
+                winner: Seat::North,
+                items: vec![(FanName::AllChows, 1)],
+                total: 1,
+                points: Points::new(4),
+            }],
             transfers: [
+                Points::new(-4),
+                Points::new(-4),
+                Points::new(-4),
                 Points::new(12),
-                Points::new(-4),
-                Points::new(-4),
-                Points::new(-4),
             ],
         };
         let projected = PhasePublic::from_phase(&Phase::Terminal(win.clone()));
         assert_eq!(projected, PhasePublic::Terminal(win.clone()));
-        if let PhasePublic::Terminal(Outcome::Win {
-            items,
-            winner,
-            total,
-            ..
-        }) = &projected
-        {
-            assert_eq!(items, &vec![(FanName::AllChows, 1)]);
-            assert_eq!(*winner, Seat::North);
-            assert_eq!(*total, 1);
+        if let PhasePublic::Terminal(Outcome::Win { winners, transfers }) = &projected {
+            assert_eq!(winners.len(), 1);
+            assert_eq!(winners[0].items, vec![(FanName::AllChows, 1)]);
+            assert_eq!(winners[0].winner, Seat::North);
+            assert_eq!(winners[0].total, 1);
+            assert_eq!(transfers[3], Points::new(12));
         } else {
             panic!("expected a terminal win");
         }

@@ -13,18 +13,18 @@
 //!   tiles, and the rivers, flowers, and melds are the public
 //!   information only (pinned by the `engine` module's
 //!   information-hiding test). The single exception is the
-//!   **terminal reveal** ([`Observation::winner_hand`]): once the
-//!   hand has ended in a win (or a false win), the winner's (or
-//!   false-winner's) full concealed hand is public information — the
-//!   hand is over, and the reveal is carried for every seat's
-//!   observation.
-//!   In every live phase (and on a draw) it is `None`.
+//!   **terminal reveal** ([`Observation::winner_hand`], and
+//!   [`Observation::winner_hands`] for a multiple-winner ron): once
+//!   the hand has ended in a win (or a false win), each winner's (or
+//!   the false-winner's) full concealed hand is public information —
+//!   the hand is over, and the reveal is carried for every seat's
+//!   observation. In every live phase (and on a draw) it is `None`.
 //! - Concealed kongs: [`MeldView::tile`] is `Option<TileKind>` — a
 //!   concealed kong is `None` for the other three seats and `Some`
 //!   for its owner; open/added kongs and chows/pungs are always
-//!   public (pinned here, `tests::meld_view_opacity`; the in-game
-//!   leak scenario lands with the kong pass, T4.2.1 — no melds exist
-//!   yet in this pass).
+//!   public (pinned here, `tests::meld_view_opacity`; the kong
+//!   shapes land with T4.2.1, pungs and chows with the claims path,
+//!   T4.1.1).
 //!
 //! Serde derives land at T6.1.1 (NFR-4).
 
@@ -35,9 +35,11 @@ use crate::scoring::payout::Points;
 use crate::state::Player;
 use crate::tile::{Flower, TileId, TileKind, kind_index};
 
-/// A claim the observing seat may send right now (FR-C9; populated by
-/// the claim pass, T4.1.1 — always empty in Epic 3, where no claims
-/// phase exists). Drives the client's claim buttons.
+/// A claim the observing seat may send right now (FR-C9): populated
+/// for the observing seat while a claims phase is open and the seat
+/// is eligible — one entry per available claim, in the order win,
+/// pung, chow runs (ascending), pass. Drives the client's claim
+/// buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimOption {
     /// Claim a chow with this specific three-tile run (FR-C4).
@@ -72,6 +74,20 @@ pub struct MeldView {
     pub source: Option<Seat>,
 }
 
+/// A winner's full hand as revealed at the terminal (FR-V5, §11):
+/// the concealed hand (with the winning tile in it) and the exposed
+/// melds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevealedHand {
+    /// The seat that won.
+    pub winner: Seat,
+    /// The winner's full concealed hand (canonical IDs, the winning
+    /// tile in it) — public at the terminal.
+    pub hand: Vec<TileId>,
+    /// The winner's exposed melds (always public).
+    pub melds: Vec<MeldView>,
+}
+
 /// The wall counts a client may see (FR-B1: "wall counts"). The
 /// undrawn tiles themselves are private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,12 +115,23 @@ pub struct Observation {
     /// ONLY this seat's concealed tiles (the canonical ID of each
     /// copy, in canonical kind order).
     pub hand: Vec<TileId>,
-    /// The terminal reveal (module docs): the winner's — or,
-    /// for a false win, the false-winner's (the hand that declared
-    /// the win) — full concealed hand, for every seat's observation.
+    /// The terminal reveal (module docs): the winner's — or, for a
+    /// false win, the false-winner's (the hand that declared the
+    /// win) — full concealed hand, for every seat's observation.
     /// `Some` in `Terminal(Win)` and `Terminal(FalseWin)`, `None` in
-    /// every live phase and on a draw.
+    /// every live phase and on a draw. The first winner's hand for a
+    /// multiple-winner ron: see [`Observation::winner_hands`].
     pub winner_hand: Option<Vec<TileId>>,
+    /// The terminal reveal for every winner (FR-V5): populated in
+    /// `Terminal(Win)` with one entry per winner in seat order —
+    /// one entry for a tsumo or a single-winner ron, more than one
+    /// for a 一炮多響 ron — and on a false win with the
+    /// false-winner's entry. `None` in every live phase and on a
+    /// draw. Carries each winner's concealed hand and its melds; the
+    /// per-winner faan items ride the
+    /// [`Outcome::Win`](crate::phase::Outcome::Win) on
+    /// [`Observation::phase`].
+    pub winner_hands: Option<Vec<RevealedHand>>,
     /// Every exposed meld of all four players, in completion order
     /// per owner, with concealed-kong opacity (module docs).
     pub melds: Vec<MeldView>,
@@ -115,10 +142,15 @@ pub struct Observation {
     /// The wall counts (the undrawn tiles are private).
     pub wall: WallCounts,
     /// The discard under claim (the discarder and its tile) —
-    /// `Some` while a claims phase is open (M4); always `None` in
-    /// Epic 3.
+    /// `Some` while a claims phase is open (T4.1.1), `None` in
+    /// every other phase.
     pub current_discard: Option<(Seat, TileId)>,
-    /// The claim commands THIS seat may send right now (module docs).
+    /// The claim commands THIS seat may send right now (module
+    /// docs): one per available claim for an eligible seat that has
+    /// not answered yet, plus the `Pass` every eligible seat may
+    /// send until it has answered; empty for an ineligible seat,
+    /// for a seat that has already answered, and in every other
+    /// phase (T4.1.1).
     pub my_claims: Vec<ClaimOption>,
     /// The four scores in quarter points (FR-B1, FR-M1).
     pub scores: [Points; 4],

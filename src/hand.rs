@@ -61,6 +61,14 @@ impl Seat {
             Self::North => 3,
         }
     }
+
+    /// The seat immediately after this one in counter-clockwise play
+    /// order — the seat that acts next (East → South → West → North →
+    /// East). The chow-eligible seat for a discard is the discarder's
+    /// `next` (FR-P4: the discarder sits to the claimant's left).
+    pub const fn next(self) -> Self {
+        Self::from_index((self.index() + 1) % 4).expect("a seat index is in 0..4")
+    }
 }
 
 /// A structural error when modifying a [`Hand`].

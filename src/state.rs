@@ -3,11 +3,13 @@
 //!
 //! [`GameState`] is everything a hand holds: the rules, the winds, the
 //! four players (concealed hand, exposed melds, exposed flowers,
-//! score), the wall, the four rivers, the current [`Phase`], and the
+//! score), the wall, the four rivers, the current [`Phase`], the open
+//! claims phase's bookkeeping ([`Claims`], T4.1.1), and the
 //! bookkeeping the turn loop, the boat rule, and the win-condition
 //! flags need (lap counter, passed-win kinds, monotonic step sequence,
-//! last draw). The engine ([`Engine`](crate::engine::Engine)) is the
-//! only writer; `state()` exposes it read-only, server-side only.
+//! last draw, dealer-discard count). The engine
+//! ([`Engine`](crate::engine::Engine)) is the only writer; `state()`
+//! exposes it read-only, server-side only.
 //!
 //! ## Invariants (debug, at every transition — FR-B2/FR-E2)
 //!
@@ -38,16 +40,32 @@
 //!   wall), and the streams never crossed;
 //! - **phase/draw consistency**: the deal turn (`InTurn { source:
 //!   Deal }`) happens before any draw — `last_draw` must still be
-//!   `None`.
+//!   `None`;
+//! - **draw/turn consistency** (T4.1.1): an `InTurn` turn entered by
+//!   a draw (`Head`/`Tail`) matches the seat and stream of the
+//!   recorded `last_draw`;
+//! - **final-discard flag** (FR-K6, T4.1.1): `pending_last_discard`
+//!   is set only while the live wall is empty;
+//! - **first-dealer-discard flag** (FR-V4, T4.1.1): while
+//!   `first_dealer_discard_seen` is set, the dealer's river is
+//!   non-empty (a claim that removes the last dealer discard from the
+//!   river clears the flag);
+//! - **claims consistency** (T4.1.1): the [`Claims`] record exists
+//!   exactly while the phase is `ClaimsOpen`, the discard under claim
+//!   is in the discarder's river, and every seat that answered (or
+//!   holds a pending claim) was eligible.
 //!
 //! Each invariant has a unit test that trips it on a crafted corrupt
 //! state (FR-E2; the `tests` module: `conservation_trips_when_a_tile_vanishes`,
 //! `a_second_seat_with_14_tiles_trips_hand_sizes`,
-//! `wall_pointer_corruption_trips`, `deal_turn_with_a_recorded_draw_trips`).
+//! `wall_pointer_corruption_trips`, `deal_turn_with_a_recorded_draw_trips`,
+//! `head_tail_turn_without_its_draw_trips`,
+//! `claims_corruption_trips`).
 
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::command::Command;
 use crate::hand::{Hand, Seat};
 use crate::meld::Meld;
 use crate::phase::{Outcome, Phase, TurnSource};
@@ -99,6 +117,92 @@ impl Player {
     }
 }
 
+/// What one seat may claim on the discard under claim (T4.1.1) — the
+/// per-seat eligibility stored with the open claims phase, driving
+/// [`Observation::my_claims`](crate::observation::Observation::my_claims)
+/// and validating the claim commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatClaims {
+    /// A ron is available (FR-C6): the seat's hand plus the discard
+    /// forms a winning shape at the ruleset's minimum faan, and the
+    /// boat rule (FR-P5, D6) does not block the discard kind for this
+    /// seat in the current lap. (`ron_would_win && !blocked`.)
+    pub ron: bool,
+    /// The seat's hand plus the discard is a winning shape reaching
+    /// the minimum faan, ignoring the boat rule (FR-C6 shape check).
+    /// True ⇒ the seat rons (`ron`) or is blocked by the boat rule
+    /// (`ron && !ron_would_win` is impossible; the block is
+    /// `ron_would_win && !ron`). A `Win` command from a blocked seat
+    /// is [`CommandError::BoatRuleBlocked`](crate::engine::CommandError::BoatRuleBlocked),
+    /// not `ClaimUnavailable`.
+    pub ron_would_win: bool,
+    /// A pung is available (FR-C5): a pair of the discard kind in the
+    /// concealed hand.
+    pub pung: bool,
+    /// The distinct chow runs the seat may claim (FR-C4), in
+    /// ascending run order (the first run's lowest rank first) —
+    /// empty when the seat is not the discarder's left or holds no
+    /// window.
+    pub chow_runs: Vec<[TileKind; 3]>,
+}
+
+impl SeatClaims {
+    /// No claim available (an ineligible seat).
+    pub const fn none() -> Self {
+        Self {
+            ron: false,
+            ron_would_win: false,
+            pung: false,
+            chow_runs: Vec::new(),
+        }
+    }
+
+    /// Whether the seat may claim at all (a [`Command::Pass`]
+    /// is available too, FR-C7).
+    pub fn any(&self) -> bool {
+        self.ron || self.pung || !self.chow_runs.is_empty()
+    }
+}
+
+/// The open claims phase's bookkeeping (T4.1.1, FR-P1): who may claim
+/// the discard under claim, which eligible seats have answered, and
+/// the pending claim each seat recorded. The discard itself and its
+/// discarder live on [`Phase::ClaimsOpen`]. Stored in
+/// [`GameState::claims`] — `Some` exactly while the phase is
+/// `ClaimsOpen`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claims {
+    /// Per seat, what the seat may claim.
+    pub eligible: [SeatClaims; 4],
+    /// Per seat, whether the seat has answered (a claim or a pass — a
+    /// seat answers at most once; a later command from an answered
+    /// seat is `WrongPhase`).
+    pub answered: [bool; 4],
+    /// Per seat, the claim command the seat recorded (a pass records
+    /// nothing here). At resolution, a pending pung beats a pending
+    /// chow (FR-P2).
+    pub pending: [Option<Command>; 4],
+}
+
+impl Claims {
+    /// Whether any seat may claim the discard (the phase waits for
+    /// answers only when this is true — a discard no seat may claim
+    /// resolves within the discard's step).
+    pub fn any_eligible(&self) -> bool {
+        self.eligible.iter().any(SeatClaims::any)
+    }
+
+    /// Whether every eligible seat has answered (ineligible seats
+    /// never answer) — the collection is complete and the phase can
+    /// resolve (FR-P1).
+    pub fn all_answered(&self) -> bool {
+        self.answered
+            .iter()
+            .enumerate()
+            .all(|(i, &answered)| answered || !self.eligible[i].any())
+    }
+}
+
 /// The complete authoritative state of one hand (FR-B1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameState {
@@ -123,9 +227,9 @@ pub struct GameState {
     /// [`GameState::passed_wins`].
     pub lap: u8,
     /// Per seat, the tile kinds the seat passed on as a winning
-    /// discard in the current lap (the boat rule, FR-P5). Cleared on
-    /// each lap increment (the claims path that populates it lands in
-    /// T4.1.1).
+    /// discard in the current lap (the boat rule, FR-P5, D6: kind
+    /// based — it blocks a repeat ron of the same kind only). Populated
+    /// by the claims phase (T4.1.1); cleared on each lap increment.
     pub passed_wins: [BTreeSet<TileKind>; 4],
     /// The monotonic step counter (FR-B4): every engine step
     /// (`begin_hand` and each successful command) increments it by one
@@ -137,14 +241,26 @@ pub struct GameState {
     /// last-catch fan (FR-K6). Set by the discard transition when the
     /// live wall is empty.
     pub pending_last_discard: bool,
-    /// Whether the dealer has discarded at least once (FR-V4 earthly
-    /// hand detection; the flag is consumed by the ron path, T4.1.1).
+    /// The dealer's river is non-empty — the dealer has discarded at
+    /// least once and at least one of its discards is still in the
+    /// river (FR-V4 earthly-hand detection; set by the discard
+    /// transition, cleared by the claims resolution that removes the
+    /// last dealer discard from the river, T4.1.1).
     pub first_dealer_discard_seen: bool,
+    /// The discards the dealer has made this hand (claimed discards
+    /// count — they were discarded, T4.1.1). The earthly-hand fact
+    /// (FR-V4) is that the discard under claim is the dealer's first —
+    /// `dealer_discards == 1` while that discard is in the river or
+    /// under claim.
+    pub dealer_discards: u8,
     /// The most recent draw: which seat drew and from which stream.
     /// `None` straight after the deal (the deal is not a draw); set
     /// by the turn loop's head/tail draws and read by the
     /// win-condition flags (T3.2.3).
     pub last_draw: Option<(Seat, TurnSource)>,
+    /// The open claims phase's bookkeeping (T4.1.1, FR-P1): `Some`
+    /// exactly while the phase is [`Phase::ClaimsOpen`].
+    pub claims: Option<Claims>,
 }
 
 /// An invariant the engine's state must satisfy (FR-E2).
@@ -162,6 +278,23 @@ pub(crate) enum InvariantViolation {
     /// The phase and the draw record contradict (the deal turn with a
     /// recorded draw).
     PhaseDrawConsistency,
+    /// An `InTurn` turn entered by a draw (`Head`/`Tail`) without the
+    /// matching `last_draw` record (the draw/turn consistency,
+    /// T4.1.1).
+    HeadTailDrawConsistency,
+    /// `pending_last_discard` is set while the live wall is not empty
+    /// (the final-discard flag, FR-K6).
+    LastDiscardFlag,
+    /// `first_dealer_discard_seen` is set while the dealer's river is
+    /// empty (the claims resolution clears it when it removes the
+    /// last dealer discard from the river, T4.1.1).
+    FirstDealerDiscardFlag,
+    /// The claims phase's bookkeeping contradicts the state: the
+    /// [`Claims`] record exists outside `ClaimsOpen` (or is missing
+    /// in it), the discard under claim is not in the discarder's
+    /// river, or a seat that answered (or holds a pending claim) was
+    /// not eligible (T4.1.1).
+    ClaimsConsistency,
 }
 
 impl fmt::Display for InvariantViolation {
@@ -177,6 +310,14 @@ impl fmt::Display for InvariantViolation {
             Self::PhaseDrawConsistency => {
                 "phase/draw consistency: the deal turn has a recorded draw"
             }
+            Self::HeadTailDrawConsistency => {
+                "draw/turn consistency: a Head/Tail turn has no matching recorded draw"
+            }
+            Self::LastDiscardFlag => "final-discard flag set with a non-empty live wall",
+            Self::FirstDealerDiscardFlag => {
+                "first-dealer-discard flag set with an empty dealer river"
+            }
+            Self::ClaimsConsistency => "claims bookkeeping contradicts the phase or the rivers",
         })
     }
 }
@@ -204,12 +345,19 @@ impl GameState {
                         TurnSource::Head | TurnSource::Tail => {
                             matches!(self.last_draw, Some((s, _)) if s == seat)
                         }
-                        TurnSource::Claim => false,
+                        // The claimant's two tiles left the hand for the
+                        // claimed meld and it must discard without
+                        // drawing: one tile over the steady state
+                        // (T4.1.1).
+                        TurnSource::Claim => true,
                     }
                 }
             }
+            // The discard under claim is in the river, not a hand: no
+            // seat holds a drawn tile (T4.1.1).
+            Phase::ClaimsOpen { .. } => false,
             Phase::Terminal(outcome) => match outcome {
-                Outcome::Win { winner, .. } => *winner == seat,
+                Outcome::Win { winners, .. } => winners.iter().any(|w| w.winner == seat),
                 Outcome::FalseWin { by, .. } => *by == seat,
                 Outcome::Draw => false,
             },
@@ -228,14 +376,21 @@ impl GameState {
     pub(crate) fn invariant_violations(&self) -> Vec<InvariantViolation> {
         let mut out = Vec::new();
 
-        // Tile conservation (FR-B2).
+        // Tile conservation (FR-B2). A multi-winner ron duplicates the
+        // single winning tile (one per winner), so the total is
+        // `144 + (winners - 1)` for a terminal win with more than one
+        // winner (T4.1.1).
         let mut total = self.wall.live_remaining() + self.wall.dead_remaining();
         for seat in 0..4 {
             let player = &self.players[seat];
             total += player.hand.len() + player.meld_tile_count() + player.flowers.len();
             total += self.discards[seat].len();
         }
-        if total != 144 {
+        let extra = match &self.phase {
+            Phase::Terminal(Outcome::Win { winners, .. }) => winners.len().saturating_sub(1),
+            _ => 0,
+        };
+        if total != 144 + extra {
             out.push(InvariantViolation::TileConservation);
         }
 
@@ -277,6 +432,53 @@ impl GameState {
             out.push(InvariantViolation::PhaseDrawConsistency);
         }
 
+        // Draw/turn consistency (T4.1.1): a Head/Tail turn is the
+        // seat of the recorded draw, from the recorded stream.
+        let head_tail_bad = match &self.phase {
+            Phase::InTurn { seat, source } => {
+                matches!(source, TurnSource::Head | TurnSource::Tail)
+                    && self.last_draw != Some((*seat, *source))
+            }
+            _ => false,
+        };
+        if head_tail_bad {
+            out.push(InvariantViolation::HeadTailDrawConsistency);
+        }
+
+        // Final-discard flag (FR-K6): set only when the live wall is
+        // empty (the discard transition sets it exactly then).
+        if self.pending_last_discard && self.wall.live_remaining() != 0 {
+            out.push(InvariantViolation::LastDiscardFlag);
+        }
+
+        // First-dealer-discard flag (FR-V4): the dealer's river is
+        // non-empty (a claim that removes the last dealer discard
+        // from the river clears the flag — T4.1.1).
+        if self.first_dealer_discard_seen && self.discards[self.dealer.index()].is_empty() {
+            out.push(InvariantViolation::FirstDealerDiscardFlag);
+        }
+
+        // Claims consistency (T4.1.1): the record accompanies the
+        // phase, the discard under claim is in the discarder's river,
+        // and every seat that answered (or holds a pending claim) was
+        // eligible.
+        let claims_bad = match &self.phase {
+            Phase::ClaimsOpen { discard, from } => match &self.claims {
+                Some(claims) => {
+                    !self.discards[from.index()].contains(discard)
+                        || (0..4).any(|i| {
+                            (claims.answered[i] || claims.pending[i].is_some())
+                                && !claims.eligible[i].any()
+                        })
+                }
+                None => true,
+            },
+            _ => self.claims.is_some(),
+        };
+        if claims_bad {
+            out.push(InvariantViolation::ClaimsConsistency);
+        }
+
         out
     }
 
@@ -306,6 +508,7 @@ impl GameState {
 mod tests {
     use super::*;
     use crate::deal::deal;
+    use crate::phase::Winner;
     use crate::tile::TileId;
     use crate::tile::TileKind;
 
@@ -337,7 +540,9 @@ mod tests {
             seq: 1,
             pending_last_discard: false,
             first_dealer_discard_seen: false,
+            dealer_discards: 0,
             last_draw: None,
+            claims: None,
         }
     }
 
@@ -454,6 +659,128 @@ mod tests {
         );
     }
 
+    /// FR-E2 trip test: draw/turn consistency — an `InTurn` turn
+    /// entered by `Head` without (or with a mismatched) recorded draw
+    /// (T4.1.1).
+    #[test]
+    fn head_tail_turn_without_its_draw_trips() {
+        let mut state = valid_state();
+        state.phase = Phase::InTurn {
+            seat: Seat::South,
+            source: TurnSource::Head,
+        };
+        assert!(
+            state
+                .invariant_violations()
+                .contains(&InvariantViolation::HeadTailDrawConsistency),
+            "a Head turn without its recorded draw must trip: {:?}",
+            state.invariant_violations()
+        );
+
+        // A mismatched draw record trips too.
+        state.last_draw = Some((Seat::West, TurnSource::Head));
+        assert!(
+            state
+                .invariant_violations()
+                .contains(&InvariantViolation::HeadTailDrawConsistency)
+        );
+
+        // The matching record clears the check.
+        state.last_draw = Some((Seat::South, TurnSource::Head));
+        assert!(
+            !state
+                .invariant_violations()
+                .contains(&InvariantViolation::HeadTailDrawConsistency)
+        );
+    }
+
+    /// A [`Claims`] record with South eligible for a pung and no
+    /// answers — the shape the claims trip test assembles.
+    fn claims_fixture() -> Claims {
+        Claims {
+            eligible: [
+                SeatClaims::none(),
+                SeatClaims {
+                    ron: false,
+                    ron_would_win: false,
+                    pung: true,
+                    chow_runs: Vec::new(),
+                },
+                SeatClaims::none(),
+                SeatClaims::none(),
+            ],
+            answered: [false; 4],
+            pending: [None; 4],
+        }
+    }
+
+    /// FR-E2 trip test: claims consistency — the record exists
+    /// outside `ClaimsOpen`, the phase exists without the record, the
+    /// discard under claim is missing from the discarder's river, and
+    /// an answered seat was not eligible (T4.1.1).
+    #[test]
+    fn claims_corruption_trips() {
+        // The record exists while the phase is not `ClaimsOpen`.
+        let mut state = valid_state();
+        state.claims = Some(claims_fixture());
+        assert!(
+            state
+                .invariant_violations()
+                .contains(&InvariantViolation::ClaimsConsistency),
+            "a claims record outside the claims phase must trip: {:?}",
+            state.invariant_violations()
+        );
+
+        // The phase exists without the record.
+        let mut state = valid_state();
+        state.phase = Phase::ClaimsOpen {
+            discard: TileId(0),
+            from: Seat::East,
+        };
+        assert!(
+            state
+                .invariant_violations()
+                .contains(&InvariantViolation::ClaimsConsistency),
+            "the claims phase without its record must trip: {:?}",
+            state.invariant_violations()
+        );
+
+        // In the phase: the discard under claim is not in the
+        // discarder's river.
+        let mut state = valid_state();
+        state.phase = Phase::ClaimsOpen {
+            discard: TileId(0),
+            from: Seat::East,
+        };
+        state.claims = Some(claims_fixture());
+        assert!(
+            state
+                .invariant_violations()
+                .contains(&InvariantViolation::ClaimsConsistency),
+            "the discard under claim must be in the discarder's river: {:?}",
+            state.invariant_violations()
+        );
+
+        // The discard is in the river, but the answered seat was not
+        // eligible.
+        let mut state = valid_state();
+        state.phase = Phase::ClaimsOpen {
+            discard: TileId(0),
+            from: Seat::East,
+        };
+        let mut claims = claims_fixture();
+        claims.answered[Seat::West.index()] = true;
+        state.claims = Some(claims);
+        state.discards[Seat::East.index()].push(TileId(0));
+        assert!(
+            state
+                .invariant_violations()
+                .contains(&InvariantViolation::ClaimsConsistency),
+            "an answered but ineligible seat must trip: {:?}",
+            state.invariant_violations()
+        );
+    }
+
     /// The expected-size formula tracks the terminal phases: the
     /// winner (or false-winner) holds the 14th tile in a terminal
     /// state; on a draw nobody does.
@@ -478,10 +805,12 @@ mod tests {
         }
 
         state.phase = Phase::Terminal(Outcome::Win {
-            winner: Seat::South,
-            items: Vec::new(),
-            total: 3,
-            points: Points::new(32),
+            winners: vec![Winner {
+                winner: Seat::South,
+                items: Vec::new(),
+                total: 3,
+                points: Points::new(32),
+            }],
             transfers: [
                 Points::new(32),
                 Points::new(0),

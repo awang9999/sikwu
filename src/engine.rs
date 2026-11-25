@@ -39,18 +39,23 @@
 
 use std::collections::BTreeSet;
 
-use crate::command::{Command, KongKind};
+use crate::command::Command;
 use crate::deal::{DealResult, deal};
 use crate::event::{Event, EventKind};
 use crate::hand::Seat;
-use crate::observation::{Observation, WallCounts, hand_to_ids, meld_views_for};
-use crate::phase::{Outcome, Phase, PhasePublic, TurnSource};
+use crate::meld::{Chow, Meld, MeldKind};
+use crate::observation::{
+    ClaimOption, Observation, RevealedHand, WallCounts, hand_to_ids, meld_view_for, meld_views_for,
+};
+use crate::phase::{Outcome, Phase, PhasePublic, TurnSource, Winner};
 use crate::rules::{InvalidRuleset, Ruleset};
 use crate::scoring::CompletedHand;
-use crate::scoring::fans::{FaanContext, WinFlags, WinSource, best_scoring_shape, total_fan};
+use crate::scoring::fans::{
+    FaanContext, WinFlags, WinSource, best_scoring_shape, meets_minimum, total_fan,
+};
 use crate::scoring::payout::{Points, apply_liability, payout};
 use crate::scoring::penalties::{false_win_penalty, liability};
-use crate::state::{GameState, Player};
+use crate::state::{Claims, GameState, Player, SeatClaims};
 use crate::tile::{Honor, TileId, TileKind};
 use crate::wall::{InvalidWall, Wall, WallExhausted};
 
@@ -278,7 +283,9 @@ impl Engine {
             seq: 0,
             pending_last_discard: false,
             first_dealer_discard_seen: false,
+            dealer_discards: 0,
             last_draw: None,
+            claims: None,
         };
 
         // The deal is step 1 (FR-B4): every event it emits carries 1.
@@ -334,52 +341,56 @@ impl Engine {
                 // FR-C2: the in-turn self-drawn win — legal when the
                 // turn was entered by a draw (`source` in {Deal, Head,
                 // Tail}, the deal admitted for the heavenly hand).
-                // `TurnSource::Claim` is unreachable today — no claims
-                // phase exists until M4 (T4.1.1 adds `ClaimsOpen`).
+                // A claimed turn (source `Claim`) may only discard: a
+                // `Tsumo` on it is rejected `WrongPhase` (FR-C8, D5).
                 // The handler scores the hand through E2 (T3.2.3):
                 // a declaration that does not validate is a false win
                 // — an `Outcome`, not a `CommandError` (FR-N1).
                 Command::Tsumo { by } => {
-                    debug_assert!(
-                        !matches!(source, TurnSource::Claim),
-                        "TurnSource::Claim is unreachable until the claims phase lands (M4)"
-                    );
+                    if matches!(source, TurnSource::Claim) {
+                        return Err(CommandError::WrongPhase {
+                            by: cmd.by(),
+                            command: cmd,
+                        });
+                    }
                     if by != *seat {
                         return Err(CommandError::NotYourTurn { by, in_turn: *seat });
                     }
                     self.tsumo(by)?
                 }
                 // FR-C8: the in-turn kong commands are legal only when
-                // the turn was entered by a draw (`source` in {Deal,
-                // Head, Tail}); `TurnSource::Claim` is unreachable
-                // today (no claims phase until M4). The handler does
-                // not exist yet (T4.2.1), so in-turn kongs are still
-                // rejected `WrongPhase` in this pass.
-                Command::Kong {
-                    kind: KongKind::Concealed | KongKind::Added,
-                    ..
-                } => {
-                    debug_assert!(
-                        !matches!(source, TurnSource::Claim),
-                        "TurnSource::Claim is unreachable until the claims phase lands (M4)"
-                    );
+                // the turn was entered by a draw; a claimed turn may
+                // only discard (D5). The kong handlers do not exist
+                // yet (T4.2.1), so every in-turn kong — on any
+                // source, including `Claim` — is rejected
+                // `WrongPhase` in this pass.
+                Command::Kong { .. } => {
                     return Err(CommandError::WrongPhase {
                         by: cmd.by(),
                         command: cmd,
                     });
                 }
-                // Claims (Chow, Pung, Win, Pass, and the kong claim
-                // `Open`): the claims phase does not exist yet —
-                // structurally absent until M4, not disabled by a flag
-                // (Conventions, staging note).
+                // Claim commands with no claims phase open (a plain
+                // in-turn phase): `WrongPhase`.
                 Command::Chow { .. }
                 | Command::Pung { .. }
                 | Command::Win { .. }
-                | Command::Pass { .. }
-                | Command::Kong {
-                    kind: KongKind::Open,
-                    ..
-                } => {
+                | Command::Pass { .. } => {
+                    return Err(CommandError::WrongPhase {
+                        by: cmd.by(),
+                        command: cmd,
+                    });
+                }
+            },
+            // A discard is under claim (T4.1.1, FR-P1): the eligible
+            // seats answer (a claim or a pass); the non-claim commands
+            // are `WrongPhase`.
+            Phase::ClaimsOpen { discard, from } => match cmd {
+                Command::Win { by } => self.claim_ron(by, *discard, *from)?,
+                Command::Pung { by } => self.claim_pung(by, *discard, *from)?,
+                Command::Chow { by, run } => self.claim_chow(by, *discard, *from, run)?,
+                Command::Pass { by } => self.claim_pass(by, *discard, *from)?,
+                _ => {
                     return Err(CommandError::WrongPhase {
                         by: cmd.by(),
                         command: cmd,
@@ -400,24 +411,63 @@ impl Engine {
     /// is carried in [`Observation::winner_hand`] for **every**
     /// seat's observation (see the `observation` module docs).
     ///
-    /// `current_discard` and `my_claims` are always `None`/empty in
-    /// Epic 3 — no claims phase exists until M4.
+    /// `current_discard` is `Some` while a claims phase is open (the
+    /// discard under claim and its discarder); `my_claims` is the
+    /// observing seat's available claim commands (empty for an
+    /// ineligible or already-answered seat, and in every other phase).
     pub fn observe(&self, seat: Seat) -> Observation {
         let state = &self.state;
-        // The terminal reveal: after a win or a false win, the
+        // The terminal reveal: after a win or a false win, each
         // winner's (or the false-winner's — the hand that declared
         // the win) full concealed hand is revealed to all seats
         // (FR-V5/§11). In every live phase and on a draw it is
         // `None`.
-        let winner_hand = match &state.phase {
+        let (winner_hand, winner_hands) = match &state.phase {
             Phase::Terminal(outcome) => match outcome {
-                Outcome::Win { winner, .. } => {
-                    Some(hand_to_ids(&state.players[winner.index()].hand))
+                Outcome::Win { winners, .. } => {
+                    let hands: Vec<RevealedHand> = winners
+                        .iter()
+                        .map(|w| RevealedHand {
+                            winner: w.winner,
+                            hand: hand_to_ids(&state.players[w.winner.index()].hand),
+                            melds: state.players[w.winner.index()]
+                                .melds
+                                .iter()
+                                .map(|m| meld_view_for(seat, w.winner, m))
+                                .collect(),
+                        })
+                        .collect();
+                    let first = hands.first().map(|h| h.hand.clone());
+                    (first, Some(hands))
                 }
-                Outcome::FalseWin { by, .. } => Some(hand_to_ids(&state.players[by.index()].hand)),
-                Outcome::Draw => None,
+                Outcome::FalseWin { by, .. } => {
+                    let hand = hand_to_ids(&state.players[by.index()].hand);
+                    let hands = vec![RevealedHand {
+                        winner: *by,
+                        hand: hand.clone(),
+                        melds: state.players[by.index()]
+                            .melds
+                            .iter()
+                            .map(|m| meld_view_for(seat, *by, m))
+                            .collect(),
+                    }];
+                    (Some(hand), Some(hands))
+                }
+                Outcome::Draw => (None, None),
             },
-            Phase::InTurn { .. } => None,
+            Phase::InTurn { .. } | Phase::ClaimsOpen { .. } => (None, None),
+        };
+        // The claims phase: the discard under claim (public — the
+        // river is face-up) and the observing seat's available claims.
+        let (current_discard, my_claims) = match &state.phase {
+            Phase::ClaimsOpen { discard, from } => {
+                let claims = state
+                    .claims
+                    .as_ref()
+                    .expect("the claims phase always carries its record");
+                (Some((*from, *discard)), self.my_claims_for(seat, claims))
+            }
+            _ => (None, Vec::new()),
         };
         Observation {
             seat,
@@ -426,6 +476,7 @@ impl Engine {
             phase: PhasePublic::from_phase(&state.phase),
             hand: hand_to_ids(&state.players[seat.index()].hand),
             winner_hand,
+            winner_hands,
             melds: meld_views_for(seat, &state.players),
             rivers: state.discards.clone(),
             flowers: [0usize, 1, 2, 3].map(|i| state.players[i].flowers.clone()),
@@ -433,11 +484,34 @@ impl Engine {
                 live_remaining: state.wall.live_remaining(),
                 dead_remaining: state.wall.dead_remaining(),
             },
-            current_discard: None,
-            my_claims: Vec::new(),
+            current_discard,
+            my_claims,
             scores: [0usize, 1, 2, 3].map(|i| state.players[i].score),
             seq: state.seq,
         }
+    }
+
+    /// The observing seat's available claim commands while a claims
+    /// phase is open (FR-C9): for an eligible seat that has not
+    /// answered, one entry per claim in the order win, pung, chow
+    /// runs (ascending), pass; empty otherwise.
+    fn my_claims_for(&self, seat: Seat, claims: &Claims) -> Vec<ClaimOption> {
+        let index = seat.index();
+        if claims.answered[index] || !claims.eligible[index].any() {
+            return Vec::new();
+        }
+        let mut options = Vec::new();
+        if claims.eligible[index].ron {
+            options.push(ClaimOption::Win);
+        }
+        if claims.eligible[index].pung {
+            options.push(ClaimOption::Pung);
+        }
+        for run in &claims.eligible[index].chow_runs {
+            options.push(ClaimOption::Chow { run: *run });
+        }
+        options.push(ClaimOption::Pass);
+        options
     }
 
     /// The full authoritative state (server-side only — a client
@@ -471,9 +545,11 @@ impl Engine {
             .expect("the tile was just checked to be in the hand");
         self.state.discards[index].push(id);
 
-        // FR-V4: the dealer has now discarded at least once (read by
-        // the earthly-hand detection, T4.1.1).
+        // FR-V4: the dealer has now discarded — record the count and
+        // the first-dealer-discard fact (the river is non-empty).
+        let dealer_first_discard = by == self.state.dealer && self.state.dealer_discards == 0;
         if by == self.state.dealer {
+            self.state.dealer_discards += 1;
             self.state.first_dealer_discard_seen = true;
         }
         // FR-L4: the live wall is empty — this is the final discard
@@ -486,9 +562,655 @@ impl Engine {
             seq: step,
             kind: EventKind::Discard { by, tile },
         }];
-        // The auto-advance: the next seat draws (or the hand ends).
-        events.extend(self.advance_after_discard(by, step));
+        // T4.1.1: a discard enters the claims phase (FR-P1) unless it
+        // is the dealer's first discard with
+        // `claim_dealers_first_discard` off (FR-V4). A discard no
+        // seat may claim resolves within the step — the auto-advance
+        // (the no-claim fast path, unchanged).
+        let claimable = !(!self.state.rules.claim_dealers_first_discard && dealer_first_discard);
+        if claimable {
+            events.extend(self.open_claims(by, id, step));
+        } else {
+            events.extend(self.advance_after_discard(by, step));
+        }
         Ok(events)
+    }
+
+    /// Open the claims phase on a discard (T4.1.1, FR-P1): compute the
+    /// per-seat eligibility, and either (a) enter `ClaimsOpen` — the
+    /// eligible seats must answer before the turn advances — or (b)
+    /// auto-advance within the step when no seat may claim (the
+    /// no-claim fast path, unchanged). Returns the step's events after
+    /// the `Discard` (empty when the phase opens; the auto-advance
+    /// events when it does not).
+    fn open_claims(&mut self, from: Seat, discard: TileId, step: u64) -> Vec<Event> {
+        let tile = discard.kind();
+        let eligible = self.claim_eligibility(from, tile);
+        let claims = Claims {
+            eligible,
+            answered: [false; 4],
+            pending: [None; 4],
+        };
+        if !claims.any_eligible() {
+            // No seat may claim: the discard stands and the turn
+            // advances within the step.
+            return self.advance_after_discard(from, step);
+        }
+        self.state.claims = Some(claims);
+        self.state.phase = Phase::ClaimsOpen { discard, from };
+        Vec::new()
+    }
+
+    /// The per-seat claim eligibility on a discard (T4.1.1, FR-C4–C6):
+    /// ron (the hand plus the discard is a winning shape at the
+    /// minimum faan, the boat rule applied), pung (a pair in hand),
+    /// and chow (the discarder's left seat only, per valid window). The
+    /// discarder is never eligible (it cannot claim its own discard).
+    fn claim_eligibility(&self, discarder: Seat, tile: TileKind) -> [SeatClaims; 4] {
+        let mut eligible = std::array::from_fn(|_| SeatClaims::none());
+        for (index, seat_claims) in eligible.iter_mut().enumerate() {
+            let seat = Seat::from_index(index).expect("seat index is in 0..4");
+            if seat == discarder {
+                continue;
+            }
+            let hand = &self.state.players[index].hand;
+            let would_win = self.ron_would_win(seat, tile, discarder);
+            // FR-P5, D6: the boat rule blocks a repeat ron of the same
+            // kind the seat passed on earlier in the lap (kind based —
+            // it never blocks a different kind).
+            let blocked =
+                self.state.rules.boat_rule && self.state.passed_wins[index].contains(&tile);
+            seat_claims.ron_would_win = would_win;
+            seat_claims.ron = would_win && !blocked;
+            seat_claims.pung = hand.get(tile) >= 2;
+            if seat == discarder.next() {
+                seat_claims.chow_runs = self.chow_runs_for(hand, tile);
+            }
+        }
+        eligible
+    }
+
+    /// Whether `seat`'s hand plus `tile` is a winning shape reaching the
+    /// minimum faan as a ron of `discarder`'s discard (FR-C6, FR-V2) —
+    /// the shape and minimum check, ignoring the boat rule. The win
+    /// source is the ron (no self-drawn fan) with the discarder as the
+    /// dealer-in; the win-condition flags are the resolution-time facts
+    /// (last tile / earthly) — they do not change whether the hand is a
+    /// win, only which fans it scores, and the minimum check is against
+    /// the shape-determined fans (the flags' fans are non-limit
+    /// win-condition fans that cannot carry a hand over the minimum on
+    /// their own here: the eligibility and the resolution use the same
+    /// source and flags, so the check is consistent).
+    fn ron_would_win(&self, seat: Seat, tile: TileKind, discarder: Seat) -> bool {
+        let player = &self.state.players[seat.index()];
+        let mut completed_hand = player.hand;
+        completed_hand
+            .add(tile)
+            .expect("a non-flower discard is accepted");
+        let Ok(completed) = CompletedHand::new(completed_hand, player.melds.clone()) else {
+            return false;
+        };
+        let source = WinSource::Ron {
+            dealer_in: discarder,
+            via_rob_kong: false,
+        };
+        // The win-condition flags at resolution (they do not affect
+        // the winning-shape check, only the fan totals — kept here so
+        // the eligibility and the resolution score identically).
+        let flags = WinFlags {
+            last_tile: self.state.pending_last_discard,
+            earthly: discarder == self.state.dealer && self.state.dealer_discards == 1,
+            ..WinFlags::default()
+        };
+        let Some(choice) = best_scoring_shape(
+            &completed,
+            seat_wind_of(seat),
+            self.state.round_wind,
+            &player.flowers,
+            source,
+            flags,
+            false,
+        ) else {
+            return false;
+        };
+        let ctx = FaanContext {
+            hand: &completed,
+            best: choice.as_borrowed(),
+            seat_wind: seat_wind_of(seat),
+            round_wind: self.state.round_wind,
+            flowers: &player.flowers,
+            source,
+            flags,
+            concealed_kong_broke_menzen: false,
+        };
+        meets_minimum(&ctx, &self.state.rules)
+    }
+
+    /// The distinct chow runs the seat may claim on `tile` (FR-C4): the
+    /// same-suit three-rank windows containing `tile` whose other two
+    /// tiles are in the seat's hand, in ascending run order. Honors and
+    /// flowers admit no chow.
+    fn chow_runs_for(&self, hand: &crate::hand::Hand, tile: TileKind) -> Vec<[TileKind; 3]> {
+        let mut runs = Vec::new();
+        let TileKind::Suited(suit, rank) = tile else {
+            return runs;
+        };
+        let has = |r: u8| hand.get(TileKind::Suited(suit, r)) >= 1;
+        if rank >= 3 && has(rank - 2) && has(rank - 1) {
+            runs.push([
+                TileKind::Suited(suit, rank - 2),
+                TileKind::Suited(suit, rank - 1),
+                TileKind::Suited(suit, rank),
+            ]);
+        }
+        if (2..=8).contains(&rank) && has(rank - 1) && has(rank + 1) {
+            runs.push([
+                TileKind::Suited(suit, rank - 1),
+                TileKind::Suited(suit, rank),
+                TileKind::Suited(suit, rank + 1),
+            ]);
+        }
+        if rank <= 7 && has(rank + 1) && has(rank + 2) {
+            runs.push([
+                TileKind::Suited(suit, rank),
+                TileKind::Suited(suit, rank + 1),
+                TileKind::Suited(suit, rank + 2),
+            ]);
+        }
+        runs
+    }
+
+    /// The win-condition flags of a ron on `from`'s `discard` (the
+    /// engine-owned win-condition data for the E2 pipeline): the
+    /// last-tile flag (the discard was the final discard, FR-K6) and
+    /// the earthly flag (the discard was the dealer's first, FR-V4).
+    /// The other flags are false for a ron in this pass (no kong or
+    /// flower replacement is the winning tile; a heavenly hand is a
+    /// tsumo, not a ron).
+    fn ron_flags(&self, from: Seat) -> WinFlags {
+        WinFlags {
+            last_tile: self.state.pending_last_discard,
+            earthly: from == self.state.dealer && self.state.dealer_discards == 1,
+            heavenly: false,
+            on_flower_replacement: false,
+            on_kong_replacement: false,
+            on_kong_replacement_of_kong: false,
+            robbed_kong: false,
+        }
+    }
+
+    /// The claims-phase precheck shared by the claim commands (FR-E1):
+    /// the sender must be an eligible seat that has not answered yet.
+    /// A non-eligible seat (the discarder, or a seat with no claims)
+    /// is `ClaimUnavailable`; an already-answered seat is `WrongPhase`
+    /// (the claim is already committed, D7).
+    fn claim_precheck(&self, by: Seat, cmd: Command) -> Result<(), CommandError> {
+        let claims = self
+            .state
+            .claims
+            .as_ref()
+            .expect("the claims phase always carries its record");
+        if !claims.eligible[by.index()].any() {
+            return Err(CommandError::ClaimUnavailable { by, command: cmd });
+        }
+        if claims.answered[by.index()] {
+            return Err(CommandError::WrongPhase { by, command: cmd });
+        }
+        Ok(())
+    }
+
+    /// The ron claim (T4.1.1, FR-C6): the sender's hand plus the
+    /// discard is a winning shape at the minimum faan and the boat
+    /// rule does not block it. A ron resolves the phase **immediately**
+    /// (D7): the winner set is every ron-eligible seat that has not
+    /// passed, independent of command arrival order — a pending lower
+    /// claim is voided, and a later answer from a voided seat is
+    /// `WrongPhase` (the phase has left `ClaimsOpen`).
+    fn claim_ron(
+        &mut self,
+        by: Seat,
+        discard: TileId,
+        from: Seat,
+    ) -> Result<Vec<Event>, CommandError> {
+        let cmd = Command::Win { by };
+        // FR-P5 (D6): a seat whose hand would win but the boat rule
+        // blocks (it passed on this kind earlier in the lap) is
+        // rejected `BoatRuleBlocked` — checked before the plain
+        // eligibility, which a boat-blocked seat without a pung/chow
+        // fails.
+        {
+            let claims = self
+                .state
+                .claims
+                .as_ref()
+                .expect("the claims phase always carries its record");
+            let e = &claims.eligible[by.index()];
+            if e.ron_would_win && !e.ron {
+                return Err(CommandError::BoatRuleBlocked {
+                    by,
+                    tile: discard.kind(),
+                });
+            }
+        }
+        self.claim_precheck(by, cmd)?;
+        {
+            let claims = self
+                .state
+                .claims
+                .as_ref()
+                .expect("the claims phase always carries its record");
+            if !claims.eligible[by.index()].ron {
+                return Err(CommandError::ClaimUnavailable { by, command: cmd });
+            }
+        }
+        // The ron resolves within the discard's step (D7): the
+        // `Terminal` carries the discard's seq — the claim answers are
+        // bookkeeping, not separate steps (FR-B4), so no seq increment
+        // (the event stream and seq progression match the no-claim fast
+        // path exactly).
+        let step = self.state.seq;
+        let outcome = self.resolve_ron(discard, from);
+        Ok(vec![Event {
+            seq: step,
+            kind: EventKind::Terminal { outcome },
+        }])
+    }
+
+    /// The pung claim (T4.1.1, FR-C5): the sender holds a pair of the
+    /// discard kind. Recorded as a pending claim; the phase resolves
+    /// when every eligible seat has answered (no ron — a ron would have
+    /// resolved immediately).
+    fn claim_pung(
+        &mut self,
+        by: Seat,
+        discard: TileId,
+        from: Seat,
+    ) -> Result<Vec<Event>, CommandError> {
+        let cmd = Command::Pung { by };
+        self.claim_precheck(by, cmd)?;
+        {
+            let claims = self
+                .state
+                .claims
+                .as_ref()
+                .expect("the claims phase always carries its record");
+            if !claims.eligible[by.index()].pung {
+                return Err(CommandError::ClaimUnavailable { by, command: cmd });
+            }
+        }
+        // The answer is bookkeeping within the discard's step (no seq
+        // increment, FR-B4); the resolution (if all eligible seats have
+        // answered) carries the discard's seq.
+        let step = self.state.seq;
+        let mut claims = self
+            .state
+            .claims
+            .take()
+            .expect("the claims phase always carries its record");
+        claims.answered[by.index()] = true;
+        claims.pending[by.index()] = Some(cmd);
+        let all_answered = claims.all_answered();
+        self.state.claims = Some(claims);
+        if !all_answered {
+            // Not every eligible seat has answered: the phase stays
+            // open (a no-event answer — bookkeeping, not a new step).
+            return Ok(Vec::new());
+        }
+        Ok(self.resolve_non_ron(discard, from, step))
+    }
+
+    /// The chow claim (T4.1.1, FR-C4): the sender is the discarder's
+    /// left seat and `run` is a valid window (three consecutive
+    /// same-suit tiles containing the discard, the other two in hand).
+    /// Recorded as a pending claim; the phase resolves when every
+    /// eligible seat has answered.
+    fn claim_chow(
+        &mut self,
+        by: Seat,
+        discard: TileId,
+        from: Seat,
+        run: [TileKind; 3],
+    ) -> Result<Vec<Event>, CommandError> {
+        let cmd = Command::Chow { by, run };
+        self.claim_precheck(by, cmd)?;
+        {
+            let claims = self
+                .state
+                .claims
+                .as_ref()
+                .expect("the claims phase always carries its record");
+            let normalized = Self::normalize_run(run, discard.kind())
+                .ok_or(CommandError::ClaimUnavailable { by, command: cmd })?;
+            if !claims.eligible[by.index()].chow_runs.contains(&normalized) {
+                return Err(CommandError::ClaimUnavailable { by, command: cmd });
+            }
+        }
+        // The answer is bookkeeping within the discard's step (no seq
+        // increment, FR-B4); the resolution (if all eligible seats have
+        // answered) carries the discard's seq.
+        let step = self.state.seq;
+        let mut claims = self
+            .state
+            .claims
+            .take()
+            .expect("the claims phase always carries its record");
+        claims.answered[by.index()] = true;
+        claims.pending[by.index()] = Some(cmd);
+        let all_answered = claims.all_answered();
+        self.state.claims = Some(claims);
+        if !all_answered {
+            return Ok(Vec::new());
+        }
+        Ok(self.resolve_non_ron(discard, from, step))
+    }
+
+    /// The pass (T4.1.1, FR-C7, FR-P5): the sender (an eligible seat
+    /// that has not answered) declines the claim. A pass on a discard
+    /// the seat **could have won** feeds the boat rule (the kind is
+    /// added to the seat's `passed_wins` for the current lap). The
+    /// phase resolves when every eligible seat has answered.
+    fn claim_pass(
+        &mut self,
+        by: Seat,
+        discard: TileId,
+        from: Seat,
+    ) -> Result<Vec<Event>, CommandError> {
+        let cmd = Command::Pass { by };
+        self.claim_precheck(by, cmd)?;
+        // The pass is bookkeeping within the discard's step (no seq
+        // increment, FR-B4); the resolution (if all eligible seats have
+        // answered) carries the discard's seq.
+        let step = self.state.seq;
+        let mut claims = self
+            .state
+            .claims
+            .take()
+            .expect("the claims phase always carries its record");
+        claims.answered[by.index()] = true;
+        // FR-P5 (D6): the boat rule is kind-based — a pass on a
+        // winning discard blocks a repeat ron of that kind in the
+        // current lap (and only that kind).
+        if claims.eligible[by.index()].ron {
+            self.state.passed_wins[by.index()].insert(discard.kind());
+        }
+        let all_answered = claims.all_answered();
+        self.state.claims = Some(claims);
+        if !all_answered {
+            return Ok(Vec::new());
+        }
+        Ok(self.resolve_non_ron(discard, from, step))
+    }
+
+    /// Normalize a claimed chow `run` (three same-suit tiles, any
+    /// order) to its ascending `[TileKind; 3]` form, requiring that it
+    /// is a valid chow containing the discard; `None` otherwise. The
+    /// [`TileKind`] order is the canonical kind order (rank order within
+    /// a suit), so a same-suit sort is a rank sort; [`Chow::try_new`]
+    /// enforces suited-ness, suit equality, and consecutiveness.
+    fn normalize_run(run: [TileKind; 3], discard: TileKind) -> Option<[TileKind; 3]> {
+        let mut sorted = run.to_vec();
+        sorted.sort();
+        let chow = Chow::try_new([sorted[0], sorted[1], sorted[2]]).ok()?;
+        if !chow.tiles().contains(&discard) {
+            return None;
+        }
+        Some(chow.tiles())
+    }
+
+    /// The ron resolution (T4.1.1, FR-P3, D7): the winner set is every
+    /// ron-eligible seat that has not passed, independent of command
+    /// arrival order. `multiple_winners` → all of them win (一炮多響);
+    /// otherwise the nearest counterclockwise winner from the discarder
+    /// wins (截胡). Each winner is scored through E2 as a ron of the
+    /// discard; the outcome's `transfers` is the sum of the winners'
+    /// payouts (zero-sum). The hand ends in the returned outcome.
+    fn resolve_ron(&mut self, discard: TileId, from: Seat) -> Outcome {
+        let claims = self
+            .state
+            .claims
+            .take()
+            .expect("the claims phase always carries its record");
+        // The winner set: every ron-eligible seat that has not passed
+        // (a pass is an answered seat with no pending claim).
+        let passed =
+            |seat: Seat| claims.answered[seat.index()] && claims.pending[seat.index()].is_none();
+        let is_winner = |seat: &Seat| claims.eligible[seat.index()].ron && !passed(*seat);
+        let all: Vec<Seat> = (0..4)
+            .filter_map(Seat::from_index)
+            .filter(|seat| is_winner(seat))
+            .collect();
+        let winners: Vec<Seat> = if self.state.rules.multiple_winners {
+            all
+        } else {
+            // The nearest counterclockwise winner from the discarder
+            // (截胡): the first winner in play order after `from`.
+            let mut current = from;
+            let mut chosen = None;
+            for _ in 0..3 {
+                current = current.next();
+                if is_winner(&current) {
+                    chosen = Some(current);
+                    break;
+                }
+            }
+            // The ron claimant is always a winner, so this is set.
+            vec![chosen.expect("the ron claimant is in the winner set")]
+        };
+        // Score each winner as a ron of the discard (E2).
+        let mut scored: Vec<Winner> = Vec::with_capacity(winners.len());
+        let mut transfers = [Points::new(0); 4];
+        for winner in &winners {
+            let w = self.score_ron(*winner, discard, from);
+            let pay = payout(
+                *winner,
+                w.total,
+                &self.state.rules,
+                &WinSource::Ron {
+                    dealer_in: from,
+                    via_rob_kong: false,
+                },
+            )
+            .expect("a validated ruleset makes every ron split exact");
+            for (mine, theirs) in transfers.iter_mut().zip(pay.transfers) {
+                *mine += theirs;
+            }
+            scored.push(w);
+        }
+        let outcome = Outcome::Win {
+            winners: scored,
+            transfers,
+        };
+        // Remove the claimed discard from the discarder's river (it is
+        // now the winners' tiles); maintain the first-dealer-discard
+        // flag (the river may have become empty).
+        let removed = self.state.discards[from.index()]
+            .pop()
+            .expect("the discard under claim is the discarder's last river tile");
+        assert_eq!(
+            removed, discard,
+            "the claimed discard is the last river tile"
+        );
+        if from == self.state.dealer {
+            self.state.first_dealer_discard_seen = !self.state.discards[from.index()].is_empty();
+        }
+        // Each winner takes the winning tile into its hand (a
+        // multi-winner ron duplicates the single physical tile, one per
+        // winner — the tile-conservation invariant accounts for the
+        // duplication).
+        for winner in &winners {
+            self.state.players[winner.index()]
+                .hand
+                .add(discard.kind())
+                .expect("a non-flower discard is accepted");
+        }
+        self.state.phase = Phase::Terminal(outcome.clone());
+        outcome
+    }
+
+    /// Score one winner's ron of `discard` by `from` through E2
+    /// (T4.1.1): the completed hand (the winner's concealed hand plus
+    /// the discard), the best shape, the faan total, and the points
+    /// value. The minimum-fan check is guaranteed by the eligibility
+    /// (a winner is ron-eligible).
+    fn score_ron(&self, winner: Seat, discard: TileId, from: Seat) -> Winner {
+        let tile = discard.kind();
+        let player = &self.state.players[winner.index()];
+        let mut completed_hand = player.hand;
+        completed_hand
+            .add(tile)
+            .expect("a non-flower discard is accepted");
+        let completed = CompletedHand::new(completed_hand, player.melds.clone())
+            .expect("a winner holds a complete hand");
+        let source = WinSource::Ron {
+            dealer_in: from,
+            via_rob_kong: false,
+        };
+        let flags = self.ron_flags(from);
+        let choice = best_scoring_shape(
+            &completed,
+            seat_wind_of(winner),
+            self.state.round_wind,
+            &player.flowers,
+            source,
+            flags,
+            false,
+        )
+        .expect("a winner admits a winning shape");
+        let ctx = FaanContext {
+            hand: &completed,
+            best: choice.as_borrowed(),
+            seat_wind: seat_wind_of(winner),
+            round_wind: self.state.round_wind,
+            flowers: &player.flowers,
+            source,
+            flags,
+            concealed_kong_broke_menzen: false,
+        };
+        let total = total_fan(&ctx, self.state.rules.fan_cap);
+        Winner {
+            winner,
+            items: total.items,
+            total: total.total,
+            points: payout(winner, total.total, &self.state.rules, &source)
+                .expect("a validated ruleset makes every ron split exact")
+                .points,
+        }
+    }
+
+    /// The non-ron resolution (T4.1.1, FR-P2): the collection is
+    /// complete (every eligible seat answered) and no ron arrived. The
+    /// priority is pung over chow (a ron would have resolved
+    /// immediately); among multiple pungs the nearest counterclockwise
+    /// claimant from the discarder wins. A winning pung or chow hands
+    /// the turn to the claimant (`InTurn { Claim }`, discard-only,
+    /// FR-P6); an all-pass (or all-void) collection auto-advances (the
+    /// no-claim fast path, unchanged).
+    fn resolve_non_ron(&mut self, discard: TileId, from: Seat, step: u64) -> Vec<Event> {
+        let claims = self
+            .state
+            .claims
+            .take()
+            .expect("the claims phase always carries its record");
+        // The nearest counterclockwise pending pung from the discarder.
+        let mut pung_claimant = None;
+        let mut current = from;
+        for _ in 0..3 {
+            current = current.next();
+            if matches!(claims.pending[current.index()], Some(Command::Pung { .. })) {
+                pung_claimant = Some(current);
+                break;
+            }
+        }
+        // The pending chow (at most one — only the discarder's left
+        // seat may chow).
+        let chow_claimant = (0..4).find_map(|i| {
+            if let Some(Command::Chow { by, run }) = claims.pending[i] {
+                return Some((by, run));
+            }
+            None
+        });
+        let (claimant, kind, run) = if let Some(claimant) = pung_claimant {
+            (claimant, true, None)
+        } else if let Some((claimant, run)) = chow_claimant {
+            (claimant, false, Some(run))
+        } else {
+            // All-pass (or all claims voided): the discard stands, the
+            // claims record is dropped (the phase leaves `ClaimsOpen`),
+            // and the turn advances within the step (the no-claim fast
+            // path, unchanged).
+            return self.advance_after_discard(from, step);
+        };
+        // The winning claim: form the meld, move the tiles, and hand
+        // the turn to the claimant (discard-only, no draw — FR-P6).
+        let tile = discard.kind();
+        let index = claimant.index();
+        if kind {
+            // Pung: two of the claimant's tiles join the discard.
+            self.state.players[index]
+                .hand
+                .remove(tile)
+                .expect("the claimant holds the pair");
+            self.state.players[index]
+                .hand
+                .remove(tile)
+                .expect("the claimant holds the pair");
+            self.state.players[index].melds.push(Meld {
+                kind: MeldKind::Pung,
+                tile,
+                source: Some(from),
+            });
+        } else {
+            // Chow: the other two run tiles join the discard.
+            let run = run.expect("a chow carries its run");
+            for t in run {
+                if t != tile {
+                    self.state.players[index]
+                        .hand
+                        .remove(t)
+                        .expect("the claimant holds the window");
+                }
+            }
+            let chow = Chow::try_new(run).expect("a validated run is a chow");
+            self.state.players[index].melds.push(Meld {
+                kind: MeldKind::Chow(chow),
+                tile,
+                source: Some(from),
+            });
+        }
+        // Remove the claimed discard from the discarder's river (it is
+        // now the claimant's meld tile); maintain the
+        // first-dealer-discard flag.
+        let removed = self.state.discards[from.index()]
+            .pop()
+            .expect("the discard under claim is the discarder's last river tile");
+        assert_eq!(
+            removed, discard,
+            "the claimed discard is the last river tile"
+        );
+        if from == self.state.dealer {
+            self.state.first_dealer_discard_seen = !self.state.discards[from.index()].is_empty();
+        }
+        self.state.phase = Phase::InTurn {
+            seat: claimant,
+            source: TurnSource::Claim,
+        };
+        let event = if kind {
+            EventKind::Pung {
+                by: claimant,
+                tile,
+                from,
+            }
+        } else {
+            EventKind::Chow {
+                by: claimant,
+                run: run.expect("a chow carries its run"),
+                from,
+            }
+        };
+        vec![Event {
+            seq: step,
+            kind: event,
+        }]
     }
 
     /// The auto-advance after a discard (FR-L1, FR-L2): the next seat
@@ -664,10 +1386,12 @@ impl Engine {
                     );
                     apply_liability(&mut pay, liability(&ctx, rules));
                     Outcome::Win {
-                        winner: by,
-                        items: total.items,
-                        total: total.total,
-                        points: pay.points,
+                        winners: vec![Winner {
+                            winner: by,
+                            items: total.items,
+                            total: total.total,
+                            points: pay.points,
+                        }],
                         transfers: pay.transfers,
                     }
                 }
@@ -709,11 +1433,11 @@ impl Engine {
             // replacements land in Epic 4, T4.2.1), so the tail
             // source of the seat's last draw is the fact.
             on_flower_replacement: self.state.last_draw == Some((seat, TurnSource::Tail)),
-            // Unreachable in Epic 3 (documented): kong replacements
-            // and double kongs (T4.2.1), earthly hands (ron on the
-            // dealer's first discard, T4.1.1), and robbed kongs
-            // (T4.2.1) all need the claim/kong paths that do not
-            // exist until Epic 4.
+            // Tsumo-only: a tsumo is never a robbed kong, a kong
+            // replacement, or an earthly hand (an earthly hand is a
+            // ron on the dealer's first discard — the `ron_flags`
+            // path sets it, T4.1.1). Kong replacements and double
+            // kongs land in T4.2.1.
             on_kong_replacement: false,
             on_kong_replacement_of_kong: false,
             earthly: false,
@@ -760,6 +1484,8 @@ fn seat_after(from: Seat, offset: usize) -> Seat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::KongKind;
+    use crate::rules::RonPayer;
     use crate::scoring::fans::FanName;
     use crate::tile::{Flower, Honor};
 
@@ -784,6 +1510,26 @@ mod tests {
             hand.add(kind).expect("test hands hold no flowers");
         }
         hand
+    }
+
+    /// A single-winner [`Outcome::Win`] (the tsumo and single-ron
+    /// shape the tests assert).
+    fn win_outcome(
+        winner: Seat,
+        items: Vec<(FanName, u8)>,
+        total: u8,
+        points: Points,
+        transfers: [Points; 4],
+    ) -> Outcome {
+        Outcome::Win {
+            winners: vec![Winner {
+                winner,
+                items,
+                total,
+                points,
+            }],
+            transfers,
+        }
     }
 
     /// T3.2.1 acceptance: `begin_hand` on the labeled wall produces
@@ -1343,6 +2089,9 @@ mod tests {
         match &engine.state().phase {
             Phase::InTurn { seat, .. } => *seat,
             Phase::Terminal(_) => panic!("the hand has ended"),
+            Phase::ClaimsOpen { .. } => {
+                panic!("a claims phase is open (the no-claim helpers do not drive it)")
+            }
         }
     }
 
@@ -1356,8 +2105,48 @@ mod tests {
             .0
     }
 
+    /// The first kind `seat` holds other than `excluded` (a
+    /// deterministic discard that keeps a specific kind intact).
+    fn first_kind_other_than(engine: &Engine, seat: Seat, excluded: TileKind) -> TileKind {
+        engine.state().players[seat.index()]
+            .hand
+            .iter()
+            .find(|(kind, _)| *kind != excluded)
+            .expect("the seat holds a kind other than the excluded one")
+            .0
+    }
+
+    /// Pass through an open claims phase on the no-claim path: every
+    /// eligible seat passes (the tests narrate "nobody claims"). The
+    /// passes are bookkeeping (no events, no seq increment) except the
+    /// last, which resolves the phase and emits the continuation at the
+    /// discard's step — so the collected event stream is identical to
+    /// the no-claim fast path.
+    fn pass_through_claims(engine: &mut Engine, events: &mut Vec<Event>) {
+        while matches!(engine.state().phase, Phase::ClaimsOpen { .. }) {
+            let next = engine
+                .state()
+                .claims
+                .as_ref()
+                .and_then(|claims| {
+                    (0..4).into_iter().find_map(|i| {
+                        let s = Seat::from_index(i).expect("a valid seat");
+                        (claims.eligible[s.index()].any() && !claims.answered[s.index()])
+                            .then_some(s)
+                    })
+                })
+                .expect("an open claims phase has an eligible seat to pass");
+            events.extend(
+                engine
+                    .apply(Command::Pass { by: next })
+                    .expect("a pass on an open claim is always legal"),
+            );
+        }
+    }
+
     /// Drive `count` no-claim discards (each seat discarding its
-    /// first held kind), collecting all their events.
+    /// first held kind), collecting all their events. Any claims phase
+    /// a discard opens is passed through ("nobody claims").
     fn drive_discards(engine: &mut Engine, count: usize) -> Vec<Event> {
         let mut all = Vec::new();
         for _ in 0..count {
@@ -1366,24 +2155,27 @@ mod tests {
             all.extend(
                 engine
                     .apply(Command::Discard { by: seat, tile })
-                    .expect("a no-claim discard is legal in turn"),
+                    .expect("a discard is legal in turn"),
             );
+            pass_through_claims(engine, &mut all);
         }
         all
     }
 
     /// Drive the no-claim game to its terminal, collecting the
-    /// discards' events (the deal's events are the caller's).
+    /// discards' events (the deal's events are the caller's). Any
+    /// claims phase a discard opens is passed through.
     fn drive_until_terminal(engine: &mut Engine) -> Vec<Event> {
         let mut all = Vec::new();
-        while matches!(engine.state().phase, Phase::InTurn { .. }) {
+        while !matches!(engine.state().phase, Phase::Terminal(_)) {
             let seat = in_turn(engine);
             let tile = first_kind_of(engine, seat);
             all.extend(
                 engine
                     .apply(Command::Discard { by: seat, tile })
-                    .expect("a no-claim discard is legal in turn"),
+                    .expect("a discard is legal in turn"),
             );
+            pass_through_claims(engine, &mut all);
         }
         all
     }
@@ -1520,23 +2312,23 @@ mod tests {
         // North) — East's tsumo draw (position 56) is the 6s.
         drive_discards(&mut engine, 4);
 
-        let outcome = Outcome::Win {
-            winner: Seat::East,
-            items: vec![
+        let outcome = win_outcome(
+            Seat::East,
+            vec![
                 (FanName::SeatWind, 1),
                 (FanName::RedDragon, 1),
                 (FanName::SelfPick, 1),
                 (FanName::ConcealedHand, 1),
             ],
-            total: 4,
-            points: Points::new(64),
-            transfers: [
+            4,
+            Points::new(64),
+            [
                 Points::new(96),
                 Points::new(-32),
                 Points::new(-32),
                 Points::new(-32),
             ],
-        };
+        );
         let events = engine
             .apply(Command::Tsumo { by: Seat::East })
             .expect("the tsumo is legal in turn");
@@ -1702,22 +2494,22 @@ mod tests {
 
         // The heavenly hand: the dealer tsumos on the deal turn
         // (source Deal, no discards yet).
-        let outcome = Outcome::Win {
-            winner: Seat::East,
-            items: vec![
+        let outcome = win_outcome(
+            Seat::East,
+            vec![
                 (FanName::Heavenly, 13),
                 (FanName::SelfPick, 1),
                 (FanName::ConcealedHand, 1),
             ],
-            total: 13,
-            points: Points::new(32768),
-            transfers: [
+            13,
+            Points::new(32768),
+            [
                 Points::new(49152),
                 Points::new(-16384),
                 Points::new(-16384),
                 Points::new(-16384),
             ],
-        };
+        );
         let events = engine
             .apply(Command::Tsumo { by: Seat::East })
             .expect("the heavenly tsumo is legal on the deal turn");
@@ -1741,22 +2533,22 @@ mod tests {
         setup.rules.spicy = crate::rules::Spicy::Half;
 
         let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
-        let outcome = Outcome::Win {
-            winner: Seat::East,
-            items: vec![
+        let outcome = win_outcome(
+            Seat::East,
+            vec![
                 (FanName::Heavenly, 13),
                 (FanName::SelfPick, 1),
                 (FanName::ConcealedHand, 1),
             ],
-            total: 13,
-            points: Points::new(1536),
-            transfers: [
+            13,
+            Points::new(1536),
+            [
                 Points::new(2304),
                 Points::new(-768),
                 Points::new(-768),
                 Points::new(-768),
             ],
-        };
+        );
         engine
             .apply(Command::Tsumo { by: Seat::East })
             .expect("the heavenly tsumo is legal on the deal turn");
@@ -1820,22 +2612,22 @@ mod tests {
             "the 6s was the flower replacement"
         );
 
-        let outcome = Outcome::Win {
-            winner: Seat::South,
-            items: vec![
+        let outcome = win_outcome(
+            Seat::South,
+            vec![
                 (FanName::SelfPick, 1),
                 (FanName::ConcealedHand, 1),
                 (FanName::WinOnKong, 1),
             ],
-            total: 3,
-            points: Points::new(32),
-            transfers: [
+            3,
+            Points::new(32),
+            [
                 Points::new(-16),
                 Points::new(48),
                 Points::new(-16),
                 Points::new(-16),
             ],
-        };
+        );
         let events = engine
             .apply(Command::Tsumo { by: Seat::South })
             .expect("the tsumo is legal in turn");
@@ -1927,23 +2719,23 @@ mod tests {
         // [NoFlowers, SelfPick, ConcealedHand, LastCatch] = 4 faan →
         // 16 points → +24/−8/−8/−8 (points; quarter units in the
         // outcome).
-        let outcome = Outcome::Win {
-            winner: Seat::South,
-            items: vec![
+        let outcome = win_outcome(
+            Seat::South,
+            vec![
                 (FanName::NoFlowers, 1),
                 (FanName::SelfPick, 1),
                 (FanName::ConcealedHand, 1),
                 (FanName::LastCatch, 1),
             ],
-            total: 4,
-            points: Points::new(64),
-            transfers: [
+            4,
+            Points::new(64),
+            [
                 Points::new(-32),
                 Points::new(96),
                 Points::new(-32),
                 Points::new(-32),
             ],
-        };
+        );
         let events = engine
             .apply(Command::Tsumo { by: Seat::South })
             .expect("the tsumo is legal in turn");
@@ -2046,24 +2838,24 @@ mod tests {
         // [AllFourFlowers, AllFourSeasons, SelfPick, ConcealedHand,
         // WinOnKong] = 7 faan → 128 points → +192/−64/−64/−64
         // (points; quarter units in the outcome).
-        let outcome = Outcome::Win {
-            winner: Seat::South,
-            items: vec![
+        let outcome = win_outcome(
+            Seat::South,
+            vec![
                 (FanName::AllFourFlowers, 2),
                 (FanName::AllFourSeasons, 2),
                 (FanName::SelfPick, 1),
                 (FanName::ConcealedHand, 1),
                 (FanName::WinOnKong, 1),
             ],
-            total: 7,
-            points: Points::new(512),
-            transfers: [
+            7,
+            Points::new(512),
+            [
                 Points::new(-256),
                 Points::new(768),
                 Points::new(-256),
                 Points::new(-256),
             ],
-        };
+        );
         let events = engine
             .apply(Command::Tsumo { by: Seat::South })
             .expect("the tsumo is legal in turn");
@@ -2076,11 +2868,11 @@ mod tests {
         assert!(
             matches!(
                 &state.phase,
-                Phase::Terminal(Outcome::Win { items, .. })
-                    if items.iter().any(|(name, _)| *name == FanName::WinOnKong)
-                        && !items
+                Phase::Terminal(Outcome::Win { winners, .. })
+                    if winners.iter().any(|w| w.items.iter().any(|(name, _)| *name == FanName::WinOnKong))
+                        && !winners
                             .iter()
-                            .any(|(name, _)| *name == FanName::LastCatch)
+                            .any(|w| w.items.iter().any(|(name, _)| *name == FanName::LastCatch))
             ),
             "the fan list must carry WinOnKong and not LastCatch (FR-K6)"
         );
@@ -2271,10 +3063,13 @@ mod tests {
 
         // The 78th discard: the final discard — `pending_last_discard`
         // is set, the head cannot draw, and the hand ends in a draw.
+        // (The final discard may open a claims phase — last-discard
+        // wins exist — so pass through it on the no-claim path.)
         let tile = first_kind_of(&engine, seat);
-        let events = engine
+        let mut events = engine
             .apply(Command::Discard { by: seat, tile })
             .expect("the discard is legal in turn");
+        pass_through_claims(&mut engine, &mut events);
         let state = engine.state();
         assert!(state.pending_last_discard);
         assert!(matches!(state.phase, Phase::Terminal(Outcome::Draw)));
@@ -2490,5 +3285,966 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(err.to_string(), "East: 2d is not in the concealed hand");
+    }
+
+    // ------------------------------------------------------------------
+    // T4.1.1 acceptance: claims collection and resolution (ron, pung,
+    // chow) — eligibility, the priority matrix, multiple winners, the
+    // boat rule, the claim turn, and the rejected-claim path. Kong
+    // claims remain rejected (T4.2.1).
+    // ------------------------------------------------------------------
+
+    /// The ron fixture wall (South rons East's 1d): South's 13-tile
+    /// hand (2d, 3d, 4d, 5d, 6d, South×3, Red×3, 9d×2) completes to
+    /// 1-2-3d, 4-5-6d, South pung (seat wind), Red pung, 9-9d pair on
+    /// the 1d — concealed hand + seat wind + red dragon = 3 faan, the
+    /// minimum. East keeps a 1d (his first kind); no other seat may
+    /// claim the 1d.
+    const RON_FIXTURE: [(usize, usize); 11] = [
+        (5, 8),
+        (6, 12),
+        (7, 16),
+        (21, 112),
+        (22, 113),
+        (23, 114),
+        (36, 124),
+        (37, 125),
+        (38, 126),
+        (39, 32),
+        (49, 33),
+    ];
+
+    /// The multi-winner fixture: the ron fixture (South's 1d ron) plus
+    /// West's hand (2d, 3d, 4s, 5s, 6s, W×3, Green×3, 9m×2), which
+    /// completes to 1-2-3d, 4-5-6s, W pung (seat wind), Green pung,
+    /// 9-9m pair on the same 1d — a second 3-fan ron.
+    const MULTI_WINNER_FIXTURE: [(usize, usize); 22] = [
+        (5, 8),
+        (6, 12),
+        (7, 16),
+        (21, 112),
+        (22, 113),
+        (23, 114),
+        (36, 124),
+        (37, 125),
+        (38, 126),
+        (39, 32),
+        (49, 33),
+        (10, 51),
+        (11, 53),
+        (24, 56),
+        (25, 116),
+        (26, 117),
+        (27, 118),
+        (40, 128),
+        (41, 129),
+        (42, 130),
+        (43, 104),
+        (50, 105),
+    ];
+
+    fn ron_fixture_setup(rules: Ruleset) -> HandSetup {
+        let mut setup = labeled_setup();
+        setup.rules = rules;
+        setup.wall = swapped_wall(&RON_FIXTURE);
+        setup
+    }
+
+    /// Extract the terminal win outcome, panicking if the phase is not a
+    /// terminal win.
+    fn terminal_win(engine: &Engine) -> &Outcome {
+        match &engine.state().phase {
+            Phase::Terminal(outcome) => outcome,
+            _ => panic!("the hand ended in a terminal outcome"),
+        }
+    }
+
+    /// T4.1.1: a pung claim forms the meld and hands the turn to the
+    /// claimant (a claimed turn — discard only, no draw).
+    #[test]
+    fn a_pung_claim_forms_the_meld_and_hands_the_turn() {
+        // East's 1d (his first kind) is punged by South, who holds a
+        // pair of 1d (swapped in from East's 1d). No other seat may
+        // claim the 1d.
+        let wall = swapped_wall(&[(2, 4), (3, 5)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let events = engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        // The discard step emits only the `Discard` — the claims phase
+        // is open (no auto-advance).
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 2,
+                kind: EventKind::Discard {
+                    by: Seat::East,
+                    tile: one_d,
+                },
+            }]
+        );
+        assert!(matches!(
+            engine.state().phase,
+            Phase::ClaimsOpen {
+                discard,
+                from: Seat::East,
+            } if discard.kind() == one_d
+        ));
+        // South's observation offers the pung (and a pass, no ron);
+        // the discarder's (East's) offers nothing.
+        let south = engine.observe(Seat::South);
+        assert!(south.my_claims.contains(&ClaimOption::Pung));
+        assert!(south.my_claims.contains(&ClaimOption::Pass));
+        assert!(!south.my_claims.contains(&ClaimOption::Win));
+        assert!(engine.observe(Seat::East).my_claims.is_empty());
+
+        let events = engine
+            .apply(Command::Pung { by: Seat::South })
+            .expect("the pung is legal");
+        // The pung resolves at the discard's step (seq 2).
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 2,
+                kind: EventKind::Pung {
+                    by: Seat::South,
+                    tile: one_d,
+                    from: Seat::East,
+                },
+            }]
+        );
+        let state = engine.state();
+        assert!(matches!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Claim,
+            }
+        ));
+        // South's pair left the hand and joined the meld; the discard
+        // left East's river.
+        assert_eq!(state.players[1].hand.get(one_d), 0);
+        assert_eq!(
+            state.players[1].melds,
+            vec![Meld {
+                kind: MeldKind::Pung,
+                tile: one_d,
+                source: Some(Seat::East),
+            }]
+        );
+        assert!(
+            state.discards[0].is_empty(),
+            "the punged discard left East's river"
+        );
+        // South holds 11 concealed + the 3-tile pung = 14 (one over the
+        // steady 13) and must discard without drawing.
+        assert_eq!(state.players[1].hand.len(), 11);
+    }
+
+    /// T4.1.1: a chow claim — only the discarder's left seat may, on a
+    /// valid window — forms the run and hands the turn to the claimant.
+    #[test]
+    fn a_chow_claim_forms_the_run_and_hands_the_turn() {
+        // East's 1d (his first kind) is chowed by South (East's left
+        // seat) as 1-2-3d: South holds a 2d and a 3d (the 3d swapped
+        // in from West). No other seat may claim the 1d.
+        let wall = swapped_wall(&[(8, 6)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let two_d: TileKind = "2d".parse().expect("a tile name");
+        let three_d: TileKind = "3d".parse().expect("a tile name");
+        let events = engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        assert_eq!(
+            events.len(),
+            1,
+            "the claims phase opens on the discard (no auto-advance)"
+        );
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+
+        // South's observation offers the 1-2-3d chow (and a pass, no
+        // pung); the other seats (not the left seat) may not chow.
+        let south = engine.observe(Seat::South);
+        assert!(south.my_claims.contains(&ClaimOption::Chow {
+            run: [one_d, two_d, three_d]
+        }));
+        assert!(south.my_claims.contains(&ClaimOption::Pass));
+        assert!(!south.my_claims.contains(&ClaimOption::Pung));
+        assert!(engine.observe(Seat::West).my_claims.is_empty());
+        assert!(engine.observe(Seat::North).my_claims.is_empty());
+
+        let events = engine
+            .apply(Command::Chow {
+                by: Seat::South,
+                run: [one_d, two_d, three_d],
+            })
+            .expect("the chow is legal");
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 2,
+                kind: EventKind::Chow {
+                    by: Seat::South,
+                    run: [one_d, two_d, three_d],
+                    from: Seat::East,
+                },
+            }]
+        );
+        let state = engine.state();
+        assert!(matches!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Claim,
+            }
+        ));
+        // South's 2d and 3d left the hand and joined the run; the
+        // discard left East's river.
+        assert_eq!(state.players[1].hand.get(two_d), 2);
+        assert_eq!(state.players[1].hand.get(three_d), 0);
+        let run = [one_d, two_d, three_d];
+        assert_eq!(
+            state.players[1].melds,
+            vec![Meld {
+                kind: MeldKind::Chow(Chow::try_new(run).expect("a valid run")),
+                tile: one_d,
+                source: Some(Seat::East),
+            }]
+        );
+        assert!(state.discards[0].is_empty());
+        assert_eq!(state.players[1].hand.len(), 11);
+    }
+
+    /// T4.1.1: a ron claim wins the hand — the discarder pays the full
+    /// amount (DiscarderAll, the default), the transfers are exact and
+    /// zero-sum, and the discard leaves the discarder's river.
+    #[test]
+    fn a_ron_claim_wins_with_the_discarder_paying() {
+        let (mut engine, _) =
+            Engine::begin_hand(ron_fixture_setup(Ruleset::default())).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+
+        // South's observation offers the win (and a pass); East's
+        // (the discarder) offers nothing.
+        let south = engine.observe(Seat::South);
+        assert!(south.my_claims.contains(&ClaimOption::Win));
+        assert!(south.my_claims.contains(&ClaimOption::Pass));
+        assert!(engine.observe(Seat::East).my_claims.is_empty());
+
+        let events = engine
+            .apply(Command::Win { by: Seat::South })
+            .expect("the ron is legal");
+        let outcome = terminal_win(&engine);
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the ron is a win")
+        };
+        // A single winner (South). The ron is on the dealer's first
+        // discard — an earthly hand (FR-V4): the limit formula scores
+        // the highest limit fan (Earthly, 13) plus the non-limit
+        // win-condition fan (concealed hand, 1); the wind/dragon fans
+        // (seat wind, red dragon) do not stack on a limit hand. Raw
+        // 14, capped at 13; the discarder (East) pays the full 8192
+        // points (32768 quarter units), zero-sum.
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].seq, 2, "the ron resolves at the discard's step");
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].winner, Seat::South);
+        assert_eq!(winners[0].total, 13);
+        assert_eq!(winners[0].points, Points::new(32768));
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(-32768),
+                Points::new(32768),
+                Points::new(0),
+                Points::new(0),
+            ]
+        );
+        // The fan list under the limit formula: Earthly plus the
+        // concealed-hand fan only (the wind/dragon fans are excluded).
+        let items = winners[0].items.clone();
+        assert_eq!(items.len(), 2);
+        assert!(items.contains(&(FanName::Earthly, 13)));
+        assert!(items.contains(&(FanName::ConcealedHand, 1)));
+        // The claimed discard left East's river; the winner's terminal
+        // observation reveals South's hand to every seat.
+        assert!(engine.state().discards[0].is_empty());
+        let revealed = hand_to_ids(&engine.state().players[Seat::South.index()].hand);
+        for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
+            let obs = engine.observe(seat);
+            assert_eq!(obs.winner_hand, Some(revealed.clone()));
+            assert_eq!(
+                obs.winner_hands.as_ref().map(|h| h.len()),
+                Some(1),
+                "a single-winner ron reveals one hand"
+            );
+        }
+    }
+
+    /// T4.1.1: the same ron under `DiscarderHalf` — the discarder pays
+    /// half and the other two pay a quarter each, exact and zero-sum.
+    #[test]
+    fn a_ron_claim_splits_the_discarder_half() {
+        let rules = Ruleset {
+            ron_payer: RonPayer::DiscarderHalf,
+            ..Default::default()
+        };
+        let (mut engine, _) = Engine::begin_hand(ron_fixture_setup(rules)).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        let events = engine
+            .apply(Command::Win { by: Seat::South })
+            .expect("the ron is legal");
+        let Outcome::Win { winners, transfers } = terminal_win(&engine) else {
+            panic!("the ron is a win")
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(winners[0].winner, Seat::South);
+        // An earthly ron (the dealer's first discard): capped at 13
+        // faan — 8192 points, 32768 quarter units.
+        assert_eq!(winners[0].total, 13);
+        // Half/quarter split: East −16384, South +32768, West −8192,
+        // North −8192.
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(-16384),
+                Points::new(32768),
+                Points::new(-8192),
+                Points::new(-8192),
+            ]
+        );
+        assert_eq!(
+            transfers.iter().copied().fold(Points::new(0), |a, b| a + b),
+            Points::new(0),
+            "the transfers are zero-sum"
+        );
+    }
+
+    /// T4.1.1 priority: a ron resolves immediately and voids a pending
+    /// lower claim (a pung) — the hand ends in the win, the pung never
+    /// forms.
+    #[test]
+    fn a_ron_voids_a_pending_lower_claim() {
+        // The ron fixture, plus a 1d pair for North (swapped in from
+        // East's 1d) so North may pung the same discard.
+        let mut wall = swapped_wall(&RON_FIXTURE);
+        wall.swap(0, 14);
+        wall.swap(1, 15);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+
+        // South may ron; North may pung.
+        assert!(
+            engine
+                .observe(Seat::South)
+                .my_claims
+                .contains(&ClaimOption::Win)
+        );
+        assert!(
+            engine
+                .observe(Seat::North)
+                .my_claims
+                .contains(&ClaimOption::Pung)
+        );
+
+        // North pungs first (a pending lower claim)…
+        let before = format!("{:?}", engine.state());
+        let events = engine
+            .apply(Command::Pung { by: Seat::North })
+            .expect("the pung is legal");
+        assert!(
+            events.is_empty(),
+            "a pending claim is bookkeeping (no event until resolution)"
+        );
+        // …then South rons: the hand ends in the win, North's pung is
+        // voided and never forms.
+        let events = engine
+            .apply(Command::Win { by: Seat::South })
+            .expect("the ron is legal");
+        assert_eq!(events.len(), 1);
+        let Outcome::Win { winners, .. } = terminal_win(&engine) else {
+            panic!("the ron is a win")
+        };
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].winner, Seat::South);
+        // North's pung never formed: no meld, the 1d pair still in
+        // hand, and the state is not the pre-ron bookkeeping.
+        assert!(engine.state().players[3].melds.is_empty());
+        assert_eq!(engine.state().players[3].hand.get(one_d), 2);
+        assert_ne!(format!("{:?}", engine.state()), before);
+    }
+
+    /// T4.1.1 priority: a pung beats a chow — the left seat's chow is
+    /// voided in favour of the other seat's pung.
+    #[test]
+    fn a_pung_beats_a_chow() {
+        // East's 1d: South (the left seat) may chow 1-2-3d (a 2d and a
+        // 3d, the 3d swapped in from West) but not pung; West may pung
+        // (a 1d pair swapped in from East's 1d).
+        let wall = swapped_wall(&[(8, 6), (0, 9), (1, 10)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let two_d: TileKind = "2d".parse().expect("a tile name");
+        let three_d: TileKind = "3d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+
+        // South (left) chows; West pungs.
+        assert!(
+            engine
+                .observe(Seat::South)
+                .my_claims
+                .contains(&ClaimOption::Chow {
+                    run: [one_d, two_d, three_d]
+                })
+        );
+        assert!(
+            engine
+                .observe(Seat::West)
+                .my_claims
+                .contains(&ClaimOption::Pung)
+        );
+
+        // Both answer (order-independent): the pung wins.
+        let _ = engine
+            .apply(Command::Chow {
+                by: Seat::South,
+                run: [one_d, two_d, three_d],
+            })
+            .expect("the chow is a legal pending claim");
+        let events = engine
+            .apply(Command::Pung { by: Seat::West })
+            .expect("the pung is legal");
+        // The resolution is the pung (not the chow): one Pung event.
+        assert_eq!(
+            events,
+            vec![Event {
+                seq: 2,
+                kind: EventKind::Pung {
+                    by: Seat::West,
+                    tile: one_d,
+                    from: Seat::East,
+                },
+            }]
+        );
+        let state = engine.state();
+        assert!(matches!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::West,
+                source: TurnSource::Claim,
+            }
+        ));
+        // West pungs; South's chow is voided (South's 2d/3d are
+        // intact, no meld).
+        assert_eq!(
+            state.players[2].melds,
+            vec![Meld {
+                kind: MeldKind::Pung,
+                tile: one_d,
+                source: Some(Seat::East),
+            }]
+        );
+        assert!(state.players[1].melds.is_empty());
+        assert_eq!(state.players[1].hand.get(two_d), 3);
+        assert_eq!(state.players[1].hand.get(three_d), 1);
+    }
+
+    /// T4.1.1: the claimant discards without drawing (a claimed turn
+    /// holds one tile over the steady state); on a claimed turn a
+    /// `Tsumo` or a `Kong` is rejected `WrongPhase` (FR-C8, D5).
+    #[test]
+    fn the_claimant_discards_without_drawing_and_cannot_tsumo_or_kong() {
+        let wall = swapped_wall(&[(2, 4), (3, 5)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        engine
+            .apply(Command::Pung { by: Seat::South })
+            .expect("the pung is legal");
+
+        // South is in turn (Claim source) with 11 concealed + the pung
+        // = 14: it discards without drawing. A `Tsumo` or `Kong` on the
+        // claimed turn is rejected `WrongPhase`, state untouched.
+        let before = format!("{:?}", engine.state());
+        assert_eq!(
+            engine
+                .apply(Command::Tsumo { by: Seat::South })
+                .unwrap_err(),
+            CommandError::WrongPhase {
+                by: Seat::South,
+                command: Command::Tsumo { by: Seat::South },
+            }
+        );
+        let kong = Command::Kong {
+            by: Seat::South,
+            kind: KongKind::Open,
+            tile: one_d,
+        };
+        assert_eq!(
+            engine.apply(kong).unwrap_err(),
+            CommandError::WrongPhase {
+                by: Seat::South,
+                command: kong,
+            }
+        );
+        assert_eq!(format!("{:?}", engine.state()), before);
+
+        // South discards a tile it holds (no draw): the turn advances
+        // and the wall draws for the next seat (West) — the claimant
+        // did not draw.
+        let tile = first_kind_of(&engine, Seat::South);
+        let mut events = engine
+            .apply(Command::Discard {
+                by: Seat::South,
+                tile,
+            })
+            .expect("the claimant's discard is legal");
+        // The claimant's discard opens its own claims phase; the
+        // eligible seats pass and the turn advances to West.
+        pass_through_claims(&mut engine, &mut events);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Drew { by: Seat::West }))
+        );
+    }
+
+    /// T4.1.1: a claim command from a seat that may not claim it is
+    /// rejected `ClaimUnavailable` with the state byte-identical and
+    /// the seq unchanged.
+    #[test]
+    fn a_claim_without_eligibility_is_rejected_and_leaves_state_untouched() {
+        let wall = swapped_wall(&[(2, 4), (3, 5)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+
+        // West may not pung the 1d (it holds none): rejected, state
+        // byte-identical, seq unchanged.
+        let before = format!("{:?}", engine.state());
+        let seq = engine.state().seq;
+        assert_eq!(
+            engine.apply(Command::Pung { by: Seat::West }).unwrap_err(),
+            CommandError::ClaimUnavailable {
+                by: Seat::West,
+                command: Command::Pung { by: Seat::West },
+            }
+        );
+        assert_eq!(format!("{:?}", engine.state()), before);
+        assert_eq!(engine.state().seq, seq);
+
+        // South may not chow the 1d (the left seat, but no window):
+        // rejected the same way.
+        let bad_chow = Command::Chow {
+            by: Seat::South,
+            run: [one_d, one_d, one_d],
+        };
+        assert_eq!(
+            engine.apply(bad_chow).unwrap_err(),
+            CommandError::ClaimUnavailable {
+                by: Seat::South,
+                command: bad_chow,
+            }
+        );
+        assert_eq!(format!("{:?}", engine.state()), before);
+        assert_eq!(engine.state().seq, seq);
+    }
+
+    /// T4.1.1: `Kong` commands remain rejected `WrongPhase` until the
+    /// kong pass (T4.2.1) — in turn on the deal turn, and as the open
+    /// claim on an open claims phase.
+    #[test]
+    fn kong_commands_remain_rejected_until_the_kong_pass() {
+        let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let kong = Command::Kong {
+            by: Seat::East,
+            kind: KongKind::Concealed,
+            tile: one_d,
+        };
+        // In turn (the deal turn): rejected.
+        assert_eq!(
+            engine.apply(kong).unwrap_err(),
+            CommandError::WrongPhase {
+                by: Seat::East,
+                command: kong,
+            }
+        );
+        // And as the open claim on an open claims phase: rejected.
+        let wall = swapped_wall(&[(2, 4), (3, 5)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        let open = Command::Kong {
+            by: Seat::South,
+            kind: KongKind::Open,
+            tile: one_d,
+        };
+        assert_eq!(
+            engine.apply(open).unwrap_err(),
+            CommandError::WrongPhase {
+                by: Seat::South,
+                command: open,
+            }
+        );
+    }
+
+    /// T4.1.1: with `claim_dealers_first_discard` off, the dealer's
+    /// first discard is unclaimable (the auto-advance stands) and the
+    /// second is claimable.
+    #[test]
+    fn the_dealers_first_discard_is_unclaimable_when_the_rule_is_off() {
+        let rules = Ruleset {
+            claim_dealers_first_discard: false,
+            ..Default::default()
+        };
+        let wall = swapped_wall(&[(2, 4), (3, 5)]);
+        let mut setup = labeled_setup();
+        setup.rules = rules;
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+
+        // The dealer's first discard (1d) is unclaimable: even though
+        // South holds a 1d pair, the step auto-advances (South draws)
+        // and no claims phase opens.
+        let events = engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        assert!(
+            matches!(
+                engine.state().phase,
+                Phase::InTurn {
+                    seat: Seat::South,
+                    ..
+                }
+            ),
+            "the unclaimable first discard auto-advances to South"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Drew { by: Seat::South }))
+        );
+
+        // Drive South, West, North; East's second discard (1d again)
+        // is now claimable (South's pair stands) — the claims phase
+        // opens.
+        for seat in [Seat::South, Seat::West, Seat::North] {
+            // Discard a non-1d kind: South keeps its 1d pair for the
+            // pung on East's second discard.
+            let tile = first_kind_other_than(&engine, seat, one_d);
+            let mut ev = engine
+                .apply(Command::Discard { by: seat, tile })
+                .expect("the discard is legal in turn");
+            pass_through_claims(&mut engine, &mut ev);
+        }
+        assert!(
+            matches!(
+                engine.state().phase,
+                Phase::InTurn {
+                    seat: Seat::East,
+                    ..
+                }
+            ),
+            "the turn has returned to the dealer for its second discard"
+        );
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the second discard is legal in turn");
+        assert!(
+            matches!(engine.state().phase, Phase::ClaimsOpen { .. }),
+            "the dealer's second discard is claimable"
+        );
+    }
+
+    /// T4.1.1: a ron on the dealer's first discard by a non-dealer is
+    /// an earthly hand — the `Earthly` fan (a 13-fan limit) caps the
+    /// total (FR-V4).
+    #[test]
+    fn a_ron_on_the_dealers_first_discard_is_an_earthly_hand() {
+        let (mut engine, _) =
+            Engine::begin_hand(ron_fixture_setup(Ruleset::default())).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        engine
+            .apply(Command::Win { by: Seat::South })
+            .expect("the ron is legal");
+        let Outcome::Win { winners, transfers } = terminal_win(&engine) else {
+            panic!("the ron is a win")
+        };
+        // The earthly hand: the `Earthly` fan is present and the total
+        // is capped at the fan cap (13) — a limit hand.
+        assert_eq!(winners[0].winner, Seat::South);
+        assert!(winners[0].items.contains(&(FanName::Earthly, 13)));
+        assert_eq!(winners[0].total, 13, "the earthly hand is a limit hand");
+        // 13-fan payout: the discarder pays the full amount.
+        assert_eq!(winners[0].points, Points::new(32768));
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(-32768),
+                Points::new(32768),
+                Points::new(0),
+                Points::new(0),
+            ]
+        );
+    }
+
+    /// T4.1.1: a pass on a discard the seat could have won feeds the
+    /// boat rule — the same kind discarded again in the lap is
+    /// `BoatRuleBlocked` (a `Win` from that seat is rejected).
+    #[test]
+    fn a_pass_on_a_winning_kind_blocks_a_repeat_ron_in_the_lap() {
+        // The ron fixture, plus a 1d for West (so West discards 1d as
+        // its first kind, in the same lap as East's 1d). South's hand
+        // wins on the 1d; it passes the first 1d (recording the kind),
+        // then West's 1d is discarded again in the lap — South's ron
+        // is blocked.
+        let mut wall = swapped_wall(&RON_FIXTURE);
+        wall.swap(3, 9);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+
+        // South may win; it passes (the boat rule records the 1d).
+        assert!(
+            engine
+                .observe(Seat::South)
+                .my_claims
+                .contains(&ClaimOption::Win)
+        );
+        engine
+            .apply(Command::Pass { by: Seat::South })
+            .expect("the pass is legal");
+        // The game continues (the discard stands): South discards the
+        // tile it just drew (5s — head draw position 53 of this wall),
+        // keeping its 1d wait intact, then West discards its 1d (the
+        // same kind, the same lap). South's discard opens its own
+        // claims phase — the eligible seats pass.
+        let south_tile: TileKind = "5s".parse().expect("a tile name");
+        let mut events = engine
+            .apply(Command::Discard {
+                by: Seat::South,
+                tile: south_tile,
+            })
+            .expect("the discard is legal in turn");
+        pass_through_claims(&mut engine, &mut events);
+        assert_eq!(
+            in_turn(&engine),
+            Seat::West,
+            "the turn has moved to West for the repeat 1d"
+        );
+        engine
+            .apply(Command::Discard {
+                by: Seat::West,
+                tile: one_d,
+            })
+            .expect("West's repeat 1d is legal in turn");
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+        // South's `Win` is rejected `BoatRuleBlocked` (the kind was
+        // passed on earlier in the lap).
+        assert_eq!(
+            engine.apply(Command::Win { by: Seat::South }).unwrap_err(),
+            CommandError::BoatRuleBlocked {
+                by: Seat::South,
+                tile: one_d,
+            }
+        );
+    }
+
+    /// T4.1.1 (一炮多響): with `multiple_winners` on (the default),
+    /// every ron-eligible seat that has not passed wins — the outcome
+    /// carries both winners and the discarder pays the sum of both
+    /// payouts (exact, zero-sum).
+    #[test]
+    fn multiple_ron_winners_all_win_with_summed_transfers() {
+        let mut setup = labeled_setup();
+        setup.wall = swapped_wall(&MULTI_WINNER_FIXTURE);
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+
+        // Both South and West may ron the 1d.
+        assert!(
+            engine
+                .observe(Seat::South)
+                .my_claims
+                .contains(&ClaimOption::Win)
+        );
+        assert!(
+            engine
+                .observe(Seat::West)
+                .my_claims
+                .contains(&ClaimOption::Win)
+        );
+
+        // South rons: both win (一炮多響).
+        let events = engine
+            .apply(Command::Win { by: Seat::South })
+            .expect("the ron is legal");
+        let Outcome::Win { winners, transfers } = terminal_win(&engine) else {
+            panic!("the ron is a win")
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(winners.len(), 2, "both ron-eligible seats win");
+        // Seat order: South first, then West.
+        assert_eq!(winners[0].winner, Seat::South);
+        assert_eq!(winners[1].winner, Seat::West);
+        // Both are earthly hands (a ron on the dealer's first
+        // discard): each capped at 13 faan — 8192 points, 32768
+        // quarter units.
+        assert_eq!(winners[0].total, 13);
+        assert_eq!(winners[1].total, 13);
+        // The discarder pays the sum of both payouts (2 × 32768):
+        // East −65536, South +32768, West +32768, North 0.
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(-65536),
+                Points::new(32768),
+                Points::new(32768),
+                Points::new(0),
+            ]
+        );
+        assert_eq!(
+            transfers.iter().copied().fold(Points::new(0), |a, b| a + b),
+            Points::new(0),
+            "the summed transfers are zero-sum"
+        );
+        // The terminal observation reveals both winners' hands.
+        assert_eq!(
+            engine
+                .observe(Seat::North)
+                .winner_hands
+                .as_ref()
+                .map(|h| h.len()),
+            Some(2)
+        );
+    }
+
+    /// T4.1.1 (截胡): with `multiple_winners` off, only the nearest
+    /// counterclockwise ron-eligible seat from the discarder wins.
+    #[test]
+    fn the_nearest_ron_winner_wins_when_multiple_winners_is_off() {
+        let rules = Ruleset {
+            multiple_winners: false,
+            ..Default::default()
+        };
+        let mut setup = labeled_setup();
+        setup.rules = rules;
+        setup.wall = swapped_wall(&MULTI_WINNER_FIXTURE);
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        let events = engine
+            .apply(Command::Win { by: Seat::South })
+            .expect("the ron is legal");
+        let Outcome::Win { winners, transfers } = terminal_win(&engine) else {
+            panic!("the ron is a win")
+        };
+        assert_eq!(events.len(), 1);
+        // South (nearest to East) wins alone; West does not. An
+        // earthly ron: capped at 13 faan (32768 quarter units).
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].winner, Seat::South);
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(-32768),
+                Points::new(32768),
+                Points::new(0),
+                Points::new(0),
+            ]
+        );
     }
 }

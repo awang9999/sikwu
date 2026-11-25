@@ -49,6 +49,22 @@ impl Points {
     }
 }
 
+/// Exact quarter-point addition (the multi-winner ron sums each
+/// winner's payout transfer, T4.1.1). No rounding — the quarter unit
+/// is the finest split unit, so the sum is exact.
+impl std::ops::Add for Points {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Points(self.0 + rhs.0)
+    }
+}
+
+impl std::ops::AddAssign for Points {
+    fn add_assign(&mut self, rhs: Self) {
+        self.0 += rhs.0;
+    }
+}
+
 /// The full spicy table (FR-S4): `2^fan` for fan 0–13.
 const FULL_SPICY: [i32; 14] = [
     1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,

@@ -1,10 +1,12 @@
-//! A scripted walkthrough of the sikwu engine (Epic 3).
+//! A scripted walkthrough of the sikwu engine (Epic 4).
 //!
 //! Plays three complete hands on fixed, labeled walls — the same
 //! walls the T3.2.2/T3.2.3 acceptance tests pin — and prints the
 //! full story of each: the deal, a peek at what different seats
 //! may see, the event stream, and the terminal outcome with its
-//! faan breakdown and point transfers.
+//! faan breakdown and point transfers. The discards below are
+//! driven on the no-claim path: if a discard opens a claims phase
+//! (Epic 4) the walkthrough passes through it.
 //!
 //! The engine is deterministic: a game is a pure function of the
 //! ruleset, the wall, and the command stream. No RNG, no I/O.
@@ -64,13 +66,36 @@ fn first_kind(engine: &Engine, seat: Seat) -> TileKind {
         .0
 }
 
-/// One no-claim discard by the in-turn seat, with its events.
+/// One discard by the in-turn seat, with its events. If the discard
+/// opens a claims phase (Epic 4), the demo narrates no-claim games, so
+/// it passes through the phase: every eligible seat passes and the
+/// game continues on the no-claim path.
 fn discard_turn(engine: &mut Engine) -> (Seat, TileKind, Vec<Event>) {
     let seat = in_turn(engine);
     let tile = first_kind(engine, seat);
-    let events = engine
+    let mut events = engine
         .apply(Command::Discard { by: seat, tile })
-        .expect("a no-claim discard is always legal in turn");
+        .expect("a discard is always legal in turn");
+    while matches!(engine.state().phase, Phase::ClaimsOpen { .. }) {
+        // Read the next eligible, not-yet-answered seat (dropping the
+        // borrow before applying), then pass it.
+        let next_seat = engine
+            .state()
+            .claims
+            .as_ref()
+            .and_then(|claims| {
+                (0..4).into_iter().find_map(|i| {
+                    let s = Seat::from_index(i).expect("a valid seat");
+                    (claims.eligible[s.index()].any() && !claims.answered[s.index()]).then_some(s)
+                })
+            })
+            .expect("an open claims phase has an eligible seat to pass");
+        events.extend(
+            engine
+                .apply(Command::Pass { by: next_seat })
+                .expect("a pass on an open claim is always legal"),
+        );
+    }
     (seat, tile, events)
 }
 
@@ -101,23 +126,22 @@ fn pts(p: Points) -> String {
 fn describe_outcome(o: &Outcome) -> String {
     let mut out = String::new();
     match o {
-        Outcome::Win {
-            winner,
-            items,
-            total,
-            points,
-            transfers,
-        } => {
-            let fans = items
-                .iter()
-                .map(|(name, value)| format!("{name} {value}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let _ = writeln!(
-                out,
-                "WIN — {winner:?} wins with {total} faan ({fans}) — {} points",
-                pts(*points)
-            );
+        Outcome::Win { winners, transfers } => {
+            for w in winners {
+                let fans = w
+                    .items
+                    .iter()
+                    .map(|(name, value)| format!("{name} {value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(
+                    out,
+                    "WIN — {:?} wins with {} faan ({fans}) — {} points",
+                    w.winner,
+                    w.total,
+                    pts(w.points)
+                );
+            }
             let _ = writeln!(
                 out,
                 "    transfers: {}",
@@ -165,8 +189,15 @@ fn describe_event(e: &Event) -> String {
         ),
         EventKind::Drew { by } => format!("{by:?} draws a tile (the tile itself is private)"),
         EventKind::Discard { by, tile } => format!("{by:?} discards {tile}"),
+        EventKind::Pung { by, tile, from } => {
+            format!("{by:?} pungs the {tile} discarded by {from:?}")
+        }
+        EventKind::Chow { by, run, from } => format!(
+            "{by:?} chows {} {} {} from {from:?}",
+            run[0], run[1], run[2]
+        ),
         EventKind::Terminal { outcome } => describe_outcome(outcome),
-        _ => "(future event — Epic 4+)".to_string(),
+        _ => "(future event)".to_string(),
     };
     format!("  [step {:>2}] {text}", e.seq)
 }
@@ -382,7 +413,7 @@ fn scenario_exhaustion_draw() {
 
 fn main() {
     println!("sikwu — a deterministic HK (Cantonese) mahjong engine");
-    println!("Epic 3: deal, turn loop, tsumo, false win, per-seat observations.");
+    println!("Epic 4: deal, turn loop, tsumo, claims (ron/pung/chow), per-seat observations.");
     println!("All three hands below replay bit-identically on every run.");
 
     scenario_tsumo_win();
@@ -390,7 +421,8 @@ fn main() {
     scenario_exhaustion_draw();
 
     section("Explore on your own");
-    println!("  cargo test                        # 197 unit + 1 integration tests");
+    println!("  cargo test                        # 213 unit + 1 integration tests");
+    println!("  cargo test claim -- --nocapture   # the ron / pung / chow claim tests");
     println!("  cargo test tsumo -- --nocapture   # the win / false-win acceptance tests");
     println!("  cargo test flower -- --nocapture  # the flower-pass tests");
     println!("  cargo run --example demo          # this walkthrough");
