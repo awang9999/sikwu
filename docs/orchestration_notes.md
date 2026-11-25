@@ -35,8 +35,9 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: Epic 4 (claims and kongs) — STARTING (2026-11-24).
-  Pass plan: A1 = T4.1.1 part 1 (ClaimsOpen phase, eligibility
+- Current task: Epic 4 (claims and kongs) — A1 LANDED (2026-11-25),
+  A2 PENDING (paused at user request).
+  A1 = T4.1.1 part 1 (ClaimsOpen phase, eligibility
   ron/pung/chow, collect-then-commit, priority, multiple rons,
   boat rule, Pass bookkeeping, chow/pung hand-off, ron outcomes with
   earthly/last_tile flags, FR-C8 claim-turn rejections, invariant
@@ -60,6 +61,33 @@ answers from.
   compacted parent (pool ~198-203k). Fix: split into A1/A2 with
   SURGICAL reading lists (see briefs); llama-server restarted before
   respawn (failed sessions hold cached KV; pool reloaded at 197,888).
+  NOTE (2026-11-25): A1 implementer subagent DIED at 172m on "Context
+  size has been exceeded" — but unlike the first attempt it left a
+  SUBSTANTIAL implementation (2,406 insertions across 8 files; the
+  overflow hit while it was verifying, not before writing). Orchestrator
+  completed and secured it: 206/213 tests passed on arrival; the 7
+  failures were all TEST-SIDE, not engine bugs:
+  (1) four earthly-ron tests expected a non-limit 4-fan total — the
+  engine (correctly, per the E2 limit formula) scores ron-on-dealer's-
+  first-discard as Earthly 13 limit: [earthly 13, concealed_hand 1],
+  raw 14 capped 13, 8192 pts (wind/dragon fans don't stack on a limit
+  hand);
+  (2) two claimant-discard tests forgot the always-claims model —
+  every discard opens a claims phase, so the test must pass through it
+  (or assert the phase stays open for an eligible seat);
+  (3) the dealer-first-discard-off test's generic discard accidentally
+  burned South's 1d pair (zero eligible → auto-advance), fixed with a
+  discard of a non-claimable kind;
+  (4) the boat-rule test's generic discard (2d) broke South's 1d wait
+  (1d-2d-3d chow tenpai), so the repeat 1d was no longer a would-win —
+  fixed by having South discard its drawn tile (5s, head pos 53) to
+  keep the wait. Also fixed 7 clippy warnings in the new tests and
+  fmt. Full bar green: 213 unit + 1 integration tests, release, clippy
+  zero, fmt, doc, demo (demo's discard driver updated to pass through
+  claims phases). Commit: f55651a. Engine behavior as implemented
+  matches the spec; the domain reviewer will adjudicate the design
+  choices (always-claims + zero-eligibility auto-advance, D7 ron
+  resolution, kind-based boat rule) at review.
   Orchestrator decisions recorded (local choices; domain reviewer may
   flag at review):
   - D1/Q12 RESOLVED: tail exhaustion during a kong replacement →
