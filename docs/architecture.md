@@ -307,7 +307,7 @@ is documented with its source. The scoring code reads *only* the
 | `Tsumo { by }` | `InTurn`, `by` in turn, hand validates **and** reaches `min_fan` | Hand ends in a self-drawn win (1 faan 自摸; extra faan if win-on-kong/last-tile) |
 | `Kong { by, kind: Concealed \| Added, tile }` | `InTurn`, `by` in turn; Concealed: 4 of a kind in concealed hand; Added: exposed pung of `tile` + 4th tile drawn | Meld exposed; tail replacement drawn; back to `InTurn` (Added: first a `RobKongClaims` phase for the other three) |
 | `Pass { by }` | `ClaimsOpen` / `RobKongClaims`, `by` eligible and not yet answered | Records the pass (feeds the boat rule for wins); when all eligible have answered, resolve |
-| `Chow { by, run: [TileKind; 3] }` | `ClaimsOpen`, `by` is the discarder's left player, `run` contains the discard, other two tiles in hand | Chow meld (left-claim only); in-turn seat becomes `by`; no draw (discard next) |
+| `Chow { by, run: [TileKind; 3] }` | `ClaimsOpen`, `by` is the seat immediately after the discarder in turn order (the discarder sits to the claimant's left, FR-P4), `run` contains the discard, other two tiles in hand | Chow meld (left-claim only); in-turn seat becomes `by`; no draw (discard next) |
 | `Pung { by }` | `ClaimsOpen`, `by` eligible, pair of the discard in hand | Pung meld; `by` discards next |
 | `Kong { by, kind: Open }` | `ClaimsOpen`, `by` eligible, triplet of the discard in hand (and not already an exposed pung) | Open kong meld; tail draw; `by` back to `InTurn` |
 | `Win { by }` (ron) | `ClaimsOpen` / `RobKongClaims`, `by` eligible, hand + discard validates & reaches `min_fan`, not blocked by boat rule | Hand ends in a discard win; the discarder (or konger) is the "dealer-in" (出銃) for payment and liability |
