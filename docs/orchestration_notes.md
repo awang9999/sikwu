@@ -36,15 +36,30 @@ session reads it first. "Open questions" is the single register the human
 answers from.
 
 - Current task: Epic 4 (claims and kongs) — STARTING (2026-11-24).
-  Pass plan: A = T4.1.1 (claims: ClaimsOpen, eligibility, priority,
-  multiple rons, boat rule, Pass bookkeeping, open kong from discard,
+  Pass plan: A1 = T4.1.1 part 1 (ClaimsOpen phase, eligibility
+  ron/pung/chow, collect-then-commit, priority, multiple rons,
+  boat rule, Pass bookkeeping, chow/pung hand-off, ron outcomes with
   earthly/last_tile flags, FR-C8 claim-turn rejections, invariant
-  extension); B = T4.2.1 (kongs: concealed/added, RobKongClaims + rob,
-  orphans-rob-concealed-kong, double-kong, win-on-kong); C = T4.3.1
-  (ron-side finish: rob-kong payments both payer modes, liability-
-  never-on-ron, flag reset across begin_hand). Then domain → principal
-  review (sequential). Epic 4 exit: AC-2 (ron), AC-4, AC-5, AC-6
-  (remainder).
+  extension); A2 = T4.1.1 part 2 (open kong from discard: eligibility
+  + full resolution — meld, river removal, tail draw with explicit
+  exhaustion → Draw per D1, InTurn { claimant, Tail }; DeadWallTooSmall
+  doc extension); B = T4.2.1 (in-turn kongs: concealed/added,
+  RobKongClaims + rob, orphans-rob-concealed-kong, double-kong,
+  win-on-kong); C = T4.3.1 (ron-side finish: rob-kong payments both
+  payer modes, liability-never-on-ron, flag reset across begin_hand).
+  Then domain → principal review (sequential, over the whole Epic 4
+  commit range). Epic 4 exit: AC-2 (ron), AC-4, AC-5, AC-6 (remainder).
+  USER REQUEST (2026-11-25): after the epic lands, extend
+  examples/demo.rs with runnable claims scenarios (pung/chow/ron,
+  boat rule, open kong) and provide run instructions.
+  NOTE (2026-11-25): first T4.1.1 implementer attempt (single pass,
+  one big brief) DIED at 15m18s on "Context size has been exceeded" —
+  the child read ~21 files (whole-codebase read) to ~150-200k context
+  with 0 writes; clean tree, nothing to salvage. Cause: T4.1.1's
+  natural reading list exceeds what one subagent can hold even with a
+  compacted parent (pool ~198-203k). Fix: split into A1/A2 with
+  SURGICAL reading lists (see briefs); llama-server restarted before
+  respawn (failed sessions hold cached KV; pool reloaded at 197,888).
   Orchestrator decisions recorded (local choices; domain reviewer may
   flag at review):
   - D1/Q12 RESOLVED: tail exhaustion during a kong replacement →
