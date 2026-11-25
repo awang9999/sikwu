@@ -12,13 +12,16 @@
 //! live — a discard enters it (with its per-seat eligibility kept
 //! engine-internal, in
 //! [`GameState::claims`](crate::state::GameState::claims)) and
-//! resolves to a claimant's `InTurn { Claim }` or to the next
+//! resolves to a claimant's `InTurn { Claim }` (a pung or chow
+//! claimant), to a kong claimant's `InTurn { Tail }` (an open-kong
+//! claim and its tail replacement, T4.1.1 part 2), or to the next
 //! turn's auto-draw. `RobKongClaims { tile, konger }` (the other
 //! three may ron an added kong) still lands in **T4.2.1**, and the
-//! in-turn kongs and the `Open` kong claim with it (a `Kong` command
-//! is rejected with
+//! in-turn kongs with it (a `Kong` `Concealed`/`Added` command is
+//! rejected with
 //! [`CommandError::WrongPhase`](crate::engine::CommandError::WrongPhase)
-//! until then). No `Command`/serde shape changes when that flips.
+//! until then; the `Kong` `Open` claim is live — T4.1.1 part 2).
+//! No `Command`/serde shape changes when that flips.
 
 use crate::hand::Seat;
 use crate::scoring::fans::FanName;

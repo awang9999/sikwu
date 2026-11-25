@@ -7,7 +7,7 @@
 //! claims phase's bookkeeping ([`Claims`], T4.1.1), and the
 //! bookkeeping the turn loop, the boat rule, and the win-condition
 //! flags need (lap counter, passed-win kinds, monotonic step sequence,
-//! last draw, dealer-discard count). The engine
+//! last draw and its replacement kind, dealer-discard count). The engine
 //! ([`Engine`](crate::engine::Engine)) is the only writer; `state()`
 //! exposes it read-only, server-side only.
 //!
@@ -136,6 +136,12 @@ pub struct SeatClaims {
     /// is [`CommandError::BoatRuleBlocked`](crate::engine::CommandError::BoatRuleBlocked),
     /// not `ClaimUnavailable`.
     pub ron_would_win: bool,
+    /// An open kong is available (FR-C3): a triplet of the discard
+    /// kind in the concealed hand (four is still eligible) and no
+    /// exposed pung of that kind. At most one seat can ever be
+    /// kong-eligible: the triplet plus the claimed discard exhausts
+    /// the kind's four copies.
+    pub kong: bool,
     /// A pung is available (FR-C5): a pair of the discard kind in the
     /// concealed hand.
     pub pung: bool,
@@ -152,6 +158,7 @@ impl SeatClaims {
         Self {
             ron: false,
             ron_would_win: false,
+            kong: false,
             pung: false,
             chow_runs: Vec::new(),
         }
@@ -160,7 +167,7 @@ impl SeatClaims {
     /// Whether the seat may claim at all (a [`Command::Pass`]
     /// is available too, FR-C7).
     pub fn any(&self) -> bool {
-        self.ron || self.pung || !self.chow_runs.is_empty()
+        self.ron || self.kong || self.pung || !self.chow_runs.is_empty()
     }
 }
 
@@ -179,8 +186,9 @@ pub struct Claims {
     /// seat is `WrongPhase`).
     pub answered: [bool; 4],
     /// Per seat, the claim command the seat recorded (a pass records
-    /// nothing here). At resolution, a pending pung beats a pending
-    /// chow (FR-P2).
+    /// nothing here). At resolution, a pending kong beats a pending
+    /// pung, which beats a pending chow (FR-P2: win > kong > pung >
+    /// chow).
     pub pending: [Option<Command>; 4],
 }
 
@@ -258,6 +266,15 @@ pub struct GameState {
     /// by the turn loop's head/tail draws and read by the
     /// win-condition flags (T3.2.3).
     pub last_draw: Option<(Seat, TurnSource)>,
+    /// Whether the most recent tail draw was a kong replacement
+    /// (false: a flower replacement). Set by the open-kong
+    /// resolution's replacement draw and cleared by the flower
+    /// replacement draws (T4.1.1 part 2, D2: `TurnSource::Tail`
+    /// stays the unified replacement source — the win-condition flags
+    /// and, later, the double-kong fact (T4.2.1) read this field
+    /// instead). Only meaningful while `last_draw` is a tail draw; a
+    /// flower replacement always clears it.
+    pub last_tail_draw_was_kong: bool,
     /// The open claims phase's bookkeeping (T4.1.1, FR-P1): `Some`
     /// exactly while the phase is [`Phase::ClaimsOpen`].
     pub claims: Option<Claims>,
@@ -542,6 +559,7 @@ mod tests {
             first_dealer_discard_seen: false,
             dealer_discards: 0,
             last_draw: None,
+            last_tail_draw_was_kong: false,
             claims: None,
         }
     }
@@ -703,6 +721,7 @@ mod tests {
                 SeatClaims {
                     ron: false,
                     ron_would_win: false,
+                    kong: true,
                     pung: true,
                     chow_runs: Vec::new(),
                 },

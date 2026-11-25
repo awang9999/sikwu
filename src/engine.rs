@@ -13,21 +13,22 @@
 //!
 //! ## Staging (Epic 3, T3.2.3)
 //!
-//! The no-claim fast path of the turn loop and the tsumo win are
-//! complete: [`Command::Discard`] runs the full transition — the
-//! river append, the `pending_last_discard` flag, and the auto-advance
-//! (the next seat's head draw, the flower loop, `TurnSource`/
-//! `last_draw` bookkeeping, the lap increment, and exhaustion →
-//! `Draw`) — and [`Command::Tsumo`] scores the in-turn hand through
-//! E2 (best shape → fan → minimum check) into `Outcome::Win` or
-//! `Outcome::FalseWin`. Per-command status:
+//! The turn loop, the tsumo win, and the claims core are complete:
+//! [`Command::Discard`] runs the full transition — the river append,
+//! the `pending_last_discard` flag, and the claims phase (or the
+//! no-claim auto-advance: the next seat's head draw, the flower loop,
+//! `TurnSource`/`last_draw` bookkeeping, the lap increment, and
+//! exhaustion → `Draw`) — and [`Command::Tsumo`] scores the in-turn
+//! hand through E2 (best shape → fan → minimum check) into
+//! `Outcome::Win` or `Outcome::FalseWin`. Per-command status:
 //!
-//! | Command | This pass (T3.2.3) | Lands in |
+//! | Command | Status | Lands in |
 //! |---|---|---|
-//! | `Discard` | **complete**: river append + auto-advance (head draw; flower → expose + tail replacement, repeat; head exhausted → `Terminal::Draw`), with `TurnSource` tracked per FR-C8 | — |
+//! | `Discard` | **complete**: river append + claims phase (T4.1.1) or the no-claim auto-advance (head draw; flower → expose + tail replacement, repeat; head exhausted → `Terminal::Draw`), with `TurnSource` tracked per FR-C8 | — |
 //! | `Tsumo` | **complete** (T3.2.3): the completed hand is scored through E2 — best shape over all decompositions and special shapes (FR-V6), `total_fan`, the `min_fan` check — valid → `Outcome::Win` (tsumo split + the liability hook), no shape or below the minimum → `Outcome::FalseWin` (FR-N1, an `Outcome`, not an error). Terminal observations reveal the winner's full concealed hand to every seat | — |
-//! | `Kong` (all kinds) | rejected — `WrongPhase`: kong bookkeeping does not exist yet; no claims phase for `Open` | T4.2.1 / T4.1.1 |
-//! | `Chow` / `Pung` / `Win` / `Pass` | rejected — `WrongPhase`: the claims phase does not exist yet (claims are structurally absent until M4, not disabled by a flag) | T4.1.1 |
+//! | `Kong` `Open` | **complete** as a claim on a discard (T4.1.1 part 2, FR-C3): eligibility (a triplet in hand, no exposed pung of the kind), priority (win > kong > pung > chow, FR-P2), and resolution (the face-up meld, the tile move out of the river, the tail replacement draw — exhaustion → `Terminal::Draw`, D1) | — |
+//! | `Kong` `Concealed` / `Added` | rejected — `WrongPhase`: the in-turn kong bookkeeping does not exist yet (a kong may not follow a claimed turn, FR-C8) | T4.2.1 |
+//! | `Chow` / `Pung` / `Win` / `Pass` | **complete** as claims (T4.1.1): the collect-then-commit claims phase, the priority resolution (a ron resolves immediately, D7), the boat rule on a pass on a win (FR-P5, D6) | — |
 //!
 //! `begin_hand` is an associated function returning
 //! `(Engine, Vec<Event>)`: an engine is **per-hand** — it is created
@@ -39,7 +40,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::command::Command;
+use crate::command::{Command, KongKind};
 use crate::deal::{DealResult, deal};
 use crate::event::{Event, EventKind};
 use crate::hand::Seat;
@@ -125,6 +126,13 @@ pub enum InvalidSetup {
     /// [`Self::InsufficientLiveTiles`] bound (`dead ≤ 91`). The
     /// `wall` module keeps supporting `dead = 0` for generic stream
     /// use; this bound is the engine's (FR-E1).
+    ///
+    /// Note (T4.1.1 part 2, D1): kong replacements ride the same
+    /// tail stream and can legitimately exhaust it later in the hand
+    /// (the 9th and later tail draws) — that is **not** an error: an
+    /// exhausted tail at a kong replacement (or a flower replacement)
+    /// ends the hand in an explicit `Terminal(Outcome::Draw)`,
+    /// never a panic.
     #[error(
         "the dead wall of {dead_wall} is smaller than the {MIN_DEAD_WALL}-tile minimum (one slot per flower replacement)"
     )]
@@ -285,6 +293,7 @@ impl Engine {
             first_dealer_discard_seen: false,
             dealer_discards: 0,
             last_draw: None,
+            last_tail_draw_was_kong: false,
             claims: None,
         };
 
@@ -358,12 +367,15 @@ impl Engine {
                     }
                     self.tsumo(by)?
                 }
-                // FR-C8: the in-turn kong commands are legal only when
-                // the turn was entered by a draw; a claimed turn may
-                // only discard (D5). The kong handlers do not exist
-                // yet (T4.2.1), so every in-turn kong — on any
-                // source, including `Claim` — is rejected
-                // `WrongPhase` in this pass.
+                // FR-C8: the in-turn kong commands (`Concealed` and
+                // `Added`) are legal only when the turn was entered
+                // by a draw; a claimed turn may only discard (D5).
+                // The in-turn kong handlers do not exist yet
+                // (T4.2.1), so every in-turn kong — on any source,
+                // including `Claim` — is rejected `WrongPhase` in
+                // this pass. (The `Open` kong is not an in-turn
+                // command: it is a claim on a discard, T4.1.1 part
+                // 2.)
                 Command::Kong { .. } => {
                     return Err(CommandError::WrongPhase {
                         by: cmd.by(),
@@ -390,6 +402,15 @@ impl Engine {
                 Command::Pung { by } => self.claim_pung(by, *discard, *from)?,
                 Command::Chow { by, run } => self.claim_chow(by, *discard, *from, run)?,
                 Command::Pass { by } => self.claim_pass(by, *discard, *from)?,
+                // FR-C3: the open-kong claim (T4.1.1 part 2) —
+                // validated against the stored eligibility exactly
+                // like the other claims. `Concealed`/`Added` are
+                // in-turn declarations (T4.2.1), never a claim.
+                Command::Kong {
+                    by,
+                    kind: KongKind::Open,
+                    tile,
+                } => self.claim_kong(by, *discard, *from, tile)?,
                 _ => {
                     return Err(CommandError::WrongPhase {
                         by: cmd.by(),
@@ -493,8 +514,9 @@ impl Engine {
 
     /// The observing seat's available claim commands while a claims
     /// phase is open (FR-C9): for an eligible seat that has not
-    /// answered, one entry per claim in the order win, pung, chow
-    /// runs (ascending), pass; empty otherwise.
+    /// answered, one entry per claim in the order win, kong, pung,
+    /// chow runs (ascending), pass (the FR-P2 priority order); empty
+    /// otherwise.
     fn my_claims_for(&self, seat: Seat, claims: &Claims) -> Vec<ClaimOption> {
         let index = seat.index();
         if claims.answered[index] || !claims.eligible[index].any() {
@@ -503,6 +525,9 @@ impl Engine {
         let mut options = Vec::new();
         if claims.eligible[index].ron {
             options.push(ClaimOption::Win);
+        }
+        if claims.eligible[index].kong {
+            options.push(ClaimOption::Kong);
         }
         if claims.eligible[index].pung {
             options.push(ClaimOption::Pung);
@@ -601,11 +626,13 @@ impl Engine {
         Vec::new()
     }
 
-    /// The per-seat claim eligibility on a discard (T4.1.1, FR-C4–C6):
-    /// ron (the hand plus the discard is a winning shape at the
-    /// minimum faan, the boat rule applied), pung (a pair in hand),
-    /// and chow (the discarder's left seat only, per valid window). The
-    /// discarder is never eligible (it cannot claim its own discard).
+    /// The per-seat claim eligibility on a discard (T4.1.1,
+    /// FR-C3–C6): ron (the hand plus the discard is a winning shape
+    /// at the minimum faan, the boat rule applied), kong (a triplet
+    /// in hand, no exposed pung of the kind — T4.1.1 part 2), pung
+    /// (a pair in hand), and chow (the discarder's left seat only,
+    /// per valid window). The discarder is never eligible (it cannot
+    /// claim its own discard).
     fn claim_eligibility(&self, discarder: Seat, tile: TileKind) -> [SeatClaims; 4] {
         let mut eligible = std::array::from_fn(|_| SeatClaims::none());
         for (index, seat_claims) in eligible.iter_mut().enumerate() {
@@ -622,6 +649,17 @@ impl Engine {
                 self.state.rules.boat_rule && self.state.passed_wins[index].contains(&tile);
             seat_claims.ron_would_win = would_win;
             seat_claims.ron = would_win && !blocked;
+            // FR-C3 (T4.1.1 part 2): an open kong — a triplet of the
+            // discard kind in the concealed hand (four is still
+            // eligible) and no exposed pung of that kind (the spec's
+            // clause is enforced for completeness: a seat with an
+            // exposed pung of the kind holds at most one copy in
+            // hand, so the triplet check already excludes it).
+            let exposed_pung = self.state.players[index]
+                .melds
+                .iter()
+                .any(|m| m.kind == MeldKind::Pung && m.tile == tile);
+            seat_claims.kong = hand.get(tile) >= 3 && !exposed_pung;
             seat_claims.pung = hand.get(tile) >= 2;
             if seat == discarder.next() {
                 seat_claims.chow_runs = self.chow_runs_for(hand, tile);
@@ -904,6 +942,58 @@ impl Engine {
         Ok(self.resolve_non_ron(discard, from, step))
     }
 
+    /// The open-kong claim (T4.1.1 part 2, FR-C3, FR-P6): the sender
+    /// holds a triplet of the discard kind (no exposed pung of it) —
+    /// validated against the stored eligibility exactly like the
+    /// other claims (an ineligible seat or a wrong tile is
+    /// `ClaimUnavailable`). Recorded as a pending claim; the phase
+    /// resolves when every eligible seat has answered. At resolution
+    /// (FR-P2) a pending kong beats a pending pung and a pending
+    /// chow; the resolution draws the kong replacement from the tail
+    /// (D1: an exhausted tail ends the hand in an explicit draw).
+    fn claim_kong(
+        &mut self,
+        by: Seat,
+        discard: TileId,
+        from: Seat,
+        tile: TileKind,
+    ) -> Result<Vec<Event>, CommandError> {
+        let cmd = Command::Kong {
+            by,
+            kind: KongKind::Open,
+            tile,
+        };
+        self.claim_precheck(by, cmd)?;
+        {
+            let claims = self
+                .state
+                .claims
+                .as_ref()
+                .expect("the claims phase always carries its record");
+            let e = &claims.eligible[by.index()];
+            if tile != discard.kind() || !e.kong {
+                return Err(CommandError::ClaimUnavailable { by, command: cmd });
+            }
+        }
+        // The answer is bookkeeping within the discard's step (no seq
+        // increment, FR-B4); the resolution (if all eligible seats
+        // have answered) carries the discard's seq.
+        let step = self.state.seq;
+        let mut claims = self
+            .state
+            .claims
+            .take()
+            .expect("the claims phase always carries its record");
+        claims.answered[by.index()] = true;
+        claims.pending[by.index()] = Some(cmd);
+        let all_answered = claims.all_answered();
+        self.state.claims = Some(claims);
+        if !all_answered {
+            return Ok(Vec::new());
+        }
+        Ok(self.resolve_non_ron(discard, from, step))
+    }
+
     /// The pass (T4.1.1, FR-C7, FR-P5): the sender (an eligible seat
     /// that has not answered) declines the claim. A pass on a discard
     /// the seat **could have won** feeds the boat rule (the kind is
@@ -1099,18 +1189,39 @@ impl Engine {
 
     /// The non-ron resolution (T4.1.1, FR-P2): the collection is
     /// complete (every eligible seat answered) and no ron arrived. The
-    /// priority is pung over chow (a ron would have resolved
+    /// priority is kong over pung over chow (a ron would have resolved
     /// immediately); among multiple pungs the nearest counterclockwise
     /// claimant from the discarder wins. A winning pung or chow hands
     /// the turn to the claimant (`InTurn { Claim }`, discard-only,
-    /// FR-P6); an all-pass (or all-void) collection auto-advances (the
-    /// no-claim fast path, unchanged).
+    /// FR-P6); a winning kong draws its tail replacement and hands
+    /// the claimant the turn with it (`InTurn { Tail }`, FR-P6,
+    /// T4.1.1 part 2); an all-pass (or all-void) collection
+    /// auto-advances (the no-claim fast path, unchanged).
     fn resolve_non_ron(&mut self, discard: TileId, from: Seat, step: u64) -> Vec<Event> {
         let claims = self
             .state
             .claims
             .take()
             .expect("the claims phase always carries its record");
+        // The nearest counterclockwise pending kong from the discarder
+        // (FR-P2: a kong beats a pung and a chow). At most one seat
+        // can hold a pending kong: a triplet in hand plus the claimed
+        // discard exhausts the kind's four copies.
+        let mut kong_claimant = None;
+        let mut current = from;
+        for _ in 0..3 {
+            current = current.next();
+            if matches!(
+                claims.pending[current.index()],
+                Some(Command::Kong {
+                    kind: KongKind::Open,
+                    ..
+                })
+            ) {
+                kong_claimant = Some(current);
+                break;
+            }
+        }
         // The nearest counterclockwise pending pung from the discarder.
         let mut pung_claimant = None;
         let mut current = from;
@@ -1129,6 +1240,12 @@ impl Engine {
             }
             None
         });
+        // FR-P2: the kong resolves ahead of the pung and the chow —
+        // its resolution (the meld, the tile move, and the tail
+        // replacement draw) is a distinct transition.
+        if let Some(claimant) = kong_claimant {
+            return self.resolve_open_kong(discard, from, step, claimant);
+        }
         let (claimant, kind, run) = if let Some(claimant) = pung_claimant {
             (claimant, true, None)
         } else if let Some((claimant, run)) = chow_claimant {
@@ -1213,6 +1330,127 @@ impl Engine {
         }]
     }
 
+    /// The open-kong resolution (T4.1.1 part 2, FR-C3, FR-P6): the
+    /// claimant's triplet leaves its hand and joins the discard in a
+    /// face-up kong meld (the discarder as its source); the discard
+    /// leaves the discarder's river (the tile physically moves into
+    /// the kong — tile conservation holds: the wall loses the
+    /// replacement, the hand loses three and gains one, the river
+    /// loses one, the meld gains four). The claimant then draws its
+    /// kong replacement from the tail (FR-K1): a flower is exposed
+    /// and re-replaced like any replacement, and a tail that is
+    /// exhausted (D1) ends the hand in an explicit `Terminal(Draw)` —
+    /// never a panic. Otherwise the claimant holds the turn with the
+    /// replacement (`InTurn { Tail }`, D2) and acts normally: its
+    /// following discard opens its own claims phase.
+    ///
+    /// One engine step: every event carries the discard's `seq`
+    /// (FR-B4) — the `Kong` event first, then the replacement's
+    /// `FlowerExposed` events (if any) and the tile-less `Drew`, or
+    /// the `Terminal` when the tail is exhausted.
+    fn resolve_open_kong(
+        &mut self,
+        discard: TileId,
+        from: Seat,
+        step: u64,
+        claimant: Seat,
+    ) -> Vec<Event> {
+        let tile = discard.kind();
+        let index = claimant.index();
+        // The claimant's triplet leaves its hand.
+        for _ in 0..3 {
+            self.state.players[index]
+                .hand
+                .remove(tile)
+                .expect("the claimant holds the triplet (the eligibility)");
+        }
+        // The discard leaves the discarder's river (it moves into the
+        // kong); maintain the first-dealer-discard flag (the river
+        // may have become empty).
+        let removed = self.state.discards[from.index()]
+            .pop()
+            .expect("the discard under claim is the discarder's last river tile");
+        assert_eq!(
+            removed, discard,
+            "the claimed discard is the last river tile"
+        );
+        if from == self.state.dealer {
+            self.state.first_dealer_discard_seen = !self.state.discards[from.index()].is_empty();
+        }
+        self.state.players[index].melds.push(Meld {
+            kind: MeldKind::Kong { concealed: false },
+            tile,
+            source: Some(from),
+        });
+        let mut events = vec![Event {
+            seq: step,
+            kind: EventKind::Kong {
+                by: claimant,
+                tile,
+                from,
+            },
+        }];
+        // The kong replacement from the tail (FR-K1, D1): a flower is
+        // exposed and re-replaced until a non-flower enters the hand;
+        // a tail that is exhausted (the 9th and later tail draws can
+        // legitimately cross the streams) ends the hand in a draw —
+        // an explicit outcome, never a panic.
+        let mut kind = match self.state.wall.draw_tail() {
+            Err(WallExhausted) => {
+                self.state.phase = Phase::Terminal(Outcome::Draw);
+                events.push(Event {
+                    seq: step,
+                    kind: EventKind::Terminal {
+                        outcome: Outcome::Draw,
+                    },
+                });
+                return events;
+            }
+            Ok(id) => id.kind(),
+        };
+        while let TileKind::Flower(flower) = kind {
+            self.state.players[index].flowers.push(flower);
+            events.push(Event {
+                seq: step,
+                kind: EventKind::FlowerExposed {
+                    by: claimant,
+                    flower,
+                },
+            });
+            match self.state.wall.draw_tail() {
+                Err(WallExhausted) => {
+                    self.state.phase = Phase::Terminal(Outcome::Draw);
+                    events.push(Event {
+                        seq: step,
+                        kind: EventKind::Terminal {
+                            outcome: Outcome::Draw,
+                        },
+                    });
+                    return events;
+                }
+                Ok(id) => kind = id.kind(),
+            }
+        }
+        self.state.players[index]
+            .hand
+            .add(kind)
+            .expect("the loop stops at a non-flower kind");
+        self.state.last_draw = Some((claimant, TurnSource::Tail));
+        // D2: the last tail draw was a kong replacement (the win-
+        // condition flags read it, FR-K2; the double-kong fact, T4.2.1,
+        // reads the same field).
+        self.state.last_tail_draw_was_kong = true;
+        self.state.phase = Phase::InTurn {
+            seat: claimant,
+            source: TurnSource::Tail,
+        };
+        events.push(Event {
+            seq: step,
+            kind: EventKind::Drew { by: claimant },
+        });
+        events
+    }
+
     /// The auto-advance after a discard (FR-L1, FR-L2): the next seat
     /// draws from the **head**; a flower is exposed and tail-replaced,
     /// repeating while the replacements are flowers, until a
@@ -1252,7 +1490,10 @@ impl Engine {
 
         // The flower loop (FR-L2): expose and tail-replace until a
         // non-flower enters the hand. Bounded: at most 8 flowers
-        // exist, and every replacement consumes one.
+        // exist, and every replacement consumes one. (A tail that is
+        // exhausted mid-loop — reachable once kong replacements share
+        // the tail stream, T4.1.1 part 2, D1 — ends the hand in an
+        // explicit draw, never a panic.)
         let mut kind = drawn.kind();
         let mut source = TurnSource::Head;
         while let TileKind::Flower(flower) = kind {
@@ -1261,11 +1502,29 @@ impl Engine {
                 seq: step,
                 kind: EventKind::FlowerExposed { by: next, flower },
             });
-            let replacement = self.state.wall.draw_tail().expect(
-                "the tail stream holds every flower replacement: at most 8 tail draws in the whole hand",
-            );
-            source = TurnSource::Tail;
-            kind = replacement.kind();
+            match self.state.wall.draw_tail() {
+                Err(WallExhausted) => {
+                    // D1: the tail stream is exhausted — the hand
+                    // ends in a draw (an explicit outcome, never a
+                    // panic).
+                    self.state.phase = Phase::Terminal(Outcome::Draw);
+                    events.push(Event {
+                        seq: step,
+                        kind: EventKind::Terminal {
+                            outcome: Outcome::Draw,
+                        },
+                    });
+                    return events;
+                }
+                Ok(replacement) => {
+                    // D2: this tail draw is a flower replacement (the
+                    // kong-replacement fact is cleared; the win-
+                    // condition flags read it, FR-K2).
+                    self.state.last_tail_draw_was_kong = false;
+                    source = TurnSource::Tail;
+                    kind = replacement.kind();
+                }
+            }
         }
         self.state.players[next.index()]
             .hand
@@ -1427,18 +1686,21 @@ impl Engine {
             // deal, before any discard — an empty river is the most
             // direct check.
             heavenly: seat == self.state.dealer && self.state.discards.iter().all(Vec::is_empty),
-            // Win on kong via a flower replacement (FR-K2): the
-            // winning tile was a tail flower replacement. In Epic 3
-            // every tail draw is a flower replacement (kong
-            // replacements land in Epic 4, T4.2.1), so the tail
-            // source of the seat's last draw is the fact.
-            on_flower_replacement: self.state.last_draw == Some((seat, TurnSource::Tail)),
-            // Tsumo-only: a tsumo is never a robbed kong, a kong
-            // replacement, or an earthly hand (an earthly hand is a
+            // Win-condition fans on a replacement draw (FR-K2, D2):
+            // the winning tile was the seat's tail replacement draw —
+            // a flower replacement or a kong replacement (`TurnSource`
+            // is the unified replacement source; the replacement kind
+            // is the state's fact). A tsumo on the kong replacement
+            // scores the WinOnKong fan (T4.1.1 part 2).
+            on_flower_replacement: self.state.last_draw == Some((seat, TurnSource::Tail))
+                && !self.state.last_tail_draw_was_kong,
+            on_kong_replacement: self.state.last_draw == Some((seat, TurnSource::Tail))
+                && self.state.last_tail_draw_was_kong,
+            // Tsumo-only: a tsumo is never a double-kong replacement,
+            // a robbed kong, or an earthly hand (an earthly hand is a
             // ron on the dealer's first discard — the `ron_flags`
-            // path sets it, T4.1.1). Kong replacements and double
-            // kongs land in T4.2.1.
-            on_kong_replacement: false,
+            // path sets it, T4.1.1). The double-kong fact lands in
+            // T4.2.1.
             on_kong_replacement_of_kong: false,
             earthly: false,
             robbed_kong: false,
@@ -1928,7 +2190,9 @@ mod tests {
                 },
             ),
             (
-                // Kong claim (Open): no claims phase (staging).
+                // Kong claim (Open): a claim command with no claims
+                // phase open (T4.1.1 part 2 — the claim is live, but
+                // only from `ClaimsOpen`).
                 Command::Kong {
                     by: Seat::West,
                     kind: KongKind::Open,
@@ -3290,8 +3554,9 @@ mod tests {
     // ------------------------------------------------------------------
     // T4.1.1 acceptance: claims collection and resolution (ron, pung,
     // chow) — eligibility, the priority matrix, multiple winners, the
-    // boat rule, the claim turn, and the rejected-claim path. Kong
-    // claims remain rejected (T4.2.1).
+    // boat rule, the claim turn, and the rejected-claim path. The
+    // open-kong claim is live (part 2, below); in-turn kongs (concealed
+    // and added) remain rejected (T4.2.1).
     // ------------------------------------------------------------------
 
     /// The ron fixture wall (South rons East's 1d): South's 13-tile
@@ -3905,11 +4170,14 @@ mod tests {
         assert_eq!(engine.state().seq, seq);
     }
 
-    /// T4.1.1: `Kong` commands remain rejected `WrongPhase` until the
-    /// kong pass (T4.2.1) — in turn on the deal turn, and as the open
-    /// claim on an open claims phase.
+    /// T4.1.1 / T4.2.1: the in-turn `Kong` (`Concealed`) remains
+    /// rejected `WrongPhase` until the kong pass, and the `Open` kong
+    /// claim on an open claims phase is now **live** (T4.1.1 part 2)
+    /// — but a seat that is not kong-eligible (a pair in hand, not a
+    /// triplet) is rejected `ClaimUnavailable` there, exactly like
+    /// the other claims.
     #[test]
-    fn kong_commands_remain_rejected_until_the_kong_pass() {
+    fn kong_commands_are_rejected_outside_their_phases() {
         let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
         let one_d: TileKind = "1d".parse().expect("a tile name");
         let kong = Command::Kong {
@@ -3917,7 +4185,7 @@ mod tests {
             kind: KongKind::Concealed,
             tile: one_d,
         };
-        // In turn (the deal turn): rejected.
+        // In turn (the deal turn): rejected (staged, T4.2.1).
         assert_eq!(
             engine.apply(kong).unwrap_err(),
             CommandError::WrongPhase {
@@ -3925,7 +4193,10 @@ mod tests {
                 command: kong,
             }
         );
-        // And as the open claim on an open claims phase: rejected.
+        // And as the open claim on an open claims phase: the claim is
+        // live, but South holds a pair of 1d (pung-eligible, not
+        // kong-eligible) — rejected `ClaimUnavailable`, not
+        // `WrongPhase`.
         let wall = swapped_wall(&[(2, 4), (3, 5)]);
         let mut setup = labeled_setup();
         setup.wall = wall;
@@ -3943,7 +4214,7 @@ mod tests {
         };
         assert_eq!(
             engine.apply(open).unwrap_err(),
-            CommandError::WrongPhase {
+            CommandError::ClaimUnavailable {
                 by: Seat::South,
                 command: open,
             }
@@ -4246,5 +4517,778 @@ mod tests {
                 Points::new(0),
             ]
         );
+    }
+
+    // ──────────────────────────────────────────────────────────────
+    // T4.1.1 part 2 acceptance: the open kong from a discard —
+    // eligibility (exactly the seats holding the triplet, minus
+    // exposed-pung and own-discard cases), the priority it holds
+    // against other claims, the meld / river / tail-draw resolution,
+    // the win-condition flags on a kong replacement, tail
+    // exhaustion (D1), and the pass semantics (D6).
+    // ──────────────────────────────────────────────────────────────
+
+    /// T4.1.1 part 2 (AC-1): the open-kong claim. South holds the
+    /// other three copies of East's 1d discard, claims the kong, and
+    /// the resolution is the full AC-1 checklist: the triplet leaves
+    /// South's hand and joins the face-up kong (East as its source),
+    /// the claimed tile leaves East's river, and South draws its
+    /// replacement from the tail — here the tail's eight flowers are
+    /// exposed and re-replaced before the 9th tail tile (a White) enters
+    /// South's hand. South then holds the turn (`InTurn { Tail }`) and
+    /// its following discard opens its own claims phase, where East
+    /// (2d×3) is itself offered the kong.
+    #[test]
+    fn an_open_kong_claim_forms_the_meld_and_draws_the_replacement() {
+        // East's 1d (his first kind) is konged by South, who holds the
+        // other three copies (swapped in from East's 2d). No other
+        // seat holds a 1d, so South is the only eligible seat.
+        let wall = swapped_wall(&[(1, 5), (2, 6), (3, 7)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let two_d: TileKind = "2d".parse().expect("a tile name");
+        let events = engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        assert_eq!(events.len(), 1, "the claims phase opens on the discard");
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+
+        // South's observation offers the kong first (priority order),
+        // then the pung, then pass; the discarder and the other two
+        // seats offer nothing (no 1d left to claim).
+        assert_eq!(
+            engine.observe(Seat::South).my_claims,
+            vec![ClaimOption::Kong, ClaimOption::Pung, ClaimOption::Pass]
+        );
+        assert!(engine.observe(Seat::East).my_claims.is_empty());
+        assert!(engine.observe(Seat::West).my_claims.is_empty());
+        assert!(engine.observe(Seat::North).my_claims.is_empty());
+
+        let events = engine
+            .apply(Command::Kong {
+                by: Seat::South,
+                kind: KongKind::Open,
+                tile: one_d,
+            })
+            .expect("the kong is legal");
+        // The kong resolves at the discard's step (seq 2): the `Kong`
+        // event, then the eight tail flowers exposed and re-replaced
+        // (tail order: bamboo → spring), then the tile-less `Drew` —
+        // the 9th tail tile (White c3) is private to South.
+        assert_eq!(
+            events,
+            vec![
+                Event {
+                    seq: 2,
+                    kind: EventKind::Kong {
+                        by: Seat::South,
+                        tile: one_d,
+                        from: Seat::East
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::South,
+                        flower: Flower::Bamboo
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::South,
+                        flower: Flower::Chrysanthemum
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::South,
+                        flower: Flower::Orchid
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::South,
+                        flower: Flower::Plum
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::South,
+                        flower: Flower::Winter
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::South,
+                        flower: Flower::Autumn
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::South,
+                        flower: Flower::Summer
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::South,
+                        flower: Flower::Spring
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::Drew { by: Seat::South }
+                },
+            ]
+        );
+        let state = engine.state();
+        assert!(matches!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Tail
+            }
+        ));
+        // The triplet left South's hand and joined the face-up kong,
+        // East as its source; the claimed tile left East's river (the
+        // dealer's first-discard flag resets — the river is empty
+        // again).
+        assert_eq!(state.players[1].hand.get(one_d), 0);
+        assert_eq!(
+            state.players[1].melds,
+            vec![Meld {
+                kind: MeldKind::Kong { concealed: false },
+                tile: one_d,
+                source: Some(Seat::East),
+            }]
+        );
+        assert!(state.discards[0].is_empty());
+        assert!(!state.first_dealer_discard_seen);
+        // The replacement: 10 + 1 = 11 concealed tiles (one over the
+        // steady 10 of a kong seat — the 14 − 3·kong invariant), the
+        // rack holds all eight tail flowers, and the last tail draw
+        // was a kong replacement (D2).
+        assert_eq!(state.players[1].hand.len(), 11);
+        assert_eq!(
+            state.players[1].flowers,
+            vec![
+                Flower::Bamboo,
+                Flower::Chrysanthemum,
+                Flower::Orchid,
+                Flower::Plum,
+                Flower::Winter,
+                Flower::Autumn,
+                Flower::Summer,
+                Flower::Spring,
+            ]
+        );
+        assert_eq!(state.last_draw, Some((Seat::South, TurnSource::Tail)));
+        assert!(state.last_tail_draw_was_kong);
+
+        // South's following discard opens its own claims phase — East
+        // (2d×3) may kong it, and is offered so.
+        let events = engine
+            .apply(Command::Discard {
+                by: Seat::South,
+                tile: two_d,
+            })
+            .expect("the discard is legal in turn");
+        assert_eq!(events.len(), 1);
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+        assert_eq!(
+            engine.observe(Seat::East).my_claims,
+            vec![ClaimOption::Kong, ClaimOption::Pung, ClaimOption::Pass]
+        );
+        let mut ev = Vec::new();
+        pass_through_claims(&mut engine, &mut ev);
+        // Everyone passed: the discard stands, the turn advances to
+        // South's left (West) with a head draw.
+        assert!(matches!(
+            engine.state().phase,
+            Phase::InTurn {
+                seat: Seat::West,
+                source: TurnSource::Head
+            }
+        ));
+    }
+
+    /// T4.1.1 part 2 (AC-2): priority — a pending kong beats a
+    /// pending chow (FR-P2: win > kong > pung > chow). West (1d×3)
+    /// kongs East's 1d while South (East's left seat) chows it as
+    /// 1-2-3d: the kong resolves, the chow is void.
+    ///
+    /// (The other priority rows are structurally impossible on a
+    /// discard: a kong needs three of the kind and a pung two — three
+    /// plus two plus the discarder's copy is five of the four copies
+    /// that exist, so a kong and a pung can never be pending
+    /// together; a ron needs at least one copy in the winner's hand,
+    /// so a kong and a ron likewise; kong versus kong is the same
+    /// arithmetic. Chow is the only co-claimant, since its two tiles
+    /// are a different kind.)
+    #[test]
+    fn a_kong_beats_a_pending_chow() {
+        // East's 1d (his first kind): West holds the other three
+        // copies (swapped in from East's 3d); South (East's left
+        // seat) holds a 2d and a 3d — the 1-2-3d chow. North may not
+        // claim the 1d at all.
+        let wall = swapped_wall(&[(1, 10), (2, 11), (3, 8), (7, 9)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let two_d: TileKind = "2d".parse().expect("a tile name");
+        let three_d: TileKind = "3d".parse().expect("a tile name");
+        let events = engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        assert_eq!(events.len(), 1);
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+
+        // South offers only the chow (and pass); West offers the kong
+        // and the pung. Both must answer before resolution.
+        assert_eq!(
+            engine.observe(Seat::South).my_claims,
+            vec![
+                ClaimOption::Chow {
+                    run: [one_d, two_d, three_d]
+                },
+                ClaimOption::Pass
+            ]
+        );
+        assert_eq!(
+            engine.observe(Seat::West).my_claims,
+            vec![ClaimOption::Kong, ClaimOption::Pung, ClaimOption::Pass]
+        );
+
+        // South chows first; West kongs second — the kong must still
+        // win (priority, not arrival order, decides).
+        engine
+            .apply(Command::Chow {
+                by: Seat::South,
+                run: [one_d, two_d, three_d],
+            })
+            .expect("the chow is legal");
+        let events = engine
+            .apply(Command::Kong {
+                by: Seat::West,
+                kind: KongKind::Open,
+                tile: one_d,
+            })
+            .expect("the kong is legal");
+        assert_eq!(
+            events,
+            vec![
+                Event {
+                    seq: 2,
+                    kind: EventKind::Kong {
+                        by: Seat::West,
+                        tile: one_d,
+                        from: Seat::East
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::West,
+                        flower: Flower::Bamboo
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::West,
+                        flower: Flower::Chrysanthemum
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::West,
+                        flower: Flower::Orchid
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::West,
+                        flower: Flower::Plum
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::West,
+                        flower: Flower::Winter
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::West,
+                        flower: Flower::Autumn
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::West,
+                        flower: Flower::Summer
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::FlowerExposed {
+                        by: Seat::West,
+                        flower: Flower::Spring
+                    }
+                },
+                Event {
+                    seq: 2,
+                    kind: EventKind::Drew { by: Seat::West }
+                },
+            ]
+        );
+        let state = engine.state();
+        // West kongs: the meld, the triplet gone from its hand, the
+        // tail replacement, the claim turn. South's chow is void —
+        // its hand is unchanged (2d×3 and the 3d all still in).
+        assert!(matches!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::West,
+                source: TurnSource::Tail
+            }
+        ));
+        assert_eq!(
+            state.players[2].melds,
+            vec![Meld {
+                kind: MeldKind::Kong { concealed: false },
+                tile: one_d,
+                source: Some(Seat::East),
+            }]
+        );
+        assert_eq!(state.players[2].hand.get(one_d), 0);
+        assert_eq!(state.players[2].hand.len(), 11);
+        assert_eq!(state.players[1].hand.get(one_d), 0);
+        assert_eq!(state.players[1].hand.get(two_d), 3);
+        assert_eq!(state.players[1].hand.get(three_d), 1);
+        assert!(state.discards[0].is_empty());
+        assert!(state.players[2].flowers.len() == 8);
+    }
+
+    /// T4.1.1 part 2 (AC-3): an exposed pung disqualifies the kong
+    /// claim on that kind — the triplet is already face-up, so the
+    /// kind's remaining copy cannot complete another kong. South
+    /// pungs East's 1d; when East discards his second 1d two rounds
+    /// later, no claims phase opens: South holds none in hand (and no
+    /// other seat holds a 1d at all — the four copies are exhausted
+    /// by the pung and the discard).
+    #[test]
+    fn an_exposed_pung_disqualifies_the_kong_claim() {
+        // East: 1d×2, 2d×2, 5d×4, 9d×4, 4s, 5s. South: 1d×2, 2d×2,
+        // 6d×4, 1s×4, 4s. West and North are base.
+        let wall = swapped_wall(&[(1, 5), (2, 6)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        let claims = engine
+            .state()
+            .claims
+            .as_ref()
+            .expect("the claims phase carries its record");
+        assert!(claims.eligible[1].pung, "South may pung the 1d");
+        assert!(
+            !claims.eligible[1].kong,
+            "two in hand is a pung, not a kong"
+        );
+        engine
+            .apply(Command::Pung { by: Seat::South })
+            .expect("the pung is legal");
+
+        // South's turn: it discards a 2d (East, 2d×2, is pung-eligible
+        // and passes); West and North follow with their first kinds.
+        engine
+            .apply(Command::Discard {
+                by: Seat::South,
+                tile: first_kind_of(&engine, Seat::South),
+            })
+            .expect("the discard is legal in turn");
+        let mut ev = Vec::new();
+        pass_through_claims(&mut engine, &mut ev);
+        for _ in 0..2 {
+            let seat = in_turn(&engine);
+            engine
+                .apply(Command::Discard {
+                    by: seat,
+                    tile: first_kind_of(&engine, seat),
+                })
+                .expect("a discard is legal in turn");
+        }
+        // East's turn: his second 1d. South has an exposed pung and no
+        // 1d in hand; West and North hold no 1d at all. No seat may
+        // claim — the discard stands and the turn auto-advances to
+        // South (East's left), no claims phase.
+        assert_eq!(in_turn(&engine), Seat::East);
+        let events = engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        // No seat may claim — the discard stands and the turn
+        // auto-advances in the same step (the 1d stands in East's
+        // river; South draws a head tile).
+        assert_eq!(
+            events,
+            vec![
+                Event {
+                    seq: 6,
+                    kind: EventKind::Discard {
+                        by: Seat::East,
+                        tile: one_d
+                    }
+                },
+                Event {
+                    seq: 6,
+                    kind: EventKind::Drew { by: Seat::South }
+                },
+            ]
+        );
+        assert!(matches!(
+            engine.state().phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Head
+            }
+        ));
+        // The boat rule was never fed (no win was passed, no claim at
+        // all).
+        assert!(engine.state().passed_wins.iter().all(BTreeSet::is_empty));
+    }
+
+    /// T4.1.1 part 2 (AC-4): tsumo on a kong replacement — the
+    /// win-condition flags (FR-C3). South kongs East's 1d; the tail's
+    /// eight flowers are exposed and re-replaced, and the 9th tail
+    /// tile (5d, placed there by the fixture) completes South's hand:
+    /// 3-4-5d, 1-2-3s, a Red pung, and the S pair — the kong is the
+    /// fourth set. The tsumo scores SelfPick + WinOnKong + RedDragon,
+    /// plus AllFourSeasons and AllFourFlowers — the tail's eight
+    /// flowers are exactly the four seasons and the four bamboos, and
+    /// South exposed all of them as its replacement (7 faan), and the
+    /// tsumo split pays. `WinOnKong` is present because the winning
+    /// draw was a kong replacement (`on_kong_replacement` set, `on_flower_replacement`
+    /// clear — the replacement's flowers were exposed, not the
+    /// winning tile).
+    ///
+    /// The fixture is a sequential (not disjoint-pair) swap list, so
+    /// it is documented by its final layout: South's 13 tiles are the
+    /// winning hand minus the 5d (1d×3, 3d, 4d, Red×3, S×2, 1-2-3s);
+    /// East's first kind is the 1d; the tail's 9th position (135) is
+    /// the 5d; and no seat holds a 1d but East (1) and South (3).
+    const KONG_TSUMO_FIXTURE: [(usize, usize); 26] = [
+        (1, 49),
+        (2, 50),
+        (3, 51),
+        (4, 49),
+        (5, 50),
+        (6, 51),
+        (7, 9),
+        (9, 49),
+        (13, 50),
+        (17, 51),
+        (20, 50),
+        (21, 124),
+        (22, 125),
+        (23, 126),
+        (36, 112),
+        (37, 113),
+        (38, 113),
+        (39, 41),
+        (41, 49),
+        (45, 50),
+        (49, 50),
+        (51, 135),
+        (112, 124),
+        (113, 125),
+        (124, 126),
+        (125, 126),
+    ];
+
+    #[test]
+    fn a_tsumo_on_the_kong_replacement_scores_win_on_kong() {
+        let wall = swapped_wall(&KONG_TSUMO_FIXTURE);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+        // Only South may claim (the kong and the pung — its hand plus
+        // the 1d is not a win; no other seat holds a 1d).
+        assert_eq!(
+            engine.observe(Seat::South).my_claims,
+            vec![ClaimOption::Kong, ClaimOption::Pung, ClaimOption::Pass]
+        );
+        assert!(engine.observe(Seat::West).my_claims.is_empty());
+        assert!(engine.observe(Seat::North).my_claims.is_empty());
+
+        engine
+            .apply(Command::Kong {
+                by: Seat::South,
+                kind: KongKind::Open,
+                tile: one_d,
+            })
+            .expect("the kong is legal");
+        let state = engine.state();
+        assert!(matches!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Tail
+            }
+        ));
+        // The flag inputs (D2): the last tail draw was South's kong
+        // replacement — 11 concealed tiles (the 5d), after the eight
+        // tail flowers were exposed and re-replaced.
+        assert_eq!(state.last_draw, Some((Seat::South, TurnSource::Tail)));
+        assert!(state.last_tail_draw_was_kong);
+        assert_eq!(state.players[1].hand.len(), 11);
+        assert_eq!(state.players[1].flowers.len(), 8);
+
+        let events = engine
+            .apply(Command::Tsumo { by: Seat::South })
+            .expect("the tsumo is legal");
+        let Outcome::Win { winners, transfers } = terminal_win(&engine) else {
+            panic!("the kong replacement is a win")
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].winner, Seat::South);
+        assert_eq!(winners[0].total, 7);
+        assert_eq!(winners[0].points, Points::new(512));
+        let items = winners[0].items.clone();
+        assert_eq!(items.len(), 5);
+        assert!(items.contains(&(FanName::SelfPick, 1)));
+        assert!(
+            items.contains(&(FanName::WinOnKong, 1)),
+            "the win is on a kong replacement — the win-on-kong fan"
+        );
+        assert!(items.contains(&(FanName::RedDragon, 1)));
+        assert!(items.contains(&(FanName::AllFourSeasons, 2)));
+        assert!(items.contains(&(FanName::AllFourFlowers, 2)));
+        assert!(
+            !items.iter().any(|(name, _)| *name == FanName::NoFlowers),
+            "South exposed the tail's eight flowers — no no-flowers fan"
+        );
+        // The tsumo split at 7 faan (base 8 × spicy 128 ÷ 2 = 512
+        // quarter units): +192 points to South, −64 from each
+        // opponent.
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(-256),
+                Points::new(768),
+                Points::new(-256),
+                Points::new(-256)
+            ]
+        );
+    }
+
+    /// T4.1.1 part 2 (AC-5, D1): a kong replacement that exhausts the
+    /// tail ends the hand in an explicit draw — never a panic or a
+    /// `.expect`.
+    ///
+    /// The fixture: `dead_wall` 8 (the dead zone is the last eight
+    /// positions); the eight flowers sit at in-game positions 53–60,
+    /// so the first eight turns each draw a flower and take one tail
+    /// replacement (draining the tail from 143 to 136). The remaining
+    /// 75 head draws (61–135) then exhaust the live wall, and the
+    /// final discard — North's 9d, which East kongs with the 9d×3
+    /// swapped into his hand — finds the tail already empty (135 <
+    /// 136): the kong meld forms, and the hand ends in
+    /// `Terminal(Draw)`.
+    #[test]
+    fn a_kong_replacement_that_exhausts_the_tail_ends_in_a_draw() {
+        let rules = Ruleset {
+            dead_wall: 8,
+            ..Default::default()
+        };
+        let wall = swapped_wall(&[
+            (53, 136),
+            (54, 137),
+            (55, 138),
+            (56, 139),
+            (57, 140),
+            (58, 141),
+            (59, 142),
+            (60, 143),
+            (33, 44),
+            (34, 48),
+        ]);
+        let mut setup = labeled_setup();
+        setup.rules = rules;
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let nine_d: TileKind = "9d".parse().expect("a tile name");
+
+        // Everyone discards their first kind, keeping the 9d: East
+        // keeps its 9d×3 (the kong), North keeps its 9d for the final
+        // discard. The 84th discard (North's) finds the live wall
+        // empty.
+        let mut kong_events = Vec::new();
+        loop {
+            match engine.state().phase {
+                Phase::Terminal(_) => break,
+                _ => {
+                    let seat = in_turn(&engine);
+                    let tile = if seat == Seat::North && engine.state().wall.live_remaining() == 0 {
+                        nine_d
+                    } else {
+                        first_kind_other_than(&engine, seat, nine_d)
+                    };
+                    engine
+                        .apply(Command::Discard { by: seat, tile })
+                        .expect("a discard is legal in turn");
+                    if matches!(engine.state().phase, Phase::ClaimsOpen { .. }) {
+                        let claims = engine
+                            .state()
+                            .claims
+                            .as_ref()
+                            .expect("the claims phase carries its record");
+                        if claims.eligible[Seat::East.index()].kong {
+                            kong_events = engine
+                                .apply(Command::Kong {
+                                    by: Seat::East,
+                                    kind: KongKind::Open,
+                                    tile: nine_d,
+                                })
+                                .expect("the kong is legal");
+                        } else {
+                            let mut ev = Vec::new();
+                            pass_through_claims(&mut engine, &mut ev);
+                        }
+                    }
+                }
+            }
+        }
+        // The kong's step (seq 85 — the deal is seq 1, 84 discards
+        // follow): the `Kong` event, then the explicit terminal draw —
+        // the replacement hit the exhausted tail (D1).
+        assert_eq!(
+            kong_events,
+            vec![
+                Event {
+                    seq: 85,
+                    kind: EventKind::Kong {
+                        by: Seat::East,
+                        tile: nine_d,
+                        from: Seat::North
+                    },
+                },
+                Event {
+                    seq: 85,
+                    kind: EventKind::Terminal {
+                        outcome: Outcome::Draw
+                    }
+                },
+            ]
+        );
+        let state = engine.state();
+        assert!(matches!(state.phase, Phase::Terminal(Outcome::Draw)));
+        // The kong meld formed before the draw ended the hand, the
+        // triplet left East's hand, and the claimed 9d left North's
+        // river. The wall is fully exhausted: head 136, tail 135.
+        assert_eq!(
+            state.players[0].melds,
+            vec![Meld {
+                kind: MeldKind::Kong { concealed: false },
+                tile: nine_d,
+                source: Some(Seat::North),
+            }]
+        );
+        assert_eq!(state.players[0].hand.get(nine_d), 0);
+        assert_eq!(
+            state.discards[3].len(),
+            20,
+            "the claimed 9d left North's river"
+        );
+        assert_eq!(state.wall.head, 136);
+        assert_eq!(state.wall.tail, 135);
+        // A draw pays nothing: the scores are untouched.
+        assert!(state.players.iter().all(|p| p.score.quarter_points() == 0));
+    }
+
+    /// T4.1.1 part 2 (AC-6, D6): a pass on a kong-eligible (non-winning)
+    /// discard feeds the boat rule nothing — `passed_wins` is win-based
+    /// (FR-P5). South may kong East's 1d but passes: the pass records
+    /// no kind (a later same-kind ron by South would not be blocked),
+    /// and the discard stands.
+    #[test]
+    fn a_pass_on_a_kong_eligible_discard_feeds_no_boat_rule() {
+        let wall = swapped_wall(&[(1, 5), (2, 6), (3, 7)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("the discard is legal in turn");
+        assert!(
+            matches!(engine.state().phase, Phase::ClaimsOpen { .. }),
+            "South (1d×3) may claim the 1d"
+        );
+        engine
+            .apply(Command::Pass { by: Seat::South })
+            .expect("the pass is legal");
+        // South was the only eligible seat: the phase resolves on the
+        // pass — the 1d stands in East's river, and the turn advances
+        // to South (East's left) with a head draw.
+        let state = engine.state();
+        assert!(matches!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Head
+            }
+        ));
+        assert_eq!(state.discards[0].len(), 1);
+        assert_eq!(state.discards[0][0].kind(), one_d);
+        // The boat rule is untouched: the pass on a non-winning
+        // discard records no kind.
+        assert!(state.passed_wins.iter().all(BTreeSet::is_empty));
     }
 }

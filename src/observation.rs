@@ -38,8 +38,8 @@ use crate::tile::{Flower, TileId, TileKind, kind_index};
 /// A claim the observing seat may send right now (FR-C9): populated
 /// for the observing seat while a claims phase is open and the seat
 /// is eligible — one entry per available claim, in the order win,
-/// pung, chow runs (ascending), pass. Drives the client's claim
-/// buttons.
+/// kong, pung, chow runs (ascending), pass (the FR-P2 priority
+/// order). Drives the client's claim buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimOption {
     /// Claim a chow with this specific three-tile run (FR-C4).

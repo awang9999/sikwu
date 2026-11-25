@@ -12,8 +12,9 @@
 //! drawer's own [`Observation`](crate::observation::Observation).
 //! Public events — discards, flowers, terminal outcomes — carry their
 //! data for all seats (rivers, flower racks, and the terminal outcome
-//! are public information, FR-B3). Claim and meld events land with
-//! the claim and kong passes (T4.1.1, T4.2.1).
+//! are public information, FR-B3). The claim and open-kong events
+//! land with the claims core (T4.1.1); the in-turn and rob-kong
+//! events land with the kong pass (T4.2.1).
 //!
 //! Serde derives land at T6.1.1; the canonical serde names are
 //! snake_case and stable from that point on (task-level assumption
@@ -39,11 +40,11 @@ pub struct Event {
 /// What happened at one step (see the module docs for the visibility
 /// rules).
 ///
-/// Grows in later passes: the open-kong and rob-kong events (T4.2.1).
+/// Grows in later passes: the in-turn and rob-kong events (T4.2.1).
 /// The draw announcement (`Drew`) is emitted by the turn loop from
 /// T3.2.2. The ron claim itself rides the [`EventKind::Terminal`]
-/// outcome (a win is a terminal fact); the pung and chow claims are
-/// non-terminal and have their own events (T4.1.1).
+/// outcome (a win is a terminal fact); the pung, chow and open-kong
+/// claims are non-terminal and have their own events (T4.1.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EventKind {
@@ -106,6 +107,23 @@ pub enum EventKind {
         by: Seat,
         /// The three consecutive same-suit tiles of the claimed run.
         run: [TileKind; 3],
+        /// The seat whose discard was claimed.
+        from: Seat,
+    },
+    /// `by` claimed an open kong of `tile` on `from`'s discard
+    /// (public — the meld is face-up, T4.1.1 part 2). The kong
+    /// replacement draw is private and rides no event: when it is a
+    /// flower it announces as [`EventKind::FlowerExposed`], when it
+    /// settles it rides the following tile-less [`EventKind::Drew`],
+    /// and when the tail is exhausted the hand ends in a
+    /// [`EventKind::Terminal`] draw (D1). The claimed tile's kind and
+    /// its source seat are enough to reconstruct the meld (four of
+    /// `tile`, face-up, `from` as source).
+    Kong {
+        /// The seat that claimed the kong.
+        by: Seat,
+        /// The konged tile kind.
+        tile: TileKind,
         /// The seat whose discard was claimed.
         from: Seat,
     },
