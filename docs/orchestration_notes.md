@@ -35,8 +35,54 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: PAUSED at user request (2026-11-20) — Epic 3 CLOSED
-  (APPROVED, both reviewers), Epic 4 (claims and kongs) not yet started.
+- Current task: Epic 4 (claims and kongs) — STARTING (2026-11-24).
+  Pass plan: A = T4.1.1 (claims: ClaimsOpen, eligibility, priority,
+  multiple rons, boat rule, Pass bookkeeping, open kong from discard,
+  earthly/last_tile flags, FR-C8 claim-turn rejections, invariant
+  extension); B = T4.2.1 (kongs: concealed/added, RobKongClaims + rob,
+  orphans-rob-concealed-kong, double-kong, win-on-kong); C = T4.3.1
+  (ron-side finish: rob-kong payments both payer modes, liability-
+  never-on-ron, flag reset across begin_hand). Then domain → principal
+  review (sequential). Epic 4 exit: AC-2 (ron), AC-4, AC-5, AC-6
+  (remainder).
+  Orchestrator decisions recorded (local choices; domain reviewer may
+  flag at review):
+  - D1/Q12 RESOLVED: tail exhaustion during a kong replacement →
+    Terminal(Outcome::Draw) as an EXPLICIT outcome, never a panic/
+    .expect(). The dead_wall ≥ 8 bound stays: its proof covers the 8
+    flower replacements (k-th tail draw at tail = 144−k ≥ 136 while
+    head ≤ 144−dead ≤ 136). Kong replacements (9th+ tail draws) CAN
+    legitimately exhaust the tail: tail capacity at a draw is coupled to
+    the head (144 − head); worst case dead=14, head fully consumed at
+    130 → 14 tail slots, while a hand can demand 8 flowers + 16 kongs
+    (4 kongs × 4 players, FourKongs shape) = 24. So exhaustion is a
+    reachable legal state; the physical rule is the hand ends in a
+    draw. The bound's doc must be extended to say exactly this.
+  - D2/Q13 RESOLVED: keep TurnSource::Tail as the single replacement
+    source (flower OR kong); on_flower_replacement stays derived from
+    it (FR-K2: win on a kong OR flower replacement scores WinOnKong —
+    the flag name is a misnomer, the behavior is correct). Double-kong
+    gets a SEPARATE small state field (last tail draw was a kong
+    replacement), set on the kong replacement draw, read by tsumo
+    scoring for KongOnKong, cleared on the next non-kong transition.
+  - D3: T4.1.1 resolves the open kong from a discard FULLY (record the
+    kong meld, remove the 3 hand tiles + the discard from the river,
+    tail draw with exhaustion → Draw per D1, InTurn { claimant, Tail }).
+    T4.2.1's "kong-side bookkeeping" = the in-turn paths (concealed /
+    added), the RobKongClaims phase, FR-C8, the double-kong flag, and
+    the FaanContext field.
+  - D4: T4.1.1 extends the state invariants (principal N2):
+    !pending_last_discard ⇒ live wall empty; first_dealer_discard_seen
+    ⇒ dealer river non-empty; InTurn { Head|Tail } ⇒ last_draw ==
+    Some((seat, source)); plus claims-phase invariants (discard is in
+    the discarder's river, eligibility stored, answered ⊆ eligible).
+  - D5: T4.1.1 converts the TurnSource::Claim debug_assert canaries into
+    real rejections (principal N3 / FR-C8): Tsumo / Kong on a Claim
+    turn → WrongPhase; only Discard is legal on a Claim turn.
+  - D6 (boat rule, per task spec): the boat rule blocks only repeat
+    rons on the SAME KIND; a robbed kong (a different physical tile,
+    and not a discard claim) is not blocked by an earlier pass on that
+    kind.
   Epic 3 state: closed. Bar at close: 197 unit + 1 integration tests,
     clippy/fmt/doc clean, release bar green; first external dependency
     landed: thiserror 2 (NFR-6 allow-list).
@@ -73,10 +119,15 @@ answers from.
         draws beyond 8 — M4 must define the explicit tail-exhaustion
         outcome (physical rule: the hand ends in a draw) and the
         dead-wall bound may need raising; the .expect() must not
-        survive M4.
+        survive M4. RESOLVED by orchestrator decision D1 (2026-11-24):
+        exhaustion → explicit Terminal(Draw); the dead_wall ≥ 8 bound
+        stays, its doc extended.
       - Q13 (was Q-E3-2): on_flower_replacement is derived from
         TurnSource::Tail, which kong replacements will share — M4
-        needs a richer last-draw record.
+        needs a richer last-draw record. RESOLVED by orchestrator
+        decision D2 (2026-11-24): keep TurnSource::Tail unified
+        (FR-K2 wants WinOnKong for both); double-kong gets a separate
+        state field.
       - Q14 (was Q-E3-3, RESOLVED — orchestrator confirmed): a
         heavenly hand completed by a deal-pass flower replacement does
         not score WinOnKong (a deal pass is not a gameplay replacement;
@@ -170,8 +221,17 @@ answers from.
   - [Q9] (rules, implementer pass B, cycle 1) Default spicy table — Full or Half? Context: FR-R1 lists `spicy` as (Full|Half) with no default; the AC-2 worked example can't disambiguate (both tables agree through 4 faan). Assumption: Spicy::Full (primary table in the A1 reference; recorded in `Ruleset::spicy` docs + test).
   - [Q10] (rules, orchestrator, E1 review prep) OneLimitHand exactness policy: the /3 penalty split is inexact for standard stakes (cap 8192/3 at base 8). Design now enforces base % 12 == 0 via validate() rule 5 (exact-by-construction; standard stakes 8/16/32 must use PayCapToAll). Alternative if rejected: a documented rounding policy in the payout layer instead of a validate rule.
   - [Q11] (rules, orchestrator, E1 review prep) Confirm the DiscarderHalf (半銃) distribution as designed: ron → discarder pays half the stake, the other two pay quarters each (total = full stake), per FR-S5 / architecture §9.5. Alternative house reading: discarder pays half, others pay nothing (total = half stake).
-  - [Q12] (engine, E3 principal review, Epic 4 prep) Tail-exhaustion outcome for M4: kongs add tail draws beyond the 8 flower replacements, and begin_hand currently rejects dead_wall < 8 with the flower-only proof. M4 must (a) raise the bound for the kong-replacement demand (or size it per ruleset) and (b) define the explicit outcome when the tail stream is exhausted (physical rule: the hand ends in a draw) — the .expect() in the flower loop must not survive M4. (Strengthened from Q-E3-1.)
-  - [Q13] (engine, E3 domain review, Epic 4 prep) Distinguish flower vs kong replacements in the last-draw record: on_flower_replacement is currently derived from TurnSource::Tail, which kong replacements will share — M4 needs a richer last-draw record (extra TurnSource variant or a state field) so WinOnKong fires for both and the flags stay correct.
+  - [Q12] RESOLVED (orchestrator decision D1, 2026-11-24): tail
+    exhaustion during a kong replacement → Terminal(Outcome::Draw),
+    explicit, never .expect(); the dead_wall ≥ 8 bound stays (it
+    provably covers the 8 flower replacements) and its doc is extended
+    to record that kong replacements (9th+ tail draws) can legally
+    exhaust the tail (capacity 144 − head vs worst-case demand 24).
+  - [Q13] RESOLVED (orchestrator decision D2, 2026-11-24): TurnSource::Tail
+    stays the single replacement source (FR-K2 wants WinOnKong for both
+    flower and kong replacements); double-kong gets a separate state
+    field (last tail draw was a kong replacement) cleared on the next
+    non-kong transition.
 - Verdict history:
   - T0.1.1: APPROVED (cycle 1, principal only — no tiles/rules touched). 2
     nitpicks (crate-doc link, justfile bar completeness) closed by
