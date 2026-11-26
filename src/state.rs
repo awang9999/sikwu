@@ -25,7 +25,10 @@
 //! `GameState::invariant_violations`:
 //!
 //! - **tile conservation** (FR-B2): wall (live + dead) + hands +
-//!   rivers + meld tiles + exposed flowers = 144;
+//!   rivers + meld tiles + exposed flowers = 144 (+ one per extra
+//!   winner in a multi-winner ron, T4.1.1, and + one while an added
+//!   kong's fourth tile is pending in the rob phase — it is in no
+//!   hand, river, meld, or wall, T4.2.1 part 2);
 //! - **concealed hand sizes** (FR-B2, Conventions): each seat holds
 //!   `13 − 3 × (#melds)` concealed tiles, plus one more if it holds a
 //!   drawn tile — the in-turn seat with a draw (a `Deal`/`Head`/`Tail`
@@ -61,7 +64,11 @@
 //!   [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable)
 //!   — it is not a claimant; the other seats' `Pass`es are
 //!   bookkeeping, so there is no eligibility to check yet — the
-//!   rob-win eligibility lands in part 2).
+//!   rob-win eligibility lands in part 3). While an **added** kong's
+//!   phase is open (T4.2.1 part 2), the konger holds no copy of the
+//!   pending kind — the kind's four copies are the exposed pung's
+//!   three plus the pending fourth, so a copy in the hand is
+//!   corruption.
 //!
 //! Each invariant has a unit test that trips it on a crafted corrupt
 //! state (FR-E2; the `tests` module: `conservation_trips_when_a_tile_vanishes`,
@@ -204,26 +211,28 @@ pub struct Claims {
 /// in [`GameState`] exactly while the phase is
 /// [`Phase::RobKongClaims`] (the
 /// rob-kong-consistency invariant); the engine creates it when an
-/// in-turn kong is declared under
-/// `Ruleset::orphans_may_rob_concealed_kong` (part 1: the in-turn
-/// concealed kong — the added kong of part 2 shares the phase) and
-/// drops it when the phase resolves (every non-konger seat has
-/// passed).
+/// in-turn kong is declared (part 1: the concealed kong under
+/// `Ruleset::orphans_may_rob_concealed_kong`; part 2: the added kong,
+/// whose phase is always open — the flag does not gate it) and drops
+/// it when the phase resolves (every non-konger seat has passed).
+/// Which kong is pending — a concealed kong's four-in-hand or an
+/// added kong's fourth tile — lives on the phase itself
+/// ([`Phase::RobKongClaims::added`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RobKong {
     /// `true` for a seat that has answered the rob claim (a `Pass`;
-    /// part 2 adds the rob-win, which resolves the hand immediately).
+    /// part 3 adds the rob-win, which resolves the hand immediately).
     /// Only the three non-konger seats may answer — the konger's
     /// `Pass` is `ClaimUnavailable` (it is not a claimant), and the
     /// rob-kong-consistency invariant rejects a corrupted record in
     /// which the konger has.
     pub answered: [bool; 4],
-    /// `true` for a seat eligible to win on the kong (FR-K3, part 2):
+    /// `true` for a seat eligible to win on the kong (FR-K3, part 3):
     /// a standard hand on an added kong's added tile, or a
-    /// thirteen-orphans hand on a concealed kong's tile. Part 1 (this
-    /// pass) keeps every entry `false` — the eligibility and the
-    /// win-resolution path land with `Kong { Added }` in part 2; a
-    /// `Win` during the phase is therefore
+    /// thirteen-orphans hand on a concealed kong's tile. Parts 1–2
+    /// (this pass) keep every entry `false` — the eligibility and the
+    /// win-resolution path land in part 3; a `Win` during the phase
+    /// is therefore
     /// [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable)
     /// for every seat.
     pub eligible: [bool; 4],
@@ -318,6 +327,17 @@ pub struct GameState {
     /// The open rob-kong phase's bookkeeping (T4.2.1, FR-K3): `Some`
     /// exactly while the phase is [`Phase::RobKongClaims`].
     pub rob_kong: Option<RobKong>,
+    /// FR-K5 (T4.2.1 part 2): a double kong (kong-on-kong) is
+    /// pending — the most recent added kong was declared on a kong
+    /// replacement turn (its fourth tile came itself from a kong
+    /// replacement draw), and that replacement turn has neither been
+    /// won nor discarded yet. Set at the added-kong declaration (a
+    /// concealed kong never sets it — the double kong is scoped to
+    /// added kongs only, FR-K5), read by the tsumo path (a tsumo on
+    /// the added kong's replacement then scores `KongOnKong` instead
+    /// of `WinOnKong`), and cleared on the konger's next non-kong
+    /// transition (its discard).
+    pub double_kong_pending: bool,
 }
 
 /// An invariant the engine's state must satisfy (FR-E2).
@@ -354,8 +374,10 @@ pub(crate) enum InvariantViolation {
     ClaimsConsistency,
     /// The rob-kong phase's bookkeeping contradicts the state: the
     /// [`RobKong`] record exists outside `RobKongClaims` (or is
-    /// missing in it), or the konger has answered (it is not a
-    /// claimant) (T4.2.1).
+    /// missing in it), the konger has answered (it is not a
+    /// claimant), or an added kong's pending fourth tile is in the
+    /// konger's hand (it left the hand at the declaration,
+    /// T4.2.1 part 2).
     RobKongConsistency,
 }
 
@@ -381,7 +403,7 @@ impl fmt::Display for InvariantViolation {
             }
             Self::ClaimsConsistency => "claims bookkeeping contradicts the phase or the rivers",
             Self::RobKongConsistency => {
-                "rob-kong bookkeeping contradicts the phase, or the konger answered"
+                "rob-kong bookkeeping contradicts the phase, the konger answered, or the added kong's pending tile is in the hand"
             }
         })
     }
@@ -421,11 +443,16 @@ impl GameState {
             // The discard under claim is in the river, not a hand: no
             // seat holds a drawn tile (T4.1.1).
             Phase::ClaimsOpen { .. } => false,
-            // The konger's four kong tiles are still in its hand (the
-            // meld forms only when the phase resolves), so it holds
-            // its pre-kong 14-tile turn — like the discarder while a
-            // discard is under claim.
-            Phase::RobKongClaims { konger, .. } => seat == *konger,
+            // A concealed kong (`added: false`, part 1): the konger's
+            // four kong tiles are still in its hand (the meld forms
+            // only when the phase resolves), so it holds its pre-kong
+            // 14-tile turn — like the discarder while a discard is
+            // under claim. An added kong (`added: true`, part 2): the
+            // fourth tile already left the hand at the declaration
+            // (it is pending in the phase), and the exposed pung is
+            // already a meld, so the konger holds its steady-state
+            // count.
+            Phase::RobKongClaims { konger, added, .. } => seat == *konger && !added,
             Phase::Terminal(outcome) => match outcome {
                 Outcome::Win { winners, .. } => winners.iter().any(|w| w.winner == seat),
                 Outcome::FalseWin { by, .. } => *by == seat,
@@ -456,11 +483,18 @@ impl GameState {
             total += player.hand.len() + player.meld_tile_count() + player.flowers.len();
             total += self.discards[seat].len();
         }
-        let extra = match &self.phase {
-            Phase::Terminal(Outcome::Win { winners, .. }) => winners.len().saturating_sub(1),
-            _ => 0,
-        };
-        if total != 144 + extra {
+        // Signed: a multi-winner ron duplicates the winning tile
+        // (one per extra winner), while an added kong's pending
+        // fourth tile is in no hand, river, meld, or wall (T4.2.1
+        // part 2) — one short.
+        let mut extra = 0i32;
+        if let Phase::Terminal(Outcome::Win { winners, .. }) = &self.phase {
+            extra += winners.len() as i32 - 1; // at most four winners
+        }
+        if let Phase::RobKongClaims { added: true, .. } = &self.phase {
+            extra -= 1;
+        }
+        if total as i32 != 144 + extra {
             out.push(InvariantViolation::TileConservation);
         }
 
@@ -550,12 +584,22 @@ impl GameState {
         }
 
         // Rob-kong consistency (T4.2.1): the record accompanies the
-        // phase, and the konger has not answered (it is not a
-        // claimant — its `Pass` is rejected `ClaimUnavailable`, so a
-        // record in which it has is a corruption).
+        // phase, the konger has not answered (it is not a claimant —
+        // its `Pass` is rejected `ClaimUnavailable`, so a record in
+        // which it has is a corruption), and an added kong's pending
+        // fourth tile is not in the konger's hand (part 2: the
+        // declaration removed it — the kind's four copies are the
+        // exposed pung's three plus the pending fourth).
         let rob_kong_bad = match &self.phase {
-            Phase::RobKongClaims { konger, .. } => match &self.rob_kong {
-                Some(rob) => rob.answered[konger.index()],
+            Phase::RobKongClaims {
+                tile,
+                konger,
+                added,
+            } => match &self.rob_kong {
+                Some(rob) => {
+                    rob.answered[konger.index()]
+                        || (*added && self.players[konger.index()].hand.get(tile.kind()) > 0)
+                }
                 None => true,
             },
             _ => self.rob_kong.is_some(),
@@ -593,6 +637,7 @@ impl GameState {
 mod tests {
     use super::*;
     use crate::deal::deal;
+    use crate::meld::MeldKind;
     use crate::phase::Winner;
     use crate::tile::TileId;
     use crate::tile::TileKind;
@@ -630,6 +675,7 @@ mod tests {
             last_tail_draw_was_kong: false,
             claims: None,
             rob_kong: None,
+            double_kong_pending: false,
         }
     }
 
@@ -871,14 +917,15 @@ mod tests {
 
     /// The expected-size formula treats the konger's in-phase kong
     /// the same as the discarder's in-claims discard: while the phase
-    /// is open the kong tiles are still in the konger's hand, so the
-    /// konger holds its pre-kong 14-tile turn.
+    /// is open the concealed kong's four tiles are still in the
+    /// konger's hand, so the konger holds its pre-kong 14-tile turn.
     #[test]
     fn rob_kong_phase_keeps_the_konger_at_fourteen() {
         let mut state = valid_state();
         state.phase = Phase::RobKongClaims {
             tile: TileId(0),
             konger: Seat::East,
+            added: false,
         };
         state.rob_kong = Some(RobKong {
             answered: [false; 4],
@@ -915,6 +962,7 @@ mod tests {
         state.phase = Phase::RobKongClaims {
             tile: TileId(0),
             konger: Seat::East,
+            added: false,
         };
         assert!(
             state
@@ -929,6 +977,7 @@ mod tests {
         state.phase = Phase::RobKongClaims {
             tile: TileId(0),
             konger: Seat::East,
+            added: false,
         };
         let mut rob = RobKong {
             answered: [false; 4],
@@ -942,6 +991,73 @@ mod tests {
                 .contains(&InvariantViolation::RobKongConsistency),
             "the konger answering must trip: {:?}",
             state.invariant_violations()
+        );
+    }
+
+    /// Part 2 (added kong) bookkeeping while the rob phase is open:
+    /// the konger's exposed pung is already a meld, the fourth tile
+    /// is pending (in no hand), so the konger holds its steady-state
+    /// count, the tile conservation accounts for the pending tile,
+    /// and a copy of the pending kind in the konger's hand is
+    /// corruption.
+    #[test]
+    fn added_kong_pending_tile_is_bookkept_while_the_rob_phase_is_open() {
+        let five_d: TileKind = "5d".parse().expect("a tile name");
+        let mut state = valid_state();
+        // East: an exposed 5d pung (claimed from South) plus a
+        // 10-tile hand holding no 5d (the fourth 5d is pending in
+        // the phase).
+        state.players[Seat::East.index()].melds.push(Meld {
+            kind: MeldKind::Pung,
+            tile: five_d,
+            source: Some(Seat::South),
+        });
+        let mut hand = Hand::new();
+        for name in ["1d", "1d", "1d", "1d", "9d", "9d", "9d", "9d", "5s", "6s"] {
+            hand.add(name.parse().expect("a tile name"))
+                .expect("accepted");
+        }
+        state.players[Seat::East.index()].hand = hand;
+        state.phase = Phase::RobKongClaims {
+            tile: TileId(kind_index(five_d) as u16 * 4),
+            konger: Seat::East,
+            added: true,
+        };
+        state.rob_kong = Some(RobKong {
+            answered: [false; 4],
+            eligible: [false; 4],
+        });
+        assert_eq!(
+            state.invariant_violations(),
+            Vec::<InvariantViolation>::new(),
+            "a healthy added-kong rob phase (the pending fourth tile
+            accounted for, the pung already a meld) must be clean: {:?}",
+            state.invariant_violations()
+        );
+        assert_eq!(
+            state.expected_concealed(Seat::East),
+            10,
+            "the konger holds its steady-state count (13 − 3 for the
+            pung meld — no +1: the fourth tile is out of the hand)"
+        );
+
+        // A copy of the pending kind in the konger's hand is
+        // corruption: the kind's four copies are the pung's three
+        // plus the pending fourth.
+        state.players[Seat::East.index()]
+            .hand
+            .add(five_d)
+            .expect("a non-flower is accepted");
+        let violations = state.invariant_violations();
+        assert!(
+            violations.contains(&InvariantViolation::RobKongConsistency),
+            "a pending tile in the konger's hand must trip: {:?}",
+            violations
+        );
+        assert!(
+            violations.contains(&InvariantViolation::TileConservation),
+            "the duplicated tile must break conservation too: {:?}",
+            violations
         );
     }
 

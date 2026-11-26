@@ -17,17 +17,20 @@
 //! claim and its tail replacement, T4.1.1 part 2), or to the next
 //! turn's auto-draw.
 //!
-//! **Staging (Epic 4, T4.2.1):** `RobKongClaims { tile, konger }` is
-//! live (part 1) — an in-turn concealed kong declared under
-//! `Ruleset::orphans_may_rob_concealed_kong` (FR-R1) enters it, and
-//! the other three seats must each `Pass` before the kong forms and
-//! the replacement draw happens. The rob **win** path (the other
-//! three may ron the konged tile — a standard hand on an added kong's
-//! added tile, or a thirteen-orphans hand on a concealed kong's tile,
-//! FR-K3) and the in-turn `Kong { Added }` declaration land in
-//! **T4.2.1 part 2** (a `Kong { Added }` command is rejected with
-//! [`CommandError::WrongPhase`](crate::engine::CommandError::WrongPhase)
-//! until then; the `Kong` `Open` claim is live — T4.1.1 part 2).
+//! **Staging (Epic 4, T4.2.1):** `RobKongClaims { tile, konger,
+//! added }` is live (parts 1–2) — an in-turn concealed kong declared
+//! under `Ruleset::orphans_may_rob_concealed_kong` (FR-R1, `added:
+//! false`) or an in-turn added kong (T4.2.1 part 2, `added: true` —
+//! the rob phase is always open for an added kong, the flag does not
+//! gate it) enters it, and the other three seats must each `Pass`
+//! before the kong forms and the replacement draw happens (this pass
+//! is pass-only). The rob **win** path (the other three may ron the
+//! konged tile — a standard hand on an added kong's added tile, or a
+//! thirteen-orphans hand on a concealed kong's tile, FR-K3) lands in
+//! **T4.2.1 part 3** (a `Win` during the phase is
+//! [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable)
+//! for every seat until then; the `Kong` `Open` claim is live —
+//! T4.1.1 part 2).
 
 use crate::hand::Seat;
 use crate::scoring::fans::FanName;
@@ -138,24 +141,36 @@ pub enum Phase {
         from: Seat,
     },
     /// A kong is under rob claim (T4.2.1, FR-K3): `konger` declared
-    /// a kong of `tile` (the in-turn concealed kong of part 1 — the
-    /// added kong of part 2 shares the phase) and the other three
-    /// seats must each answer (`Pass` in part 1; part 2 adds `Win`
-    /// for an eligible seat, which resolves the hand immediately) —
-    /// a successful pass-all forms the kong and draws its tail
+    /// a kong of `tile` — the in-turn concealed kong (part 1,
+    /// `added: false`) or the in-turn added kong (part 2,
+    /// `added: true`) — and the other three seats must each answer
+    /// (`Pass` in this pass; the rob `Win` for an eligible seat,
+    /// which resolves the hand immediately, lands in part 3). A
+    /// successful pass-all forms the kong and draws its tail
     /// replacement, ending in `InTurn { konger, Tail }`. The per-seat
     /// answer and eligibility bookkeeping is engine-internal in
     /// [`GameState::rob_kong`](crate::state::GameState::rob_kong);
     /// `tile` is the canonical base ID of the konged kind (the
     /// kind's copies are interchangeable). While this phase is open
-    /// the four kong tiles are still in `konger`'s hand — the meld is
-    /// not formed until the phase resolves.
+    /// the kong is not formed yet: a concealed kong's four tiles are
+    /// still in `konger`'s hand; an added kong's fourth tile is
+    /// **pending** (it left the hand at the declaration and sits in
+    /// the phase, not in any hand, river, or wall — the `state`
+    /// module's invariants account for it), and the exposed pung is
+    /// upgraded to the face-up kong at the resolution.
     RobKongClaims {
         /// The tile the kong is of (the canonical base ID of the
         /// konged kind).
         tile: TileId,
         /// The seat that declared the kong.
         konger: Seat,
+        /// `true` for an added kong (T4.2.1 part 2): the pending
+        /// tile is the kind's fourth copy (out of the konger's
+        /// hand), and the konged kind is face-up (public —
+        /// [`PhasePublic::RobKongClaims::tile`] carries it). `false`
+        /// (part 1): a concealed kong — the four tiles stay in the
+        /// hand, and the kind is private (FR-K4).
+        added: bool,
     },
     /// The hand has ended with `outcome`.
     Terminal(Outcome),
@@ -222,13 +237,17 @@ impl PhasePublic {
                 discard: *discard,
                 from: *from,
             },
-            // Part 1: only the concealed kong reaches the rob phase,
-            // and its kind is private (FR-K4, §11) — `None`. Part 2
-            // projects the added kong's tile as `Some` (the pung is
-            // face-up, the kind is public).
-            Phase::RobKongClaims { konger, .. } => Self::RobKongClaims {
+            // A concealed kong's kind is private (FR-K4, §11) —
+            // `None` (the konger knows it; the other seats do not).
+            // An added kong's fourth tile is face-up (T4.2.1 part 2)
+            // — `Some`: the pung it joins is public information.
+            Phase::RobKongClaims {
+                tile,
+                konger,
+                added,
+            } => Self::RobKongClaims {
                 konger: *konger,
-                tile: None,
+                tile: (*added).then_some(tile.kind()),
             },
             Phase::Terminal(outcome) => Self::Terminal(outcome.clone()),
         }
@@ -275,17 +294,30 @@ mod tests {
         );
 
         // The rob phase: the konger is public, the concealed kong's
-        // kind is not (part 1 — part 2 projects the added kong's tile
-        // as `Some`).
+        // kind is not (FR-K4), and the added kong's kind is
+        // face-up (T4.2.1 part 2).
         let rob = Phase::RobKongClaims {
             tile: TileId(7),
             konger: Seat::South,
+            added: false,
         };
         assert_eq!(
             PhasePublic::from_phase(&rob),
             PhasePublic::RobKongClaims {
                 konger: Seat::South,
                 tile: None,
+            }
+        );
+        let added_rob = Phase::RobKongClaims {
+            tile: TileId(7),
+            konger: Seat::South,
+            added: true,
+        };
+        assert_eq!(
+            PhasePublic::from_phase(&added_rob),
+            PhasePublic::RobKongClaims {
+                konger: Seat::South,
+                tile: Some(TileId(7).kind()),
             }
         );
 

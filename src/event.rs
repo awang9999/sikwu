@@ -17,7 +17,9 @@
 //! landed with the kong pass (T4.2.1 part 1) — the `ConcealedKong`
 //! event carries no tile, because the konged kind is private to the
 //! konger (FR-K4): the other seats see only that a concealed kong
-//! was declared, and by whom.
+//! was declared, and by whom. The added-kong event (T4.2.1 part 2)
+//! carries the tile: an added kong is face-up (the fourth tile joins
+//! an exposed pung), so the konged kind is public information.
 //!
 //! Serde derives land at T6.1.1; the canonical serde names are
 //! snake_case and stable from that point on (task-level assumption
@@ -43,13 +45,13 @@ pub struct Event {
 /// What happened at one step (see the module docs for the visibility
 /// rules).
 ///
-/// Grows in later passes: the in-turn `Kong { Added }` and the rob-win
-/// events land with T4.2.1 part 2. The draw announcement (`Drew`) is
-/// emitted by the turn loop from T3.2.2. The ron claim itself rides
-/// the [`EventKind::Terminal`] outcome (a win is a terminal fact); the
-/// pung, chow and open-kong claims are non-terminal and have their own
-/// events (T4.1.1); the in-turn concealed kong is non-terminal and has
-/// its own event (T4.2.1 part 1).
+/// Grows in later passes: the rob-win event lands with T4.2.1 part 3.
+/// The draw announcement (`Drew`) is emitted by the turn loop from
+/// T3.2.2. The ron claim itself rides the [`EventKind::Terminal`]
+/// outcome (a win is a terminal fact); the pung, chow and open-kong
+/// claims are non-terminal and have their own events (T4.1.1); the
+/// in-turn kongs are non-terminal and have their own events (the
+/// `ConcealedKong`, T4.2.1 part 1; the `AddedKong`, T4.2.1 part 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EventKind {
@@ -142,7 +144,7 @@ pub enum EventKind {
     /// leaking it. The four tiles leave `by`'s hand when the kong
     /// forms — immediately (the house forbids robbing, FR-R1), or
     /// after the other three seats each pass in `RobKongClaims` (the
-    /// rob `Win` lands in T4.2.1 part 2) — followed by the tail
+    /// rob `Win` lands in T4.2.1 part 3) — followed by the tail
     /// replacement, which rides no event (a
     /// [`EventKind::FlowerExposed`] chain and the tile-less
     /// [`EventKind::Drew`], or the [`EventKind::Terminal`] draw when
@@ -150,5 +152,27 @@ pub enum EventKind {
     ConcealedKong {
         /// The seat that declared the kong.
         by: Seat,
+    },
+    /// `by` declared an in-turn added kong of `tile` (T4.2.1 part 2,
+    /// FR-K1): `by` holds an exposed pung of the kind and a fourth
+    /// copy in its concealed hand, and declared the kong on its own
+    /// turn (never on a claimed turn, FR-C8). **The tile is public**
+    /// (unlike the concealed kong, FR-K4): an added kong is face-up —
+    /// the fourth tile joins the exposed pung, and the konged kind is
+    /// visible to every seat. The fourth tile leaves `by`'s hand when
+    /// the declaration is applied (it is pending in the phase); the
+    /// pung is upgraded to the face-up kong — absorbing the pending
+    /// tile — when the other three seats each pass in
+    /// `RobKongClaims` (pass-only in this pass — the rob `Win` lands
+    /// in T4.2.1 part 3), followed by the tail replacement, which
+    /// rides no event (a [`EventKind::FlowerExposed`] chain and the
+    /// tile-less [`EventKind::Drew`], or the [`EventKind::Terminal`]
+    /// draw when the tail is exhausted, D1 — like the other kongs).
+    AddedKong {
+        /// The seat that declared the kong.
+        by: Seat,
+        /// The konged tile kind (the kind of the exposed pung and of
+        /// the pending fourth tile).
+        tile: TileKind,
     },
 }
