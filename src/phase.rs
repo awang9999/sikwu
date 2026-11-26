@@ -15,18 +15,24 @@
 //! resolves to a claimant's `InTurn { Claim }` (a pung or chow
 //! claimant), to a kong claimant's `InTurn { Tail }` (an open-kong
 //! claim and its tail replacement, T4.1.1 part 2), or to the next
-//! turn's auto-draw. `RobKongClaims { tile, konger }` (the other
-//! three may ron an added kong) still lands in **T4.2.1**, and the
-//! in-turn kongs with it (a `Kong` `Concealed`/`Added` command is
-//! rejected with
+//! turn's auto-draw.
+//!
+//! **Staging (Epic 4, T4.2.1):** `RobKongClaims { tile, konger }` is
+//! live (part 1) — an in-turn concealed kong declared under
+//! `Ruleset::orphans_may_rob_concealed_kong` (FR-R1) enters it, and
+//! the other three seats must each `Pass` before the kong forms and
+//! the replacement draw happens. The rob **win** path (the other
+//! three may ron the konged tile — a standard hand on an added kong's
+//! added tile, or a thirteen-orphans hand on a concealed kong's tile,
+//! FR-K3) and the in-turn `Kong { Added }` declaration land in
+//! **T4.2.1 part 2** (a `Kong { Added }` command is rejected with
 //! [`CommandError::WrongPhase`](crate::engine::CommandError::WrongPhase)
 //! until then; the `Kong` `Open` claim is live — T4.1.1 part 2).
-//! No `Command`/serde shape changes when that flips.
 
 use crate::hand::Seat;
 use crate::scoring::fans::FanName;
 use crate::scoring::payout::Points;
-use crate::tile::TileId;
+use crate::tile::{TileId, TileKind};
 
 /// Why the in-turn seat holds the action (architecture §5, FR-L1–L2).
 ///
@@ -108,9 +114,6 @@ pub enum Outcome {
 /// `InTurn` variant holds a single seat and `Terminal` holds none, so
 /// the property is structural (the `state` module's invariant checks
 /// document this).
-///
-/// `RobKongClaims { tile: TileId, konger: Seat }` is added here in
-/// T4.2.1 — see the module docs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Phase {
@@ -134,6 +137,26 @@ pub enum Phase {
         /// The seat that discarded it.
         from: Seat,
     },
+    /// A kong is under rob claim (T4.2.1, FR-K3): `konger` declared
+    /// a kong of `tile` (the in-turn concealed kong of part 1 — the
+    /// added kong of part 2 shares the phase) and the other three
+    /// seats must each answer (`Pass` in part 1; part 2 adds `Win`
+    /// for an eligible seat, which resolves the hand immediately) —
+    /// a successful pass-all forms the kong and draws its tail
+    /// replacement, ending in `InTurn { konger, Tail }`. The per-seat
+    /// answer and eligibility bookkeeping is engine-internal in
+    /// [`GameState::rob_kong`](crate::state::GameState::rob_kong);
+    /// `tile` is the canonical base ID of the konged kind (the
+    /// kind's copies are interchangeable). While this phase is open
+    /// the four kong tiles are still in `konger`'s hand — the meld is
+    /// not formed until the phase resolves.
+    RobKongClaims {
+        /// The tile the kong is of (the canonical base ID of the
+        /// konged kind).
+        tile: TileId,
+        /// The seat that declared the kong.
+        konger: Seat,
+    },
     /// The hand has ended with `outcome`.
     Terminal(Outcome),
 }
@@ -143,8 +166,10 @@ pub enum Phase {
 ///
 /// A public projection of [`Phase`]: `ClaimsOpen` is projected 1:1
 /// (the per-seat eligibility stays engine-internal), and
-/// `RobKongClaims` lands here in T4.2.1 in the same pass it lands on
-/// [`Phase`]. This type is what
+/// `RobKongClaims` drops the engine-internal bookkeeping, keeping
+/// only the konger and — `Some` for a face-up kong (the added kong,
+/// T4.2.1 part 2), `None` for a concealed kong (FR-K4/§11: the
+/// konged kind is private to the konger until the terminal reveal). This type is what
 /// [`Engine::observe`](crate::engine::Engine::observe) exposes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -165,6 +190,20 @@ pub enum PhasePublic {
         /// The seat that discarded it.
         from: Seat,
     },
+    /// A kong is under rob claim (T4.2.1, FR-K3): `konger` declared
+    /// the kong and the other three seats must answer before it forms
+    /// (part 1: `Pass` only — part 2 adds `Win` for an eligible seat).
+    /// The phase is public (that a kong was declared and by whom);
+    /// the konged kind is `Some` only for a face-up kong (part 2) —
+    /// a concealed kong's kind stays private (FR-K4, §11).
+    RobKongClaims {
+        /// The seat that declared the kong.
+        konger: Seat,
+        /// The konged tile kind — `Some` for a face-up kong (T4.2.1
+        /// part 2), `None` for a concealed kong (part 1: the only
+        /// producer, and the kind is hidden).
+        tile: Option<TileKind>,
+    },
     /// The hand has ended with `outcome`.
     Terminal(Outcome),
 }
@@ -182,6 +221,14 @@ impl PhasePublic {
             Phase::ClaimsOpen { discard, from } => Self::ClaimsOpen {
                 discard: *discard,
                 from: *from,
+            },
+            // Part 1: only the concealed kong reaches the rob phase,
+            // and its kind is private (FR-K4, §11) — `None`. Part 2
+            // projects the added kong's tile as `Some` (the pung is
+            // face-up, the kind is public).
+            Phase::RobKongClaims { konger, .. } => Self::RobKongClaims {
+                konger: *konger,
+                tile: None,
             },
             Phase::Terminal(outcome) => Self::Terminal(outcome.clone()),
         }
@@ -224,6 +271,21 @@ mod tests {
             PhasePublic::ClaimsOpen {
                 discard: TileId(7),
                 from: Seat::East,
+            }
+        );
+
+        // The rob phase: the konger is public, the concealed kong's
+        // kind is not (part 1 — part 2 projects the added kong's tile
+        // as `Some`).
+        let rob = Phase::RobKongClaims {
+            tile: TileId(7),
+            konger: Seat::South,
+        };
+        assert_eq!(
+            PhasePublic::from_phase(&rob),
+            PhasePublic::RobKongClaims {
+                konger: Seat::South,
+                tile: None,
             }
         );
 

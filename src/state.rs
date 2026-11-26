@@ -4,7 +4,8 @@
 //! [`GameState`] is everything a hand holds: the rules, the winds, the
 //! four players (concealed hand, exposed melds, exposed flowers,
 //! score), the wall, the four rivers, the current [`Phase`], the open
-//! claims phase's bookkeeping ([`Claims`], T4.1.1), and the
+//! claims phase's bookkeeping ([`Claims`], T4.1.1) and the open
+//! rob-kong phase's bookkeeping ([`RobKong`], T4.2.1), and the
 //! bookkeeping the turn loop, the boat rule, and the win-condition
 //! flags need (lap counter, passed-win kinds, monotonic step sequence,
 //! last draw and its replacement kind, dealer-discard count). The engine
@@ -53,14 +54,21 @@
 //! - **claims consistency** (T4.1.1): the [`Claims`] record exists
 //!   exactly while the phase is `ClaimsOpen`, the discard under claim
 //!   is in the discarder's river, and every seat that answered (or
-//!   holds a pending claim) was eligible.
+//!   holds a pending claim) was eligible;
+//! - **rob-kong consistency** (T4.2.1): the [`RobKong`] record exists
+//!   exactly while the phase is `RobKongClaims`, and the konger has
+//!   not answered (the konger's `Pass` is rejected with
+//!   [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable)
+//!   — it is not a claimant; the other seats' `Pass`es are
+//!   bookkeeping, so there is no eligibility to check yet — the
+//!   rob-win eligibility lands in part 2).
 //!
 //! Each invariant has a unit test that trips it on a crafted corrupt
 //! state (FR-E2; the `tests` module: `conservation_trips_when_a_tile_vanishes`,
 //! `a_second_seat_with_14_tiles_trips_hand_sizes`,
 //! `wall_pointer_corruption_trips`, `deal_turn_with_a_recorded_draw_trips`,
 //! `head_tail_turn_without_its_draw_trips`,
-//! `claims_corruption_trips`).
+//! `claims_corruption_trips`, `rob_kong_corruption_trips`).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -192,6 +200,35 @@ pub struct Claims {
     pub pending: [Option<Command>; 4],
 }
 
+/// The bookkeeping for an open rob-kong phase (T4.2.1, FR-K3). Lives
+/// in [`GameState`] exactly while the phase is
+/// [`Phase::RobKongClaims`] (the
+/// rob-kong-consistency invariant); the engine creates it when an
+/// in-turn kong is declared under
+/// `Ruleset::orphans_may_rob_concealed_kong` (part 1: the in-turn
+/// concealed kong — the added kong of part 2 shares the phase) and
+/// drops it when the phase resolves (every non-konger seat has
+/// passed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RobKong {
+    /// `true` for a seat that has answered the rob claim (a `Pass`;
+    /// part 2 adds the rob-win, which resolves the hand immediately).
+    /// Only the three non-konger seats may answer — the konger's
+    /// `Pass` is `ClaimUnavailable` (it is not a claimant), and the
+    /// rob-kong-consistency invariant rejects a corrupted record in
+    /// which the konger has.
+    pub answered: [bool; 4],
+    /// `true` for a seat eligible to win on the kong (FR-K3, part 2):
+    /// a standard hand on an added kong's added tile, or a
+    /// thirteen-orphans hand on a concealed kong's tile. Part 1 (this
+    /// pass) keeps every entry `false` — the eligibility and the
+    /// win-resolution path land with `Kong { Added }` in part 2; a
+    /// `Win` during the phase is therefore
+    /// [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable)
+    /// for every seat.
+    pub eligible: [bool; 4],
+}
+
 impl Claims {
     /// Whether any seat may claim the discard (the phase waits for
     /// answers only when this is true — a discard no seat may claim
@@ -278,6 +315,9 @@ pub struct GameState {
     /// The open claims phase's bookkeeping (T4.1.1, FR-P1): `Some`
     /// exactly while the phase is [`Phase::ClaimsOpen`].
     pub claims: Option<Claims>,
+    /// The open rob-kong phase's bookkeeping (T4.2.1, FR-K3): `Some`
+    /// exactly while the phase is [`Phase::RobKongClaims`].
+    pub rob_kong: Option<RobKong>,
 }
 
 /// An invariant the engine's state must satisfy (FR-E2).
@@ -312,6 +352,11 @@ pub(crate) enum InvariantViolation {
     /// river, or a seat that answered (or holds a pending claim) was
     /// not eligible (T4.1.1).
     ClaimsConsistency,
+    /// The rob-kong phase's bookkeeping contradicts the state: the
+    /// [`RobKong`] record exists outside `RobKongClaims` (or is
+    /// missing in it), or the konger has answered (it is not a
+    /// claimant) (T4.2.1).
+    RobKongConsistency,
 }
 
 impl fmt::Display for InvariantViolation {
@@ -335,6 +380,9 @@ impl fmt::Display for InvariantViolation {
                 "first-dealer-discard flag set with an empty dealer river"
             }
             Self::ClaimsConsistency => "claims bookkeeping contradicts the phase or the rivers",
+            Self::RobKongConsistency => {
+                "rob-kong bookkeeping contradicts the phase, or the konger answered"
+            }
         })
     }
 }
@@ -373,6 +421,11 @@ impl GameState {
             // The discard under claim is in the river, not a hand: no
             // seat holds a drawn tile (T4.1.1).
             Phase::ClaimsOpen { .. } => false,
+            // The konger's four kong tiles are still in its hand (the
+            // meld forms only when the phase resolves), so it holds
+            // its pre-kong 14-tile turn — like the discarder while a
+            // discard is under claim.
+            Phase::RobKongClaims { konger, .. } => seat == *konger,
             Phase::Terminal(outcome) => match outcome {
                 Outcome::Win { winners, .. } => winners.iter().any(|w| w.winner == seat),
                 Outcome::FalseWin { by, .. } => *by == seat,
@@ -496,6 +549,21 @@ impl GameState {
             out.push(InvariantViolation::ClaimsConsistency);
         }
 
+        // Rob-kong consistency (T4.2.1): the record accompanies the
+        // phase, and the konger has not answered (it is not a
+        // claimant — its `Pass` is rejected `ClaimUnavailable`, so a
+        // record in which it has is a corruption).
+        let rob_kong_bad = match &self.phase {
+            Phase::RobKongClaims { konger, .. } => match &self.rob_kong {
+                Some(rob) => rob.answered[konger.index()],
+                None => true,
+            },
+            _ => self.rob_kong.is_some(),
+        };
+        if rob_kong_bad {
+            out.push(InvariantViolation::RobKongConsistency);
+        }
+
         out
     }
 
@@ -561,6 +629,7 @@ mod tests {
             last_draw: None,
             last_tail_draw_was_kong: false,
             claims: None,
+            rob_kong: None,
         }
     }
 
@@ -796,6 +865,82 @@ mod tests {
                 .invariant_violations()
                 .contains(&InvariantViolation::ClaimsConsistency),
             "an answered but ineligible seat must trip: {:?}",
+            state.invariant_violations()
+        );
+    }
+
+    /// The expected-size formula treats the konger's in-phase kong
+    /// the same as the discarder's in-claims discard: while the phase
+    /// is open the kong tiles are still in the konger's hand, so the
+    /// konger holds its pre-kong 14-tile turn.
+    #[test]
+    fn rob_kong_phase_keeps_the_konger_at_fourteen() {
+        let mut state = valid_state();
+        state.phase = Phase::RobKongClaims {
+            tile: TileId(0),
+            konger: Seat::East,
+        };
+        state.rob_kong = Some(RobKong {
+            answered: [false; 4],
+            eligible: [false; 4],
+        });
+        assert_eq!(
+            state.invariant_violations(),
+            Vec::<InvariantViolation>::new(),
+            "the konger still holds its 14-tile turn while the phase is open"
+        );
+    }
+
+    /// FR-E2 trip test: rob-kong consistency — the record exists
+    /// outside `RobKongClaims`, the phase exists without the record,
+    /// and the konger has answered (T4.2.1).
+    #[test]
+    fn rob_kong_corruption_trips() {
+        // The record exists while the phase is not `RobKongClaims`.
+        let mut state = valid_state();
+        state.rob_kong = Some(RobKong {
+            answered: [false; 4],
+            eligible: [false; 4],
+        });
+        assert!(
+            state
+                .invariant_violations()
+                .contains(&InvariantViolation::RobKongConsistency),
+            "a rob-kong record outside the rob phase must trip: {:?}",
+            state.invariant_violations()
+        );
+
+        // The phase exists without the record.
+        let mut state = valid_state();
+        state.phase = Phase::RobKongClaims {
+            tile: TileId(0),
+            konger: Seat::East,
+        };
+        assert!(
+            state
+                .invariant_violations()
+                .contains(&InvariantViolation::RobKongConsistency),
+            "the rob phase without its record must trip: {:?}",
+            state.invariant_violations()
+        );
+
+        // In the phase: the konger has answered.
+        let mut state = valid_state();
+        state.phase = Phase::RobKongClaims {
+            tile: TileId(0),
+            konger: Seat::East,
+        };
+        let mut rob = RobKong {
+            answered: [false; 4],
+            eligible: [false; 4],
+        };
+        rob.answered[Seat::East.index()] = true;
+        state.rob_kong = Some(rob);
+        assert!(
+            state
+                .invariant_violations()
+                .contains(&InvariantViolation::RobKongConsistency),
+            "the konger answering must trip: {:?}",
             state.invariant_violations()
         );
     }
