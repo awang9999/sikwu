@@ -37,8 +37,17 @@ answers from.
 
 - Current task: Epic 4 (claims and kongs) — T4.1.1 COMPLETE; B1
   (830e733) and B2 (6889702, T4.2.1 part 2) LANDED 2026-11-26;
-  B3 (T4.2.1 part 3, the rob WIN path) launching next (user
-  pre-authorized B2 → B3).
+  B3 (T4.2.1 part 3, the rob WIN path) FAILED once (32m, context
+  overflow, nothing written — clean tree at B2 state) and the
+  pipeline is PAUSED at user request (computer restart). Resume:
+  restart llama-server, verify n_ctx_slot (~201k; if < ~180k restart
+  again), COMPACT THE PARENT FIRST (it was 133k at the failed launch
+  — the largest parent of any run), then relaunch B3 with the same
+  brief (it is the biggest brief so far — if it overflows again,
+  split into B3a = rob of an ADDED kong [eligibility, D7/D8
+  resolution, both payer modes, cancellation, tests] and B3b =
+  orphans-rob of a CONCEALED kong [orphans-only eligibility, the win
+  reveal, flag-off pins] + the legality/no-boat-rule matrix).
   A1 = T4.1.1 part 1 (ClaimsOpen phase, eligibility
   ron/pung/chow, collect-then-commit, priority, multiple rons,
   boat rule, Pass bookkeeping, chow/pung hand-off, ron outcomes with
@@ -163,6 +172,19 @@ answers from.
   = SelfPick + WinOnKong + one dragon = 3. Orchestrator independently
   re-ran the full bar: 237+1 debug/release, clippy 0, fmt, doc, demo
   — all green.
+  NOTE (2026-11-26): B3 implementer DIED at 32m07s on "Context size
+  has been exceeded" (auto-retry exhausted) — the FOURTH such
+  failure, and the first to leave nothing: clean tree, no uncommitted
+  work (verified; tests green at 237+1, B2 state). Session: /home/
+  zander/.pi/agent/sessions/--home-zander-Desktop-everything-
+  projects-sikwu--/2026-11-26T08-49-16-519Z_abec1c04-6f6c36ca-
+  0f6f9397-436e.jsonl. Likely causes: the parent was 133k at launch
+  (largest of any run) AND B3's brief is the biggest yet (D7/D8
+  multi-rob machinery + orphans eligibility + 9+ hard wall
+  fixtures). Mitigations recorded: compact parent before relaunch;
+  fall back to the B3a/B3b split if it overflows again. B3 brief is
+  preserved in the failed session (and the orchestrator message
+  history) — re-spawn with the same brief text.
   Orchestrator decisions recorded (local choices; domain reviewer may
   flag at review):
   - D1/Q12 RESOLVED: tail exhaustion during a kong replacement →
@@ -201,6 +223,20 @@ answers from.
     rons on the SAME KIND; a robbed kong (a different physical tile,
     and not a discard claim) is not blocked by an earlier pass on that
     kind.
+  - D7 (ron resolution timing, T4.1.1 part 1): a Win from an eligible
+    seat resolves the claims phase IMMEDIATELY; the winner set is every
+    ron-eligible seat that has not passed, independent of command
+    arrival order (一炮多響 with multiple_winners on — the discarder
+    pays the sum of each winner's payout; 截胡 with it off — the
+    nearest counter-clockwise seat wins alone). Lower pending claims
+    are voided; their later answers are WrongPhase.
+  - D8 (multiple winners on a ROBBED kong, T4.2.1 part 3): the
+    multiple_winners rule applies to simultaneous robs of a kong
+    EXACTLY as it does to rons — on: every rob-eligible seat that has
+    not passed wins, each scored and paid from the konger (transfers
+    summed, zero-sum); off: the nearest counter-clockwise seat to the
+    konger wins alone. A robbed kong never triggers liability (ron-
+    shaped; liability is tsumo-only, FR-N2).
   Epic 3 state: closed. Bar at close: 197 unit + 1 integration tests,
     clippy/fmt/doc clean, release bar green; first external dependency
     landed: thiserror 2 (NFR-6 allow-list).
