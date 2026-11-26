@@ -36,8 +36,9 @@ session reads it first. "Open questions" is the single register the human
 answers from.
 
 - Current task: Epic 4 (claims and kongs) — T4.1.1 COMPLETE; B1
-  (T4.2.1 part 1) LANDED 2026-11-26 (830e733); B2 (added kong +
-  double-kong) next, pending user go-ahead.
+  (830e733) and B2 (6889702, T4.2.1 part 2) LANDED 2026-11-26;
+  B3 (T4.2.1 part 3, the rob WIN path) launching next (user
+  pre-authorized B2 → B3).
   A1 = T4.1.1 part 1 (ClaimsOpen phase, eligibility
   ron/pung/chow, collect-then-commit, priority, multiple rons,
   boat rule, Pass bookkeeping, chow/pung hand-off, ron outcomes with
@@ -133,6 +134,35 @@ answers from.
   unit total); examples/debug_kong.rs scratch removed. Orchestrator
   independently re-ran the full bar: 228+1 debug/release, clippy 0,
   fmt, doc, demo — all green.
+  NOTE (2026-11-26): B2 implementer COMPLETED in 272m (the long one
+  — the D1 fixture for an added kong needed a 52-assignment wall,
+  modelled in Python for deal/draw parity, in which the kong fires
+  when North's own draw takes the last live tile and the replacement
+  walks the full 8-flower tail 143→135 crossing the head). Commit
+  6889702: Kong{Added} legal in InTurn{Deal|Head|Tail} (exposed pung
+  + 4th copy in hand; missing either → InvalidTile; claimed turn / claims
+  phase → WrongPhase per FR-C8). Declaration: the 4th tile leaves the
+  hand (pending in the phase record), the rob phase opens ALWAYS (the
+  orphans flag gates only the concealed kong). All-pass: the pung is
+  upgraded IN PLACE to Kong{concealed: false} with source None (the
+  meld.rs provenance rule), absorbing the pending tile; replacement via
+  the now-shared kong_replacement_draw (D1 exhaustion → Terminal(Draw)
+  at every tail-draw site). Phase gained added: bool; public
+  projection shows the added kind (face-up) but tile None for
+  concealed (FR-K4); new public EventKind::AddedKong { by, tile } vs
+  the tile-less ConcealedKong. Double kong: state.double_kong_pending
+  set ONLY by an added kong declared on a kong replacement
+  (last_draw == (by, Tail) && last_tail_draw_was_kong — concealed kongs
+  never set it, per the spec's added-kong scoping), read by tsumo_flags
+  (KongOnKong 8 replaces WinOnKong 1), cleared in the discard path
+  (the tsumo path reads it first, on the replacement turn). Tile
+  conservation went SIGNED: +1 per extra multi-winner, −1 while an
+  added kong's 4th tile is pending; new RobKongConsistency invariant.
+  9 new tests (237 unit total) incl. the exact-fan fixtures: double
+  kong tsumo = KongOnKong + SelfPick = 9; open-kong replacement tsumo
+  = SelfPick + WinOnKong + one dragon = 3. Orchestrator independently
+  re-ran the full bar: 237+1 debug/release, clippy 0, fmt, doc, demo
+  — all green.
   Orchestrator decisions recorded (local choices; domain reviewer may
   flag at review):
   - D1/Q12 RESOLVED: tail exhaustion during a kong replacement →
