@@ -35,9 +35,9 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: Epic 4 (claims and kongs) — T4.1.1 COMPLETE (A1 +
-  A2 both landed, 2026-11-25); B (T4.2.1 in-turn kongs + robbing) is
-  next, pending user go-ahead.
+- Current task: Epic 4 (claims and kongs) — T4.1.1 COMPLETE; B1
+  (T4.2.1 part 1) LANDED 2026-11-26 (830e733); B2 (added kong +
+  double-kong) next, pending user go-ahead.
   A1 = T4.1.1 part 1 (ClaimsOpen phase, eligibility
   ron/pung/chow, collect-then-commit, priority, multiple rons,
   boat rule, Pass bookkeeping, chow/pung hand-off, ron outcomes with
@@ -109,6 +109,29 @@ answers from.
   (Kong{Open} → WrongPhase in claims) replaced with
   kong_commands_are_rejected_outside_their_phases. Orchestrator
   independently re-ran the full bar: 219+1 debug/release, clippy 0,
+  fmt, doc, demo — all green.
+  NOTE (2026-11-26): B1 implementer COMPLETED in 105m46s — no
+  overflow (third consecutive clean run with the surgical-list brief
+  style). Commit 830e733: in-turn Kong{Concealed} in InTurn{
+  Deal|Head|Tail} (four in the concealed hand) — rob flag off → form
+  directly; on (FR-R1 default) → new Phase::RobKongClaims { tile,
+  konger } with pass-only semantics (the other three each Pass; the
+  RobKong { answered, eligible } record + invariant guard; eligible is
+  all-false with the part-2 seam documented — Win → ClaimUnavailable,
+  Kong{Added} → WrongPhase). Privacy: other seats see the meld with
+  tile None (the staged MeldView rule, now with a real fixture where
+  the kind is a live wait for a neighbor) and the event stream is
+  tile-less (new EventKind::ConcealedKong { by }). FaanContext.
+  concealed_kong_broke_menzen wired at all three construction sites
+  from rules.concealed_kong_breaks_concealed_hand (default false) +
+  the player's concealed kong. DOMAIN INSIGHT (recorded for review):
+  the D1 exhaustion in the test is POINTER-CROSSING, not the dead
+  boundary — after 8 flower turns the tail parks at 135 forever while
+  the head drains; the kong must fire on the seat whose own draw
+  takes the last live tile (live_remaining == 0 at turn start),
+  where the replacement finds tail 135 < head 136. 9 new tests (228
+  unit total); examples/debug_kong.rs scratch removed. Orchestrator
+  independently re-ran the full bar: 228+1 debug/release, clippy 0,
   fmt, doc, demo — all green.
   Orchestrator decisions recorded (local choices; domain reviewer may
   flag at review):
