@@ -185,6 +185,23 @@ answers from.
   fall back to the B3a/B3b split if it overflows again. B3 brief is
   preserved in the failed session (and the orchestrator message
   history) — re-spawn with the same brief text.
+  NOTE (2026-11-26 16:35): B3a (17:53Z session) ALSO died — at
+  10:05:43 local, exactly at the harness failure moment (session file
+  frozen, no process, nothing written). Root cause identified:
+  THREE-WAY pool contention. Besides the parent (148k — this session
+  predates the compaction override so it will not auto-compact) and
+  the child, an Open WebUI chat session (open-webui serve) held ~78k
+  of the same 204k pool all afternoon (active 10:05–16:34).
+  148k + 78k > 204k BEFORE any child starts — no subagent can run
+  while (a) this parent is 148k+ and (b) the web chat is active.
+  RESUME PLAN: user closes the Open WebUI chat (or stops the
+  service) AND starts a FRESH orchestrator pi session in sikwu (it
+  inherits state from this file + decisions register + failure
+  memory; parent ~15k → child budget ~185k, comfortably inside the
+  pool). Then relaunch with the B3a brief (text preserved in the
+  17:53Z failed session and the orchestrator message of 2026-11-26
+  ~09:53 local), then B3b (orphans-rob of a concealed kong +
+  legality matrix), then C (T4.3.1), then reviews.
   Orchestrator decisions recorded (local choices; domain reviewer may
   flag at review):
   - D1/Q12 RESOLVED: tail exhaustion during a kong replacement →
