@@ -329,6 +329,18 @@ pub struct GameState {
     /// instead). Only meaningful while `last_draw` is a tail draw; a
     /// flower replacement always clears it.
     pub last_tail_draw_was_kong: bool,
+    /// FR-K5 (T4.2.1): per seat, the tile kind that arrived as that
+    /// seat's most recent kong-replacement draw, if any (the open-kong
+    /// replacement and the added-kong replacement both set it; a
+    /// flower replacement does not — it is a replacement draw, not a
+    /// kong replacement). This is the provenance the double-kong fact
+    /// is judged by: the fourth tile of an added kong is the kong's
+    /// *own* replacement exactly when this field equals the kong's
+    /// kind at the declaration. Cleared for the seat when the tracked
+    /// kind leaves its hand (by discard or by any kong of that kind),
+    /// so a later same-kind added kong on a head turn scores
+    /// `WinOnKong`, not `KongOnKong`. `None` straight after the deal.
+    pub last_kong_replacement: [Option<TileKind>; 4],
     /// The open claims phase's bookkeeping (T4.1.1, FR-P1): `Some`
     /// exactly while the phase is [`Phase::ClaimsOpen`].
     pub claims: Option<Claims>,
@@ -336,11 +348,13 @@ pub struct GameState {
     /// exactly while the phase is [`Phase::RobKongClaims`].
     pub rob_kong: Option<RobKong>,
     /// FR-K5 (T4.2.1 part 2): a double kong (kong-on-kong) is
-    /// pending — the most recent added kong was declared on a kong
-    /// replacement turn (its fourth tile came itself from a kong
-    /// replacement draw), and that replacement turn has neither been
-    /// won nor discarded yet. Set at the added-kong declaration (a
-    /// concealed kong never sets it — the double kong is scoped to
+    /// pending — the most recent added kong's fourth tile is the
+    /// konger's own kong replacement (its provenance is a kong
+    /// replacement draw, checked against
+    /// [`GameState::last_kong_replacement`] at the declaration), and
+    /// that replacement turn has neither been won nor discarded yet.
+    /// Set at the added-kong declaration when the provenance matches
+    /// (a concealed kong never sets it — the double kong is scoped to
     /// added kongs only, FR-K5), read by the tsumo path (a tsumo on
     /// the added kong's replacement then scores `KongOnKong` instead
     /// of `WinOnKong`), and cleared on the konger's next non-kong
@@ -713,6 +727,7 @@ mod tests {
             dealer_discards: 0,
             last_draw: None,
             last_tail_draw_was_kong: false,
+            last_kong_replacement: [None, None, None, None],
             claims: None,
             rob_kong: None,
             double_kong_pending: false,
