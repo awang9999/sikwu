@@ -26,9 +26,12 @@
 //!
 //! - **tile conservation** (FR-B2): wall (live + dead) + hands +
 //!   rivers + meld tiles + exposed flowers = 144 (+ one per extra
-//!   winner in a multi-winner ron, T4.1.1, and + one while an added
+//!   winner in a multi-winner ron, T4.1.1, + one while an added
 //!   kong's fourth tile is pending in the rob phase — it is in no
-//!   hand, river, meld, or wall, T4.2.1 part 2);
+//!   hand, river, meld, or wall, T4.2.1 part 2, and + one at a
+//!   terminal rob of a **concealed** kong — the konger's four tiles
+//!   stay in its hand, so the robbed kind is duplicated in the
+//!   konger's hand and each winner's, T4.2.1 part 3b);
 //! - **concealed hand sizes** (FR-B2, Conventions): each seat holds
 //!   `13 − 3 × (#melds)` concealed tiles, plus one more if it holds a
 //!   drawn tile — the in-turn seat with a draw (a `Deal`/`Head`/`Tail`
@@ -62,13 +65,14 @@
 //!   exactly while the phase is `RobKongClaims`, and the konger has
 //!   not answered (the konger's `Pass` is rejected with
 //!   [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable)
-//!   — it is not a claimant; the other seats' `Pass`es are
-//!   bookkeeping, so there is no eligibility to check yet — the
-//!   rob-win eligibility lands in part 3). While an **added** kong's
-//!   phase is open (T4.2.1 part 2), the konger holds no copy of the
-//!   pending kind — the kind's four copies are the exposed pung's
-//!   three plus the pending fourth, so a copy in the hand is
-//!   corruption.
+//!   — it is not a claimant; the other seats' `Pass`es and `Win`s
+//!   are checked against the stored rob-win eligibility, part 3).
+//!   While an **added** kong's phase is open (T4.2.1 part 2), the
+//!   konger holds no copy of the pending kind — the kind's four
+//!   copies are the exposed pung's three plus the pending fourth, so
+//!   a copy in the hand is corruption. A **concealed** kong's four
+//!   tiles stay in the konger's hand throughout the phase (part 1's
+//!   bookkeeping), so no such check applies to it.
 //!
 //! Each invariant has a unit test that trips it on a crafted corrupt
 //! state (FR-E2; the `tests` module: `conservation_trips_when_a_tile_vanishes`,
@@ -228,16 +232,17 @@ pub struct RobKong {
     /// which the konger has.
     pub answered: [bool; 4],
     /// `true` for a seat eligible to win on the kong (FR-K3, part 3):
-    /// for an **added** kong (part 3a — this pass), the seat's
-    /// 13-tile hand plus the pending fourth tile is a winning shape
-    /// at the minimum faan (computed at the declaration, no boat
-    /// rule — the robbed tile is a kong tile, not a discard); for a
-    /// **concealed** kong (part 3b), a thirteen-orphans hand on the
-    /// kong's tile. A concealed kong's phase keeps every entry
-    /// `false` (part 3b), so its `Win` is
-    /// [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable)
-    /// for every seat; a `Win` from a non-eligible seat on an added
-    /// kong is `ClaimUnavailable` too.
+    /// for an **added** kong (part 3a), the seat's 13-tile hand plus
+    /// the pending fourth tile is a winning shape at the minimum faan
+    /// (computed at the declaration, no boat rule — the robbed tile is
+    /// a kong tile, not a discard); for a **concealed** kong (part
+    /// 3b), the orphans-only shape (FR-K4): the seat's 13-tile hand
+    /// plus the kong's tile forms the **thirteen orphans** — a
+    /// standard winning shape does not qualify, and no minimum-fan
+    /// check applies (a 13-orphans win is 13 faan, above any valid
+    /// minimum). A `Win` from a non-eligible seat (either kong kind)
+    /// is
+    /// [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable).
     pub eligible: [bool; 4],
 }
 
@@ -341,6 +346,23 @@ pub struct GameState {
     /// of `WinOnKong`), and cleared on the konger's next non-kong
     /// transition (its discard).
     pub double_kong_pending: bool,
+    /// FR-K4 (T4.2.1 part 3b): the terminal win was a rob of a
+    /// **concealed** kong — `Some(konger)` names the seat whose kong
+    /// was robbed, `None` otherwise. A concealed kong's four tiles
+    /// never leave the konger's hand (part 1's bookkeeping — the kong
+    /// forms only on the pass-all resolution, and a rob win ends the
+    /// hand first), so at the terminal the robbed kind is duplicated:
+    /// it sits in the konger's hand AND in each winner's completed
+    /// hand. The invariants read this field: the signed tile-
+    /// conservation formula counts one extra copy (the konger's copy
+    /// is the "original", every winner's copy is a duplication — the
+    /// same pattern as a multi-winner ron's winning tile, one more),
+    /// and the concealed-size check lets the konger hold its pre-kong
+    /// 14-tile hand. Set by the rob resolution exactly when the robbed
+    /// kong is concealed; `None` for a normal ron, a tsumo, a draw, or
+    /// a rob of an added kong (whose pending tile is counted like a
+    /// ron's winning tile).
+    pub concealed_rob_konger: Option<Seat>,
 }
 
 /// An invariant the engine's state must satisfy (FR-E2).
@@ -457,7 +479,14 @@ impl GameState {
             // count.
             Phase::RobKongClaims { konger, added, .. } => seat == *konger && !added,
             Phase::Terminal(outcome) => match outcome {
-                Outcome::Win { winners, .. } => winners.iter().any(|w| w.winner == seat),
+                Outcome::Win { winners, .. } => {
+                    winners.iter().any(|w| w.winner == seat)
+                        // A rob of a concealed kong (T4.2.1 part 3b,
+                        // FR-K4): the konger's four kong tiles never
+                        // left its hand, so it holds its pre-kong
+                        // 14-tile hand at the terminal, like a winner.
+                        || Some(seat) == self.concealed_rob_konger
+                }
                 Outcome::FalseWin { by, .. } => *by == seat,
                 Outcome::Draw => false,
             },
@@ -493,6 +522,14 @@ impl GameState {
         let mut extra = 0i32;
         if let Phase::Terminal(Outcome::Win { winners, .. }) = &self.phase {
             extra += winners.len() as i32 - 1; // at most four winners
+            // A rob of a concealed kong (T4.2.1 part 3b, FR-K4) keeps
+            // the konger's four kong tiles in its hand, so the robbed
+            // kind is duplicated once per winner (the konger's copy is
+            // the "original") — one more than a multi-winner ron's
+            // winning tile.
+            if self.concealed_rob_konger.is_some() {
+                extra += 1;
+            }
         }
         if let Phase::RobKongClaims { added: true, .. } = &self.phase {
             extra -= 1;
@@ -679,6 +716,7 @@ mod tests {
             claims: None,
             rob_kong: None,
             double_kong_pending: false,
+            concealed_rob_konger: None,
         }
     }
 

@@ -183,12 +183,14 @@ pub enum EventKind {
     /// [`EventKind::Terminal`] win, one per winner (a multi-winner rob
     /// under `multiple_winners`, D8), in seat order.
     ///
-    /// **The tile is public in this pass**: part 3 covers added kongs
-    /// only, and an added kong is face-up (the konged kind is public —
-    /// see [`EventKind::AddedKong`]). The concealed-kong rob (part
-    /// 3b) is pass-only until it lands, when this variant must carry
-    /// the tile conditionally (FR-K4: a concealed kong's kind is
-    /// private).
+    /// **The tile is public**: an added kong is face-up (the konged
+    /// kind is public — see [`EventKind::AddedKong`]); for a
+    /// **concealed** kong (part 3b) the win is the moment the kind
+    /// becomes public — the terminal reveal (FR-K4's legitimate
+    /// exception: before the win every other seat's observation shows
+    /// the kong meld with `tile: None` and the stream carries the
+    /// tile-less [`EventKind::ConcealedKong`; the `RobKongWin` and
+    /// the reveal carry the kind).
     RobKongWin {
         /// The seat that won on the kong.
         winner: Seat,

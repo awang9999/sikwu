@@ -52,6 +52,7 @@ use crate::observation::{
 use crate::phase::{Outcome, Phase, PhasePublic, TurnSource, Winner};
 use crate::rules::{InvalidRuleset, Ruleset};
 use crate::scoring::CompletedHand;
+use crate::scoring::decompose::{SpecialShape, decompose_special};
 use crate::scoring::fans::{
     FaanContext, WinFlags, WinSource, best_scoring_shape, meets_minimum, total_fan,
 };
@@ -299,6 +300,7 @@ impl Engine {
             claims: None,
             rob_kong: None,
             double_kong_pending: false,
+            concealed_rob_konger: None,
         };
 
         // The deal is step 1 (FR-B4): every event it emits carries 1.
@@ -892,6 +894,29 @@ impl Engine {
             concealed_kong_broke_menzen: broke_menzen,
         };
         meets_minimum(&ctx, &self.state.rules)
+    }
+
+    /// Whether `seat`'s 13-tile hand plus the concealed kong's
+    /// `tile` forms the THIRTEEN ORPHANS shape (FR-K4, T4.2.1 part
+    /// 3b) — the orphans-only rob eligibility for a concealed kong:
+    /// a **standard** winning shape does NOT qualify, and no
+    /// minimum-fan check applies (a 13-orphans win is 13 faan, above
+    /// any valid minimum, so the shape check alone is sufficient).
+    /// Mirrors [`Self::rob_would_win`]'s temporary 14-tile multiset
+    /// (the seat's 13-tile hand plus the kong tile), but checks the
+    /// special shape only. A melded hand can never be 13 orphans
+    /// (the shape is 14 concealed tiles, no melds), which the
+    /// completed-hand construction and [`decompose_special`] enforce.
+    fn rob_concealed_would_win(&self, seat: Seat, tile: TileKind) -> bool {
+        let player = &self.state.players[seat.index()];
+        let mut completed_hand = player.hand;
+        completed_hand
+            .add(tile)
+            .expect("a non-flower kong tile is accepted");
+        let Ok(completed) = CompletedHand::new(completed_hand, player.melds.clone()) else {
+            return false;
+        };
+        decompose_special(&completed).contains(&SpecialShape::ThirteenOrphans)
     }
 
     /// The distinct chow runs the seat may claim on `tile` (FR-C4): the
@@ -1636,19 +1661,29 @@ impl Engine {
     /// default) the declaration opens the `RobKongClaims` phase:
     /// the kong is **not formed yet** (the four tiles stay in the
     /// konger's hand — it holds its pre-kong 14-tile turn), and the
-    /// other three seats must each `Pass` before it forms (FR-K3 —
-    /// this pass is pass-only; the rob win lands in part 3). With the
-    /// flag off the kong forms immediately. Either way the formation
-    /// is the shared transition ([`Self::form_concealed_kong`]): the
-    /// meld, the tail replacement (D1 exhaustion ends the hand in a
-    /// draw), and the `InTurn { konger, Tail }` turn.
+    /// other three seats must each answer before it forms — a
+    /// `Pass`, or a `Win` for a seat eligible to rob (FR-K3, T4.2.1
+    /// part 3b, FR-K4: the orphans-only shape — the seat's 13-tile
+    /// hand plus the kong tile is the thirteen orphans; a standard
+    /// winning shape does not qualify). A rob `Win` ends the hand
+    /// immediately (D7); the pass-all forms the kong. With the flag
+    /// off the kong forms immediately (no rob phase). Either way the
+    /// formation is the shared transition
+    /// ([`Self::form_concealed_kong`]): the meld, the tail
+    /// replacement (D1 exhaustion ends the hand in a draw), and the
+    /// `InTurn { konger, Tail }` turn.
     ///
     /// One engine step: the [`EventKind::ConcealedKong`] event (no
     /// tile — FR-K4/§11) carries the step's `seq`; the formation
     /// events (the replacement's `FlowerExposed` chain and the
     /// tile-less `Drew`, or the `Terminal`) carry it too when the
-    /// kong forms within the step (flag off), and the declaration's
-    /// `seq` at the pass-all resolution (flag on, [Self::rob_pass]).
+    /// kong forms within the step (flag off) or at the pass-all
+    /// resolution (flag on, [Self::rob_pass]); a rob `Win` resolves
+    /// within the declaration's step (D7, [Self::rob_win]) with one
+    /// [`EventKind::RobKongWin`] per winner (D8) before the
+    /// `Terminal` — the `RobKongWin` carries the kong tile: the win
+    /// is the moment the concealed kind becomes public (FR-K4's
+    /// legitimate exception, the terminal reveal).
     ///
     /// A concealed kong never sets the double-kong fact (FR-K5): the
     /// double kong is scoped to added kongs only ([`Self::added_kong`]).
@@ -1670,8 +1705,9 @@ impl Engine {
         }
 
         // The rob-claims phase opens (FR-R1): the kong is not formed
-        // yet, and the other three seats must each pass (FR-K3 —
-        // pass-only in this pass; the rob win lands in part 3).
+        // yet, and the other three seats must each answer before it
+        // forms — a `Pass`, or a `Win` for a seat eligible to rob
+        // (FR-K3, T4.2.1 part 3b, FR-K4).
         self.state.phase = Phase::RobKongClaims {
             // The canonical base ID of the konged kind (the kind's
             // four copies are interchangeable).
@@ -1679,11 +1715,22 @@ impl Engine {
             konger: by,
             added: false,
         };
+        // FR-K4 (T4.2.1 part 3b): the concealed-kong rob-win
+        // eligibility is the THIRTEEN ORPHANS shape only — a
+        // standard winning shape does not qualify, and no
+        // minimum-fan check applies (a 13-orphans win is 13 faan,
+        // above any valid minimum). Each non-konger seat is eligible
+        // exactly when its 13-tile hand plus the kong tile forms the
+        // orphans shape (computed engine-side; the kind stays private
+        // to the konger until a win reveals it, FR-K4).
+        let mut eligible = [false; 4];
+        for (i, seat_eligible) in eligible.iter_mut().enumerate() {
+            let seat = Seat::from_index(i).expect("seat index is in 0..4");
+            *seat_eligible = seat != by && self.rob_concealed_would_win(seat, tile);
+        }
         self.state.rob_kong = Some(RobKong {
             answered: [false; 4],
-            // Parts 1–2: no seat is rob-win-eligible (part 3
-            // computes the FR-K3 eligibility here).
-            eligible: [false; 4],
+            eligible,
         });
         Ok(events)
     }
@@ -1966,19 +2013,26 @@ impl Engine {
     }
 
     /// The rob win (T4.2.1 part 3, FR-K3): the sender (an eligible
-    /// non-konger seat) wins on the kong — the sender's 13-tile hand
-    /// plus the kong's tile is a winning shape at the minimum faan.
-    /// The win resolves the phase **immediately** (D7), like a ron:
-    /// the winner set is every eligible non-passed seat, independent
-    /// of which eligible seat sent the `Win` — `multiple_winners` →
-    /// all of them win (一炮多響, D8); otherwise the nearest
-    /// counterclockwise winner from the konger wins alone. A
-    /// non-eligible seat — including the konger, which is not a
-    /// claimant — is `ClaimUnavailable`, like a claim in the claims
-    /// phase from a seat with no options; an already-passed seat is
-    /// `WrongPhase` (the rob is committed); a concealed kong (part
-    /// 3b) is pass-only in this pass — `Win` is `ClaimUnavailable`
-    /// there.
+    /// non-konger seat) wins on the kong — an **added** kong: the
+    /// sender's 13-tile hand plus the kong's tile is a winning shape
+    /// at the minimum faan; a **concealed** kong (part 3b, FR-K4):
+    /// the orphans-only shape (the sender's 13-tile hand plus the
+    /// kong's tile is the thirteen orphans). The win resolves the
+    /// phase **immediately** (D7), like a ron: the winner set is
+    /// every eligible non-passed seat, independent of which eligible
+    /// seat sent the `Win` — `multiple_winners` → all of them win
+    /// (一炮多響, D8); otherwise the nearest counterclockwise winner
+    /// from the konger wins alone. A non-eligible seat — including
+    /// the konger, which is not a claimant — is `ClaimUnavailable`,
+    /// like a claim in the claims phase from a seat with no options;
+    /// an already-passed seat is `WrongPhase` (the rob is committed).
+    ///
+    /// For a **concealed** kong the tile was never removed from the
+    /// konger's hand (part 1's bookkeeping) — it stays there, and
+    /// the winner's completed hand is its 13 tiles plus the robbed
+    /// tile (the kind is duplicated at the terminal; the state's
+    /// `concealed_rob_konger` records the konger so the invariants
+    /// account for it, FR-K4).
     fn rob_win(
         &mut self,
         by: Seat,
@@ -1987,7 +2041,11 @@ impl Engine {
         added: bool,
     ) -> Result<Vec<Event>, CommandError> {
         let cmd = Command::Win { by };
-        if !added || by == konger {
+        // The konger is not a claimant (it declared the kong);
+        // every other seat is gated on the stored rob-win
+        // eligibility (added: the winning shape at the minimum faan;
+        // concealed: the orphans-only shape, part 3b).
+        if by == konger {
             return Err(CommandError::ClaimUnavailable { by, command: cmd });
         }
         let rob = self
@@ -2008,10 +2066,19 @@ impl Engine {
         // progression match the no-claim fast path exactly).
         let step = self.state.seq;
         let outcome = self.resolve_rob_kong(tile, konger);
+        // FR-K4 (part 3b): a rob of a concealed kong keeps the
+        // konger's four tiles in its hand — record the konger so the
+        // invariants account for the duplication and the konger's
+        // 14-tile hand at the terminal.
+        if !added {
+            self.state.concealed_rob_konger = Some(konger);
+        }
         // The replayable rob event (one per winner, D8, in seat
         // order) precedes the `Terminal` in the step: who won, on
-        // whose kong, and the tile (public — the added kong is
-        // face-up, FR-K1).
+        // whose kong, and the tile. The tile is public here: an added
+        // kong is face-up (FR-K1), and for a concealed kong the win
+        // is the moment the kind becomes public — the terminal reveal
+        // (FR-K4's legitimate exception).
         let mut events = Vec::new();
         if let Outcome::Win { winners, .. } = &outcome {
             for winner in winners {
@@ -2045,14 +2112,20 @@ impl Engine {
     /// the winners' payouts (zero-sum, paid by the konger per the
     /// ron payer rule — no liability, FR-N2).
     ///
-    /// The pending fourth tile leaves the phase: each winner takes
-    /// the robbed tile into its hand (a multi-winner rob duplicates
-    /// the single physical tile, one per winner — the
-    /// tile-conservation invariant accounts for the duplication,
-    /// like the multi-winner ron), and the konger's exposed pung
-    /// survives untouched (it is not upgraded to a kong — the hand
-    /// ends before the pass-all upgrade, and no replacement is
-    /// drawn).
+    /// The robbed tile leaves the phase: each winner takes it into
+    /// its hand (a multi-winner rob duplicates the single physical
+    /// tile, one per winner — the tile-conservation invariant
+    /// accounts for the duplication, like the multi-winner ron). For
+    /// an **added** kong the pending fourth tile (out of the konger's
+    /// hand at the declaration) is taken this way, and the konger's
+    /// exposed pung survives untouched (it is not upgraded to a kong
+    /// — the hand ends before the pass-all upgrade, and no
+    /// replacement is drawn). For a **concealed** kong (part 3b,
+    /// FR-K4) the four tiles never left the konger's hand, so they
+    /// stay there — the robbed kind is duplicated in the konger's
+    /// hand and each winner's completed hand (the state's
+    /// `concealed_rob_konger` records the konger so the invariants
+    /// account for it).
     fn resolve_rob_kong(&mut self, tile: TileId, konger: Seat) -> Outcome {
         let rob = self
             .state
@@ -9454,13 +9527,13 @@ mod tests {
         }
     }
 
-    /// T4.2.1 part 3a boundary (part 3b seam): a concealed kong's
-    /// rob phase is still pass-only in this pass — the eligibility
-    /// is all `false` (the thirteen-orphans rob of a concealed kong
-    /// lands in part 3b), so a `Win` is `ClaimUnavailable` for every
-    /// seat and the phase resolves on the passes.
+    /// T4.2.1 part 3b (FR-K4): a concealed kong's rob phase is
+    /// orphans-only — when no seat holds a thirteen-orphans wait on
+    /// the kong's tile (the labeled wall has none), the eligibility
+    /// is all `false`, so a `Win` is `ClaimUnavailable` for every
+    /// seat and the phase resolves on the passes (the kong forms).
     #[test]
-    fn a_concealed_kongs_rob_phase_is_still_pass_only() {
+    fn a_concealed_kong_with_no_orphans_waiter_is_pass_only() {
         let (mut engine, _events) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
         let one_d: TileKind = "1d".parse().expect("a tile name");
         engine
@@ -9477,7 +9550,7 @@ mod tests {
             .expect("the rob-kong phase carries its record");
         assert!(
             !rob.eligible.iter().any(|&e| e),
-            "part 3b computes the concealed-kong eligibility"
+            "the orphans-only eligibility: no seat holds a 13-orphans wait on the 1d"
         );
         assert!(matches!(
             state.phase,
@@ -9494,9 +9567,320 @@ mod tests {
                     by: seat,
                     command: Command::Win { by: seat },
                 },
-                "the concealed kong is pass-only in this pass"
+                "no seat is orphans-eligible — the Win is unavailable"
             );
         }
+    }
+
+    // ---- T4.2.1 part 3b: robbing a CONCEALED kong (the orphans-only
+    // win path) -------------------------------------------------
+    //
+    // The fixtures drive a concealed-kong declaration on the deal turn
+    // (East, the dealer, holds 1d×4 in the labeled wall) and open the
+    // `RobKongClaims` phase. The orphans-only eligibility is computed
+    // engine-side: a non-konger seat is eligible exactly when its
+    // 13-tile hand plus the 1d is the thirteen orphans (a standard
+    // winning shape does not qualify, FR-K4).
+
+    /// Fixture: East kongs the 1d (concealed) and West holds a
+    /// 13-orphans wait on the 1d (12 orphans, the 9d doubled, the 1d
+    /// missing) — West is the only eligible seat. The 13 swaps place
+    /// West's orphan tiles in its deal slots (sourcing from the wall
+    /// and from East's/South's 9d/1d-adjacent slots, which do not
+    /// touch East's 1d×4); South and North keep standard hands.
+    const CONCEALED_ROB_ORPHANS_FIXTURE: [(usize, usize); 13] = [
+        (8, 32),
+        (9, 33),
+        (10, 36),
+        (11, 68),
+        (24, 72),
+        (25, 104),
+        (26, 108),
+        (27, 112),
+        (40, 116),
+        (41, 120),
+        (42, 124),
+        (43, 128),
+        (50, 132),
+    ];
+
+    /// Fixture: East kongs the 1d (concealed) and North holds a
+    /// **standard** win on the 1d (four chows + a pair: 1s pair, the
+    /// 1-2-3d, 1-2-3m, 4-5-6d, and 7-8-9d chows) but NOT the orphans
+    /// shape — pins the orphans-only eligibility (a standard winning
+    /// shape does not qualify for a concealed-kong rob, FR-K4).
+    const CONCEALED_ROB_STANDARD_FIXTURE: [(usize, usize); 11] = [
+        (13, 36),
+        (14, 37),
+        (15, 4),
+        (29, 8),
+        (30, 16),
+        (31, 20),
+        (44, 24),
+        (45, 32),
+        (46, 72),
+        (47, 76),
+        (51, 80),
+    ];
+
+    /// Drives a concealed-kong declaration to the `RobKongClaims`
+    /// phase: East (the dealer, in turn on the deal) declares the
+    /// concealed kong of the 1d, opening the rob phase (the orphans
+    /// flag is on by default). Returns the engine (in `RobKongClaims`)
+    /// and every event so far (the deal and the tile-less
+    /// `ConcealedKong`).
+    fn drive_to_concealed_rob_claims(
+        rules: Ruleset,
+        fixture: &[(usize, usize)],
+    ) -> (Engine, Vec<Event>) {
+        let wall = swapped_wall(fixture);
+        let mut setup = labeled_setup();
+        setup.rules = rules;
+        setup.wall = wall;
+        let (mut engine, mut events) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        events.extend(
+            engine
+                .apply(Command::Kong {
+                    by: Seat::East,
+                    kind: KongKind::Concealed,
+                    tile: one_d,
+                })
+                .expect("the concealed kong is legal in turn (FR-K2)"),
+        );
+        (engine, events)
+    }
+
+    /// T4.2.1 part 3b (FR-K4, FR-K3): the orphans-eligible seat robs
+    /// a concealed kong — West's 13-orphans wait completes on East's
+    /// concealed 1d, so West is the only eligible seat; West's `Win`
+    /// resolves the hand immediately (D7) on the declaration's step,
+    /// scored as the 13-orphans limit hand (13 faan, capped) plus
+    /// `RobTheKong`, paid in full by the konger (East, the
+    /// dealer-in, `DiscarderAll`), zero-sum. The konger's four 1d stay
+    /// in its hand (the kind is duplicated at the terminal), the
+    /// winner's reveal includes the robbed 1d, and the invariants hold.
+    #[test]
+    fn an_orphans_wait_robbs_a_concealed_kong() {
+        let (mut engine, events) =
+            drive_to_concealed_rob_claims(Ruleset::default(), &CONCEALED_ROB_ORPHANS_FIXTURE);
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let state = engine.state();
+        // The phase: East's concealed kong of the 1d (added: false),
+        // the orphans-only eligibility — West only (East and North are
+        // shape wins away; East is the konger).
+        assert!(
+            matches!(
+                state.phase,
+                Phase::RobKongClaims {
+                    tile,
+                    konger: Seat::East,
+                    added: false
+                } if tile.kind() == one_d
+            ),
+            "the concealed kong opens the rob phase"
+        );
+        let rob = state
+            .rob_kong
+            .as_ref()
+            .expect("the rob-kong phase carries its record");
+        assert!(!rob.answered.iter().any(|&a| a));
+        assert_eq!(
+            rob.eligible,
+            [false, false, true, false],
+            "only West's 13-orphans wait completes on the 1d (seat order E, S, W, N)"
+        );
+        // Privacy (FR-K4): while the phase is open the kind is private
+        // — the other seats see the phase with `tile: None`, no meld
+        // (the kong is not formed yet), and the declaration event is
+        // tile-less.
+        for seat in [Seat::South, Seat::West, Seat::North] {
+            let obs = engine.observe(seat);
+            assert_eq!(
+                obs.phase,
+                PhasePublic::RobKongClaims {
+                    konger: Seat::East,
+                    tile: None
+                }
+            );
+            assert!(
+                obs.melds.is_empty(),
+                "the kong is not formed while the phase is open"
+            );
+        }
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::ConcealedKong { by: Seat::East })),
+            "the tile-less declaration event"
+        );
+        // The observations: West sees the win first (the FR-P2
+        // priority order); the non-eligible seats the pass alone; the
+        // konger nothing.
+        assert_eq!(
+            engine.observe(Seat::West).my_claims,
+            vec![ClaimOption::Win, ClaimOption::Pass]
+        );
+        assert_eq!(
+            engine.observe(Seat::South).my_claims,
+            vec![ClaimOption::Pass]
+        );
+        assert_eq!(
+            engine.observe(Seat::North).my_claims,
+            vec![ClaimOption::Pass]
+        );
+        assert!(engine.observe(Seat::East).my_claims.is_empty());
+
+        // West robs. The win resolves within the declaration's step
+        // (D7, no seq increment): the `RobKongWin` (who won, on whose
+        // kong, the tile) precedes the `Terminal`, both at the
+        // declaration's seq. The tile is public here — the win is the
+        // moment the concealed kind becomes public (FR-K4's
+        // legitimate exception, the terminal reveal).
+        let events = engine
+            .apply(Command::Win { by: Seat::West })
+            .expect("the rob is legal");
+        assert_eq!(
+            engine.state().seq,
+            2,
+            "the rob resolves at the declaration's step (D7)"
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            Event {
+                seq: 2,
+                kind: EventKind::RobKongWin {
+                    winner: Seat::West,
+                    konger: Seat::East,
+                    tile: one_d,
+                },
+            },
+            "the RobKongWin carries the tile (the win reveals the kind)"
+        );
+        assert_eq!(events[1].seq, 2);
+        assert!(matches!(events[1].kind, EventKind::Terminal { .. }));
+        let outcome = terminal_win(&engine);
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the rob is a win")
+        };
+        // A single winner (West). The 13-orphans limit hand: raw 14
+        // (13 + 1 RobTheKong) capped at 13; 8192 points = 32768
+        // quarter units. The konger (East) pays in full (DiscarderAll),
+        // zero-sum — no liability (FR-N2: the robbed kong never
+        // triggers it).
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].winner, Seat::West);
+        assert_eq!(winners[0].total, 13, "the raw 14 (13 + 1) is capped at 13");
+        assert_eq!(
+            winners[0].points,
+            Points::new(32768),
+            "13 faan: 8192 points = 32768 quarter units"
+        );
+        let items = winners[0].items.clone();
+        assert_eq!(
+            items.len(),
+            2,
+            "the limit fan plus the win-condition fan: {items:?}"
+        );
+        assert!(items.contains(&(FanName::ThirteenOrphans, 13)));
+        assert!(items.contains(&(FanName::RobTheKong, 1)));
+        assert!(
+            !items
+                .iter()
+                .any(|(name, _)| matches!(name, FanName::SelfPick)),
+            "a rob is not self-drawn — the SelfPick fan does not score"
+        );
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(-32768),
+                Points::new(0),
+                Points::new(32768),
+                Points::new(0),
+            ],
+            "the konger (East) pays in full (DiscarderAll), zero-sum"
+        );
+        // The konger's four 1d stay in its hand (B1's bookkeeping —
+        // the kong never formed, the hand ended first), and the
+        // winner's completed hand is its 13 tiles plus the robbed 1d
+        // (the kind is duplicated at the terminal: the konger's copy
+        // plus the winner's).
+        let state = engine.state();
+        assert_eq!(
+            state.players[Seat::East.index()].hand.get(one_d),
+            4,
+            "the konger's four kong tiles stay in its hand"
+        );
+        assert_eq!(
+            state.players[Seat::East.index()].hand.len(),
+            14,
+            "the konger holds its pre-kong 14-tile hand"
+        );
+        let revealed = hand_to_ids(&state.players[Seat::West.index()].hand);
+        assert_eq!(
+            revealed.len(),
+            14,
+            "the winner holds its 14-tile completed hand"
+        );
+        assert!(
+            revealed.iter().any(|id| id.kind() == one_d),
+            "the reveal includes the robbed tile"
+        );
+        // Every seat sees the same reveal (FR-V5/§11).
+        for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
+            let obs = engine.observe(seat);
+            assert_eq!(obs.winner_hand, Some(revealed.clone()));
+        }
+        // The invariants hold at the rob terminal (the robbed kind is
+        // duplicated in the konger's hand and the winner's; the
+        // konger's 14-tile hand is accounted for).
+        assert!(
+            state.invariant_violations().is_empty(),
+            "the concealed-rob terminal is healthy: {:?}",
+            state.invariant_violations()
+        );
+    }
+
+    /// T4.2.1 part 3b (FR-K4): the orphans-only eligibility — a seat
+    /// with a **standard** winning shape on the kong's tile (but not
+    /// the orphans shape) is NOT eligible: North's 13-tile hand plus
+    /// the 1d is a standard win (four chows + a pair), but no seat
+    /// holds the thirteen orphans, so the eligibility is all `false`
+    /// and North's `Win` is `ClaimUnavailable`.
+    #[test]
+    fn a_standard_win_is_not_orphans_eligible_for_a_concealed_kong() {
+        let (mut engine, _events) =
+            drive_to_concealed_rob_claims(Ruleset::default(), &CONCEALED_ROB_STANDARD_FIXTURE);
+        let state = engine.state();
+        // North holds a standard win on the 1d (four chows + a pair —
+        // the 1s pair, the 1-2-3d / 1-2-3m / 4-5-6d / 7-8-9d chows)
+        // but not the orphans shape.
+        assert_eq!(
+            state.players[Seat::North.index()].hand,
+            hand_of(&[
+                "1m", "1s", "1s", "2d", "2m", "3d", "3m", "4d", "5d", "6d", "7d", "8d", "9d"
+            ]),
+            "North is a standard win on the 1d (not the orphans)"
+        );
+        let rob = state
+            .rob_kong
+            .as_ref()
+            .expect("the rob-kong phase carries its record");
+        assert_eq!(
+            rob.eligible, [false; 4],
+            "no seat holds the thirteen orphans — the standard win does not qualify"
+        );
+        // North (a standard win on the 1d) is not orphans-eligible —
+        // its `Win` is `ClaimUnavailable` (FR-K4: orphans only).
+        assert_eq!(
+            engine.apply(Command::Win { by: Seat::North }).unwrap_err(),
+            CommandError::ClaimUnavailable {
+                by: Seat::North,
+                command: Command::Win { by: Seat::North },
+            },
+            "a standard winning shape does not qualify for a concealed-kong rob"
+        );
     }
 
     // Small local helpers: the fixed kinds of the double-kong
