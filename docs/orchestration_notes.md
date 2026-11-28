@@ -507,3 +507,27 @@ answers from.
 ## Carry-over
 
 - (none yet)
+
+## B3b startup failure (2026-11-27 16:26) — fixed, relaunch pending
+
+B3b (`impl-E4-B3b`) died in ~28 seconds with bare exit 1, no session file,
+zero model requests. Root cause: the machine restart poisoned
+`~/.pi/agent/models-store.json` — the llama.cpp catalog came back as
+`{"models": []}` (same incident class as the pre-Epic-4 models-store
+poisoning). Any fresh `pi` child failed at startup with
+`Model "llama.cpp/unsloth/Qwen3.8-27B-GGUF:Q4_K_M" not found`; my own
+session survived only because it had the model resolved pre-restart.
+FIX: reseeded the store by running pi's own
+`createLlamaProvider().provider.refreshModels(mockContext)` against the
+live server (script pattern kept in /tmp/reseed-llama-store.mjs). Store
+now carries the unsloth chat model (reasoning: true, ctx 201984) + its
+classifier entry; `pi --list-models` resolves it. (The user's new
+`JonathanColetti/Qwen3.8-27B-Uncensored-GGUF:Q4_K_M` preset is on the
+server but unloaded, so the refresh did not persist it — normal.)
+
+NEW BLOCKER before relaunch: Open WebUI auto-started after the restart
+and has a LIVE conversation in the pool (slot 0, 85k tokens and growing
+at 16:44 — not a pi session; no new session files). That is the exact
+three-way contention that killed B3a. Plan: user closes/stops the Open
+WebUI chat -> restart llama-server for a clean pool -> relaunch B3b with
+the same brief. Repo untouched: clean at c18236a (B3a = b9a5f33).
