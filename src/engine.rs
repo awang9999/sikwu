@@ -9897,4 +9897,662 @@ mod tests {
     fn six_d_of() -> TileKind {
         "6d".parse().expect("a tile name")
     }
+
+    // ----------------------------------------------------------------
+    // T4.3.1 (FR-N2, FR-K3): ron-side finish — robbed-kong payments
+    // under both payer modes, no liability on a ron, and the hand-
+    // boundary reset of the hand-level flags.
+    // ----------------------------------------------------------------
+
+    /// T4.3.1 (FR-K3, FR-S5): the double rob under
+    /// [`RonPayer::DiscarderHalf`] — each winner's payout is computed
+    /// independently (the konger pays half, the other two a quarter
+    /// each) and the two are summed into the transfers, zero-sum,
+    /// quarter-exact. The single-winner lines are already pinned
+    /// under both payer modes by B3a's
+    /// `a_rob_win_wins_on_the_added_kong_and_is_paid_by_the_konger`
+    /// (DiscarderAll: `[0, −128, 128, 0]`) and
+    /// `a_rob_win_splits_the_konger_half` (DiscarderHalf:
+    /// `[−32, −64, 128, −32]`).
+    #[test]
+    fn a_double_rob_splits_the_konger_half() {
+        let rules = Ruleset {
+            ron_payer: RonPayer::DiscarderHalf,
+            ..Default::default()
+        };
+        let (mut engine, _events) = drive_to_rob_claims(
+            rules,
+            &ROB_KONG_FIXTURE_C,
+            "5d".parse().expect("a tile name"),
+            true,
+            "4d".parse().expect("a tile name"),
+            "5s".parse().expect("a tile name"),
+            "5d".parse().expect("a tile name"),
+        );
+        let events = engine
+            .apply(Command::Win { by: Seat::West })
+            .expect("the rob is legal");
+        let outcome = terminal_win(&engine);
+        assert_eq!(
+            events.len(),
+            3,
+            "one `RobKongWin` per winner (D8) before the `Terminal`"
+        );
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the rob is a win")
+        };
+        assert_eq!(winners.len(), 2);
+        // Each winner scores its own hand — the points are the full
+        // hand value in either payer mode: East 5 faan = 32 points =
+        // 128 quarter units; West 4 faan = 16 points = 64.
+        assert_eq!(winners[0].winner, Seat::East);
+        assert_eq!(winners[0].total, 5, "items: {:?}", winners[0].items);
+        assert_eq!(winners[0].points, Points::new(128));
+        assert_eq!(winners[1].winner, Seat::West);
+        assert_eq!(winners[1].total, 4, "items: {:?}", winners[1].items);
+        assert_eq!(winners[1].points, Points::new(64));
+        // Each winner is paid independently from the konger (South):
+        // East's 128 → South −64 (half), West and North −32 (a
+        // quarter) each; West's 64 → South −32, East and North −16
+        // each. Summed: East +128 − 16, South −64 − 32, West +64 −
+        // 32, North −32 − 16 — quarter units, zero-sum.
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(112),
+                Points::new(-96),
+                Points::new(32),
+                Points::new(-48),
+            ]
+        );
+        let sum: i64 = transfers.iter().map(|p| p.quarter_points()).sum();
+        assert_eq!(sum, 0, "the summed transfers are zero-sum");
+        assert!(
+            engine.state().invariant_violations().is_empty(),
+            "the DiscarderHalf double-rob terminal is healthy: {:?}",
+            engine.state().invariant_violations()
+        );
+    }
+
+    /// T4.3.1 (FR-N2): the great-dragons fixture — East pungs all
+    /// three dragons from discards (the Red and the Green from South,
+    /// the White from North) and keeps the 1-2-3m chow and the 5s
+    /// pair concealed, so its last-completed dragon pung is the
+    /// claimed White: the great-dragons liability trigger exists in
+    /// the hand shape. The hands:
+    /// - East (dealer, 14) = Red×2, Green×2, White×2, 1m, 2m, 3m,
+    ///   5s×2, E, S, W — discards the E (step 2), the S (4), and the
+    ///   W (6), then the 5s (10, the ron line) or the 3m (10, the
+    ///   tsumo line).
+    /// - South (13) = Red×2, 5s, N×4, Green, White, S, E, W, 9m —
+    ///   discards the Red (3), the Green (5), and the 3d it drew
+    ///   (7); on the ron line the 5s (11), on the tsumo line the 9d
+    ///   it drew (11).
+    /// - West (13) = Green, 5s, 8s, 9s, 1m, 2m, 3m, 4m, 5m, 6m, 7m,
+    ///   8m, 9m — discards the 6s it drew (8); on the tsumo line
+    ///   another drawn 6s (12).
+    /// - North (13) = White, 1m, 2m, 3m, 4m, 5m, 6m, 7m, 8m, 9m×2,
+    ///   8s, 9s — discards the White (9); on the tsumo line the 6s
+    ///   it drew (13).
+    ///
+    /// Every discard is unclaimable except the intended claims: no
+    /// seat holds a second copy of a discarded kind, a chow is left-
+    /// seat-only (no left seat can chow an honor or a 3m/3d/5s/6s/
+    /// 9d discard), and no seat's 13 plus a discard is a winning
+    /// shape (South and North are two pungs plus loose tiles, West
+    /// and North three chows without a pair; East is the intended
+    /// winner). The 53 deal slots are the E/S/W/N packets (E 0-3/
+    /// 16-19/32-35/48/52, S 4-7/20-23/36-39/49, W 8-11/24-27/40-43/
+    /// 50, N 12-15/28-31/44-47/51); position 52 keeps its canonical
+    /// 5s (East's pair), and the swaps that hand a 5s to each of the
+    /// three other hands leave 9d (53), 2d (54), and 3d (55) in the
+    /// wall for South's draws. Positions 56-60 hold the canonical
+    /// 6s; the tsumo line additionally swaps the 3m into position 61
+    /// (East's step-14 draw).
+    const GREAT_DRAGONS_FIXTURE: [(usize, usize); 52] = [
+        // East's deal slots (1d×4, 5d×4, 9d×4, 4s, 5s).
+        (0, 124),  // 1d → Red
+        (1, 125),  // 1d → Red
+        (2, 128),  // 1d → Green
+        (3, 129),  // 1d → Green
+        (16, 132), // 5d → White
+        (17, 133), // 5d → White
+        (18, 72),  // 5d → 1m
+        (19, 76),  // 5d → 2m
+        (32, 80),  // 9d → 3m
+        (33, 53),  // 9d → 5s (53's 5s → East; the 9d stays at 53)
+        (34, 108), // 9d → E
+        (35, 112), // 9d → S
+        (48, 116), // 4s → W
+        // South's deal slots (2d×4, 6d×4, 1s×4, 4s).
+        (4, 126),  // 2d → Red
+        (5, 127),  // 2d → Red
+        (6, 54),   // 2d → 5s (54's 5s → South; the 2d stays at 54)
+        (7, 120),  // 2d → N
+        (20, 121), // 6d → N
+        (21, 122), // 6d → N
+        (22, 123), // 6d → N
+        (23, 130), // 6d → Green
+        (36, 134), // 1s → White
+        (37, 113), // 1s → S
+        (38, 109), // 1s → E
+        (39, 117), // 1s → W
+        (49, 104), // 4s → 9m
+        // West's deal slots (3d×4, 7d×4, 2s×4, 4s).
+        (8, 131),  // 3d → Green
+        (9, 55),   // 3d → 5s (55's 5s → West; the 3d stays at 55)
+        (10, 64),  // 3d → 8s
+        (11, 68),  // 3d → 9s
+        (24, 73),  // 7d → 1m
+        (25, 77),  // 7d → 2m
+        (26, 81),  // 7d → 3m
+        (27, 84),  // 7d → 4m
+        (40, 88),  // 2s → 5m
+        (41, 92),  // 2s → 6m
+        (42, 96),  // 2s → 7m
+        (43, 100), // 2s → 8m
+        (50, 105), // 4s → 9m
+        // North's deal slots (4d×4, 8d×4, 3s×4, 4s).
+        (12, 135), // 4d → White
+        (13, 74),  // 4d → 1m
+        (14, 78),  // 4d → 2m
+        (15, 82),  // 4d → 3m
+        (28, 85),  // 8d → 4m
+        (29, 89),  // 8d → 5m
+        (30, 93),  // 8d → 6m
+        (31, 97),  // 8d → 7m
+        (44, 101), // 3s → 8m
+        (45, 106), // 3s → 9m
+        (46, 107), // 3s → 9m
+        (47, 65),  // 3s → 8s
+        (51, 69),  // 4s → 9s
+    ];
+
+    /// Drives the great-dragons line to East's third claim turn:
+    /// East discards the E (step 2); South draws (53: the 9d) and
+    /// discards the Red (3) and East pungs; East discards the S (4);
+    /// South draws (54: the 2d) and discards the Green (5) and East
+    /// pungs; East discards the W (6); South draws (55: the 3d) and
+    /// discards it (7); West draws (56: a 6s) and discards it (8);
+    /// North draws (57: a 6s) and discards the White (9) and East
+    /// pungs — its last-completed dragon pung (the liability trigger
+    /// for a self-drawn win; never read on a ron, FR-N2). East is
+    /// also ron-eligible on the White (the hand would already be
+    /// complete) — the pung is the chosen claim. East (the three
+    /// claimed pungs plus 1m, 2m, 3m, 5s, 5s — 14 tiles) is in turn
+    /// on the claim and must discard (step 10).
+    fn drive_to_great_dragons_third_claim(
+        rules: Ruleset,
+        wall: [TileId; 144],
+    ) -> (Engine, Vec<Event>) {
+        let mut setup = labeled_setup();
+        setup.rules = rules;
+        setup.wall = wall;
+        let (mut engine, mut events) = Engine::begin_hand(setup).expect("a valid setup");
+        let red: TileKind = "Red".parse().expect("a tile name");
+        let green: TileKind = "Green".parse().expect("a tile name");
+        let white: TileKind = "White".parse().expect("a tile name");
+        let three_d: TileKind = "3d".parse().expect("a tile name");
+
+        // Step 2: East (the dealer) discards the E; unclaimable.
+        events.extend(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::East,
+                    tile: "E".parse().expect("a tile name"),
+                })
+                .expect("the discard is legal in turn"),
+        );
+        // Step 3: South draws (53) and discards the Red; East pungs
+        // (its only claim — no seat is ron-eligible on the Red).
+        events.extend(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::South,
+                    tile: red,
+                })
+                .expect("the discard is legal in turn"),
+        );
+        events.extend(
+            engine
+                .apply(Command::Pung { by: Seat::East })
+                .expect("the pung is eligible"),
+        );
+        // Step 4: East's claim turn — discards the S; unclaimable.
+        events.extend(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::East,
+                    tile: "S".parse().expect("a tile name"),
+                })
+                .expect("the claim-turn discard is legal"),
+        );
+        // Step 5: South draws (54) and discards the Green; East
+        // pungs.
+        events.extend(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::South,
+                    tile: green,
+                })
+                .expect("the discard is legal in turn"),
+        );
+        events.extend(
+            engine
+                .apply(Command::Pung { by: Seat::East })
+                .expect("the pung is eligible"),
+        );
+        // Step 6: East's claim turn — discards the W; unclaimable.
+        events.extend(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::East,
+                    tile: "W".parse().expect("a tile name"),
+                })
+                .expect("the claim-turn discard is legal"),
+        );
+        // Step 7: South draws (55) and discards the 3d;
+        // unclaimable.
+        events.extend(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::South,
+                    tile: three_d,
+                })
+                .expect("the discard is legal in turn"),
+        );
+        // Step 8: West draws (56: a 6s) and discards it;
+        // unclaimable.
+        events.extend(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::West,
+                    tile: "6s".parse().expect("a tile name"),
+                })
+                .expect("the discard is legal in turn"),
+        );
+        // Step 9: North draws (57: a 6s) and discards the White;
+        // East pungs.
+        events.extend(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::North,
+                    tile: white,
+                })
+                .expect("the discard is legal in turn"),
+        );
+        events.extend(
+            engine
+                .apply(Command::Pung { by: Seat::East })
+                .expect("the pung is eligible"),
+        );
+
+        let state = engine.state();
+        assert_eq!(
+            state.players[Seat::East.index()].hand,
+            hand_of(&["1m", "2m", "3m", "5s", "5s"]),
+            "East: the concealed part (the claimed tiles sit in the pungs)"
+        );
+        assert_eq!(state.players[Seat::East.index()].melds.len(), 3);
+        (engine, events)
+    }
+
+    /// T4.3.1 (FR-N2, FR-K3): liability never applies to a ron — the
+    /// great-dragons line under [`RonPayer::DiscarderAll`]. East
+    /// pungs all three dragons from discards (the Red and the Green
+    /// from South, the White from North), so the great-dragons
+    /// liability trigger exists in the hand shape: a self-drawn win
+    /// of this hand would redirect the payout to North, the discarder
+    /// of the last-completed (claimed) dragon pung — the sibling test
+    /// pins exactly that. On a ron the trigger is never read (FR-N2:
+    /// "on a ron the discarder still pays"): South, the discarder,
+    /// pays the full amount and North pays nothing.
+    #[test]
+    fn a_great_dragons_ron_pays_the_discarder_and_never_the_liable_seat() {
+        let (mut engine, mut _events) = drive_to_great_dragons_third_claim(
+            Ruleset::default(),
+            swapped_wall(&GREAT_DRAGONS_FIXTURE),
+        );
+        let five_s: TileKind = "5s".parse().expect("a tile name");
+        // Step 10: East's claim turn — discards the 5s; unclaimable
+        // (no seat holds a second 5s; no left seat can chow it; no
+        // seat wins on it).
+        events_extend(&mut engine, &mut _events, Seat::East, five_s);
+        // Step 11: South draws (58: a 6s) and discards the 5s; East
+        // is the only ron-eligible seat.
+        events_extend(&mut engine, &mut _events, Seat::South, five_s);
+        let events = engine
+            .apply(Command::Win { by: Seat::East })
+            .expect("the ron is legal");
+        assert_eq!(
+            events.len(),
+            1,
+            "the ron resolves at the discard's step (D7): one `Terminal`"
+        );
+        assert_eq!(events[0].seq, 11, "the ron is step 11");
+        let outcome = terminal_win(&engine);
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the ron is a win")
+        };
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].winner, Seat::East);
+        // Great dragons (8) + no flowers (1) = 9 faan: 512 points =
+        // 2048 quarter units.
+        assert_eq!(winners[0].total, 9, "items: {:?}", winners[0].items);
+        assert_eq!(winners[0].points, Points::new(2048));
+        assert_eq!(
+            winners[0].items.len(),
+            2,
+            "exactly the great dragons and the no-flowers fan: {:?}",
+            winners[0].items
+        );
+        assert!(winners[0].items.contains(&(FanName::GreatDragons, 8)));
+        assert!(winners[0].items.contains(&(FanName::NoFlowers, 1)));
+        // FR-N2: the discarder (South) pays in full (DiscarderAll) —
+        // North, the would-be liable seat, pays nothing.
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(2048),
+                Points::new(-2048),
+                Points::new(0),
+                Points::new(0),
+            ],
+            "the discarder pays the full ron; the liability seat pays nothing"
+        );
+        // The provenance the liability would read on a tsumo: the
+        // three claimed dragon pungs in completion order — the White
+        // (from North) last.
+        let state = engine.state();
+        assert_eq!(
+            state.players[Seat::East.index()].melds,
+            vec![
+                Meld {
+                    kind: MeldKind::Pung,
+                    tile: "Red".parse().expect("a tile name"),
+                    source: Some(Seat::South),
+                },
+                Meld {
+                    kind: MeldKind::Pung,
+                    tile: "Green".parse().expect("a tile name"),
+                    source: Some(Seat::South),
+                },
+                Meld {
+                    kind: MeldKind::Pung,
+                    tile: "White".parse().expect("a tile name"),
+                    source: Some(Seat::North),
+                },
+            ],
+            "the three claimed dragon pungs, in completion order"
+        );
+        let revealed = hand_to_ids(&state.players[Seat::East.index()].hand);
+        assert_eq!(
+            revealed,
+            hand_to_ids(&hand_of(&["1m", "2m", "3m", "5s", "5s"])),
+            "the concealed part plus the ron tile (the pungs sit in the melds)"
+        );
+        assert!(
+            state.invariant_violations().is_empty(),
+            "the great-dragons ron terminal is healthy: {:?}",
+            state.invariant_violations()
+        );
+    }
+
+    /// T4.3.1 (FR-K3, FR-S5): the same great-dragons ron line under
+    /// [`RonPayer::DiscarderHalf`] — the discarder (South) pays
+    /// half, the other two (West and North) a quarter each, and the
+    /// winner receives the full amount. North's quarter is the
+    /// normal split, not a liability payment (FR-N2): the liability
+    /// pattern is enabled in the default ruleset and the trigger
+    /// exists (the claimed White pung), but on a ron the liability
+    /// is never read.
+    #[test]
+    fn a_great_dragons_ron_under_discarder_half_splits_half_and_quarters() {
+        let rules = Ruleset {
+            ron_payer: RonPayer::DiscarderHalf,
+            ..Default::default()
+        };
+        let (mut engine, mut _events) =
+            drive_to_great_dragons_third_claim(rules, swapped_wall(&GREAT_DRAGONS_FIXTURE));
+        let five_s: TileKind = "5s".parse().expect("a tile name");
+        // Steps 10 and 11: the same unclaimed 5s line as the
+        // DiscarderAll sibling.
+        events_extend(&mut engine, &mut _events, Seat::East, five_s);
+        events_extend(&mut engine, &mut _events, Seat::South, five_s);
+        let events = engine
+            .apply(Command::Win { by: Seat::East })
+            .expect("the ron is legal");
+        assert_eq!(
+            events.len(),
+            1,
+            "the ron resolves at the discard's step (D7)"
+        );
+        assert_eq!(events[0].seq, 11, "the ron is step 11");
+        let outcome = terminal_win(&engine);
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the ron is a win")
+        };
+        // 9 faan = 512 points = 2048 quarter units — the points are
+        // the full hand value in either payer mode; South −1024
+        // (half), West and North −512 (a quarter) each, zero-sum.
+        assert_eq!(winners[0].points, Points::new(2048));
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(2048),
+                Points::new(-1024),
+                Points::new(-512),
+                Points::new(-512),
+            ],
+            "the discarder pays half, the other two a quarter each"
+        );
+        assert!(
+            engine.state().invariant_violations().is_empty(),
+            "the DiscarderHalf great-dragons ron terminal is healthy: {:?}",
+            engine.state().invariant_violations()
+        );
+    }
+
+    /// T4.3.1 (FR-N2): the complement pin — the liability path fires
+    /// when it should. The same great-dragons line taken to a
+    /// self-drawn win: East discards the 3m (step 10), South, West,
+    /// and North discard the 9d/6s/6s they drew (steps 11-13), and
+    /// East draws the 3m (step 14, position 61 — the fixture's extra
+    /// swap) and tsumos. All three dragon pungs were claimed, and
+    /// the last-completed (the White, from North) was claimed from a
+    /// discard, so the great-dragons liability redirects the whole
+    /// tsumo payout to North: East +6144, South and West released to
+    /// 0, North −6144 (a plain tsumo split would be
+    /// `[3072, −1024, −1024, −1024]`).
+    #[test]
+    fn a_great_dragons_tsumo_redirects_the_payout_to_the_dragon_claimant() {
+        let mut swaps = GREAT_DRAGONS_FIXTURE.to_vec();
+        swaps.push((61, 83)); // 61's 7s → 3m (83's 3m leaves a 7s)
+        let (mut engine, mut _events) =
+            drive_to_great_dragons_third_claim(Ruleset::default(), swapped_wall(&swaps));
+        // Step 10: East's claim turn — discards the 3m; unclaimable.
+        events_extend(
+            &mut engine,
+            &mut _events,
+            Seat::East,
+            "3m".parse().expect("a tile name"),
+        );
+        // Step 11: South draws (58) and discards the 9d it drew at
+        // step 3; unclaimable.
+        events_extend(
+            &mut engine,
+            &mut _events,
+            Seat::South,
+            "9d".parse().expect("a tile name"),
+        );
+        // Step 12: West draws (59) and discards the 6s; unclaimable.
+        events_extend(
+            &mut engine,
+            &mut _events,
+            Seat::West,
+            "6s".parse().expect("a tile name"),
+        );
+        // Step 13: North draws (60) and discards the 6s;
+        // unclaimable.
+        events_extend(
+            &mut engine,
+            &mut _events,
+            Seat::North,
+            "6s".parse().expect("a tile name"),
+        );
+        // Step 14: East draws (61: the 3m) and tsumos.
+        let events = engine
+            .apply(Command::Tsumo { by: Seat::East })
+            .expect("the tsumo is legal");
+        assert_eq!(events.len(), 1, "the tsumo is one `Terminal` at step 14");
+        assert_eq!(events[0].seq, 14, "the tsumo is step 14");
+        let outcome = terminal_win(&engine);
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the tsumo is a win")
+        };
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].winner, Seat::East);
+        // Great dragons (8) + no flowers (1) + self-drawn (1) = 10
+        // faan: 1024 points = 4096 quarter units.
+        assert_eq!(winners[0].total, 10, "items: {:?}", winners[0].items);
+        assert_eq!(winners[0].points, Points::new(4096));
+        assert_eq!(
+            winners[0].items.len(),
+            3,
+            "exactly the great dragons, no flowers, and the self-pick: {:?}",
+            winners[0].items
+        );
+        assert!(winners[0].items.contains(&(FanName::GreatDragons, 8)));
+        assert!(winners[0].items.contains(&(FanName::NoFlowers, 1)));
+        assert!(winners[0].items.contains(&(FanName::SelfPick, 1)));
+        // The tsumo split (half from each loser: 2048 each) is
+        // redirected to the liable seat — North, the discarder of
+        // the White (the last-completed dragon pung): East +3×2048 =
+        // +6144, South and West 0, North −6144.
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(6144),
+                Points::new(0),
+                Points::new(0),
+                Points::new(-6144),
+            ],
+            "the liability redirects the whole tsumo payout to North"
+        );
+        assert!(
+            engine.state().invariant_violations().is_empty(),
+            "the great-dragons tsumo terminal is healthy: {:?}",
+            engine.state().invariant_violations()
+        );
+    }
+
+    /// Discard `tile` for `by` and fold the events into `events`
+    /// (the great-dragons lines' single-tile steps).
+    fn events_extend(engine: &mut Engine, events: &mut Vec<Event>, by: Seat, tile: TileKind) {
+        events.extend(
+            engine
+                .apply(Command::Discard { by, tile })
+                .expect("the discard is legal"),
+        );
+    }
+
+    /// T4.3.1 (FR-B1): the hand-level flags reset at the next-hand
+    /// boundary. The raw engine has no in-place second hand —
+    /// [`Engine::begin_hand`] is the boundary (the caller owns the
+    /// wall and the scores; the match layer, E5, sequences the hands)
+    /// — so this is a two-hand scripted session: hand 1 is the rob
+    /// line (fixture A) driven to its rob terminal, where the
+    /// hand-level state is observably set (the dealer discarded, the
+    /// lap incremented, the step counter ran); the remaining hand-
+    /// level fields are constructed the way the engine's own setters
+    /// leave them (B3a's double-kong fixture reaches
+    /// `double_kong_pending` naturally, the B3b orphans-rob
+    /// `concealed_rob_konger`, an exhaustion hand `pending_last_
+    /// discard`) so the boundary covers every field. Hand 2 is a
+    /// fresh `begin_hand`: every hand-level field is fresh.
+    #[test]
+    fn hand_level_flags_are_fresh_at_the_begin_hand_boundary() {
+        // Hand 1: the rob line to its terminal (step 7).
+        let (mut engine, _events) = drive_to_rob_claims(
+            Ruleset::default(),
+            &ROB_KONG_FIXTURE_A,
+            "5d".parse().expect("a tile name"),
+            true,
+            "3d".parse().expect("a tile name"),
+            "8d".parse().expect("a tile name"),
+            "5d".parse().expect("a tile name"),
+        );
+        let _ = engine
+            .apply(Command::Win { by: Seat::West })
+            .expect("the rob is legal");
+        // The flags the line set naturally: the dealer (East)
+        // discarded at steps 2 and 6 (its river holds the 8d), the
+        // lap incremented when the turn lapsed back to East at step
+        // 6, and South's step-7 head draw is the last draw.
+        let state = engine.state();
+        assert!(matches!(state.phase, Phase::Terminal(_)));
+        assert_eq!(
+            state.seq, 7,
+            "the rob resolves at the declaration's step (D7)"
+        );
+        assert!(
+            state.first_dealer_discard_seen,
+            "the dealer discarded (steps 2 and 6)"
+        );
+        assert_eq!(state.dealer_discards, 2, "claimed discards count (T4.1.1)");
+        assert_eq!(state.lap, 1, "the turn lapsed back to the dealer at step 6");
+        assert_eq!(state.last_draw, Some((Seat::South, TurnSource::Head)));
+        assert!(
+            state.passed_wins.iter().all(|set| set.is_empty()),
+            "West's step-2 boat pass was cleared by the step-6 lap increment"
+        );
+        assert!(!state.pending_last_discard, "the live wall is not empty");
+        assert!(!state.double_kong_pending);
+        assert!(!state.last_tail_draw_was_kong);
+        assert!(
+            state.concealed_rob_konger.is_none(),
+            "an added-kong rob is not a concealed-kong rob"
+        );
+        assert!(state.claims.is_none());
+        assert!(state.rob_kong.is_none());
+        // The remaining hand-level fields: constructed the way the
+        // setters leave them (their natural fixtures are expensive
+        // to drive here — see the test doc) so the boundary covers
+        // every field.
+        let five_d: TileKind = "5d".parse().expect("a tile name");
+        engine.state.passed_wins[Seat::West.index()].insert(five_d);
+        engine.state.double_kong_pending = true;
+        engine.state.last_tail_draw_was_kong = true;
+        engine.state.pending_last_discard = true;
+        engine.state.concealed_rob_konger = Some(Seat::South);
+        // Hand 2 (the scripted session's next hand): a fresh
+        // `begin_hand` leaves every hand-level field fresh.
+        let (engine2, _events) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+        let state = engine2.state();
+        assert_eq!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::East,
+                source: TurnSource::Deal,
+            },
+            "the fresh hand is the dealer's deal turn"
+        );
+        assert_eq!(state.lap, 0);
+        assert_eq!(state.seq, 1, "the deal is step 1");
+        assert!(state.passed_wins.iter().all(|set| set.is_empty()));
+        assert!(!state.pending_last_discard);
+        assert!(!state.first_dealer_discard_seen);
+        assert_eq!(state.dealer_discards, 0);
+        assert!(state.last_draw.is_none(), "the deal is not a draw");
+        assert!(!state.last_tail_draw_was_kong);
+        assert!(state.claims.is_none());
+        assert!(state.rob_kong.is_none());
+        assert!(!state.double_kong_pending);
+        assert!(state.concealed_rob_konger.is_none());
+        assert!(
+            state.invariant_violations().is_empty(),
+            "the fresh hand is healthy: {:?}",
+            state.invariant_violations()
+        );
+    }
 }
