@@ -559,3 +559,29 @@ winner-count-independent.
 NEXT: C = T4.3.1 (ron-side finish: rob-kong payments under both payer
 modes, liability-never-on-ron, flag reset across begin_hand), then the
 Epic 4 review range, then the user-requested claims demo.
+
+## C (T4.3.1) landed — Epic 4 implementation COMPLETE (2026-11-28)
+
+impl-E4-C finished in 60m35s, no overflow. Commit 6022d63
+(engine.rs +658 test module, demo footer 251; ZERO production-code
+changes — the ron path and no-liability-on-ron were already correct).
+Orchestrator verified: 251 + 1 tests (debug+release), clippy 0, fmt/doc
+clean, demo runs; all five new tests present; DiscarderHalf double-rob
+transfers [112,-96,32,-48] re-derived by hand from the 128/64 stakes
+(zero-sum OK).
+New pins: a_double_rob_splits_the_konger_half (DiscarderHalf double-
+rob); GREAT_DRAGONS_FIXTURE + drive_to_great_dragons_third_claim with
+3 tests — a_great_dragons_ron_pays_the_discarder_and_never_the_liable_
+seat (liability trigger armed, ron: liable seat pays ZERO),
+a_great_dragons_ron_under_discarder_half_splits_half_and_quarters,
+a_great_dragons_tsumo_redirects_the_payout_to_the_dragon_claimant
+(same hand tsumoed: payout IS redirected to the White-pung claimant —
+both sides of FR-N2 pinned); hand_level_flags_are_fresh_at_the_
+begin_hand_boundary (two-hand session: every hand-level flag fresh at
+the boundary).
+Epic 4 code range for review: f55651a..6022d63 (A1, A2, B1, B2, B3a,
+B3b, C + the docs commits between).
+
+NEXT: Epic 4 review, sequential per the KV pool rules — (1) Mahjong
+Domain Expert, (2) Principal Engineer; MAX_REVIEW_CYCLES 2; then the
+user-requested claims demo extension in examples/demo.rs.
