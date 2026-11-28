@@ -585,3 +585,36 @@ B3b, C + the docs commits between).
 NEXT: Epic 4 review, sequential per the KV pool rules — (1) Mahjong
 Domain Expert, (2) Principal Engineer; MAX_REVIEW_CYCLES 2; then the
 user-requested claims demo extension in examples/demo.rs.
+
+## Epic 4 domain review — CLOSED (2026-11-28)
+
+Cycle 1 (review-E4-domain, 27m29s, .pi/plans/2026-11-28-sikwu-
+epic4-review-domain.md): VERDICT: NOT APPROVED. One BLOCKING: the
+double kong (KongOnKong) was detected by a current-turn proxy
+(last_draw == (seat, Tail) && last_tail_draw_was_kong — no tile kind)
+instead of FR-K5 4th-tile provenance; the engine's OWN primary pin
+encoded the wrong behavior (dealt 4th tile, declared on a kong-
+replacement turn → 9 faan instead of 2; 508-point over-score; the
+genuine deferred double kong under-scored the other way). One nitpick:
+missing T4.1.1 pin — a ron on the final discard scoring LastCatch
+(behavior was already correct). Everything else adjudicated domain-
+correct (claim ladder, boat rule, all kong forms, both rob paths,
+payer/liability, privacy).
+Fix pass (fix-E4-dk1, 149m49s, commit f34b495, 255 + 1 tests):
+GameState.last_kong_replacement [Option<TileKind>; 4] provenance
+tracking (set on replacement settle ~1658, cleared on discard ~689 /
+kong consumption ~1575, begin_hand reset); added_kong reads +
+consumes it (~1827); primary pin rewritten to a genuine kong-on-kong,
+new negative pin (dealt 4th tile → 2 faan), deferred pin (head-turn
+declaration, 9 faan), begin_hand test extended, LastCatch ron pin
+added. Orchestrator independently verified: full bar green, all seams
+present.
+Cycle 2 (review-E4-domain-c2, 23m19s, .pi/plans/2026-11-28-sikwu-
+epic4-review-domain-cycle2.md): VERDICT: APPROVED — both findings
+resolved, no regressions, bar green. Two housekeeping notes (non-
+blocking): a stale deferred comment; the single-slot last_kong_
+replacement boundary (a second pending replacement tile would be
+overwritten — inherent to the cycle-1 fix shape; proposed refinement
+recorded in the review).
+DOMAIN REVIEW CLOSED. Next: Principal Engineer review over the full
+Epic 4 range f55651a..f34b495.
