@@ -696,3 +696,34 @@ Next (user-requested): extend examples/demo.rs with runnable claims
 scenarios — a pung claim, a chow, a ron win, the boat rule, an open
 kong (optionally a rob-kong) — with run instructions in the footer.
 Public API only; the full bar must stay green.
+
+## Claims demo landed (2026-11-28) — user request satisfied
+
+Commit 1d89ca9 (examples/demo.rs only, +468/−16; src/, docs/, tests/
+untouched; subagent impl-e4-demo, 18m30s). The demo now runs eight
+scripted scenarios through the live engine:
+1-3 (pre-existing) tsumo win · false win · exhaustion draw
+4 a PUNG claim — the river tile becomes the meld, the claimant
+  draws nothing (Claim turn), turn passes correctly
+5 a CHOW claim — FR-P4 narrated: only the seat after the discarder
+  may chow; the other three see no claim at all
+6 a RON — win resolves the phase immediately (D7), 13 faan (earthly
+  13 + concealed hand), 8192 points, DiscarderAll transfer, terminal
+  reveal to every seat
+7 THE BOAT RULE — the showpiece, two acts: South passes on a winnable
+  1d; later the same kind is discarded again; South's `Win` is
+  REJECTED with BoatRuleBlocked and the claims phase is shown
+  unchanged (the rejection is a no-op; South is not even an answering
+  seat for the repeat discard)
+8 an OPEN KONG — kong outranks pung in the claim offer; the face-up
+  meld, the river tile gone, and the tail replacement (which drew an
+  8-flower chain — the demo narrates every exposure) end the turn;
+  East is then itself offered the kong on South's discard and passes.
+Footer updated (claim/rob test commands + the demo line).
+
+Orchestrator verification: full bar green (255 + 1 debug and release,
+clippy 0, fmt clean, doc 0, demo runs).
+
+NEXT: Epic 5 (Match layer, T5.1.1) is the remaining implementation
+epic per tasks.md — a new-epic decision point for the user. T4.4.1
+(per-kind kong-replacement provenance) is registered housekeeping.
