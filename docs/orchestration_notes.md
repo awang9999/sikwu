@@ -646,3 +646,53 @@ Resume plan:
 5. The user-requested claims demo extension in examples/demo.rs
    (pung, chow, ron, boat rule, open kong, rob-kong scenarios +
    run instructions).
+
+## EPIC 4 CLOSED (2026-11-28)
+
+Principal Engineer review (review-E4-principal, 13m58s,
+.pi/plans/2026-11-28-sikwu-epic4-review-principal.md): VERDICT:
+APPROVED — zero blocking findings. Adjudicated: phase × command
+matrix total with precise typed errors and no client-reachable
+panic; signed conservation re-derived correct for every documented
+duplication case including exhaustion terminals; information
+hygiene clean by construction (incl. error payloads); determinism
+clean (BTreeSet / membership-only HashSets, seat-order events);
+money paths conform (exact i64, plain asserts); test architecture
+sound. Seven nits (all with concrete fixes), closed in one polish
+pass (commit 9233159):
+- N1 stale "lands in part 3" doc cluster (~15 sites across
+  engine/phase/event/state/command) reworded to present tense; the
+  Added-kong row's stale FR-K5 declaration-turn wording corrected
+  to the provenance wording; the `Command::Win` doc corrected
+  (boat rule: rons only; the orphans-only concealed-rob exception
+  to the minimum check).
+- N2 `BelowMinimumFaan` is in the FR-E1 list (requirements.md), so
+  the variant is KEPT; its doc and two references corrected to
+  "reserved — no path constructs it today".
+- N3 `resolve_open_kong` now delegates its tail-replacement block to
+  the shared `kong_replacement_draw` (the FR-K5 provenance line
+  existed in two places).
+- N4 `RobKongConsistency` now also rejects `rob.eligible[konger]`.
+- N5 `claim_ron` checks already-answered before the boat rule
+  (sharper diagnosis: WrongPhase over BoatRuleBlocked).
+- N6 architecture.md synced: the nonexistent `KongDraw` phase
+  removed from the §5 diagram (a kong's replacement resolves within
+  its step, FR-B4; the RobKongClaims resolved edge now notes this),
+  the kong edge label corrected (concealed kongs open it too), and
+  the §11 Observation sketch gains `dealer`, `winner_hand`,
+  `winner_hands` and the `[Points; 4]` scores type.
+- N7 the single-slot `last_kong_replacement` boundary is documented
+  on the field (state.rs) and registered as follow-up task T4.4.1
+  in tasks.md (per-kind provenance refinement + interleave fixture).
+Full bar green after the polish: 255 + 1 tests (debug + release),
+clippy 0 warnings, fmt clean, doc 0 warnings, demo runs.
+
+Epic 4 scorecard: A1 f55651a (213) · A2 93853aa (219) · B1 830e733
+(228) · B2 6889702 (237) · B3a b9a5f33 (244) · B3b e659131 (246) ·
+C 6022d63 (251) · double-kong fix f34b495 (255) · polish 9233159
+(255). Both reviewers APPROVED.
+
+Next (user-requested): extend examples/demo.rs with runnable claims
+scenarios — a pung claim, a chow, a ron win, the boat rule, an open
+kong (optionally a rob-kong) — with run instructions in the footer.
+Public API only; the full bar must stay green.
