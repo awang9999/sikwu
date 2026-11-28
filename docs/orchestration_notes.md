@@ -618,3 +618,31 @@ overwritten — inherent to the cycle-1 fix shape; proposed refinement
 recorded in the review).
 DOMAIN REVIEW CLOSED. Next: Principal Engineer review over the full
 Epic 4 range f55651a..f34b495.
+
+## PAUSED at user request (2026-11-28, after domain review closure)
+
+State at pause:
+- Epic 4 implementation COMPLETE (A1 A2 B1 B2 B3a B3b C): 255 + 1 tests,
+  full bar green. Code range f55651a..f34b495 (the last commit is the
+  domain-review cycle-1 fix: double-kong 4th-tile provenance +
+  LastCatch ron pin).
+- Domain review CLOSED: cycle 1 NOT APPROVED (BLOCKING double-kong
+  provenance bug — the engine's own primary pin over-scored 508 points;
+  under-scored the genuine deferred double kong) → fix pass f34b495 →
+  cycle 2 APPROVED (both findings resolved, no regressions). Two
+  non-blocking housekeeping notes recorded in the cycle-2 review.
+- Principal Engineer review over the full Epic 4 range was LAUNCHED
+  and INTERRUPTED at this pause (read-only; it had not committed
+  anything — repo clean). Its scratch file (if any partial output
+  exists) is .pi/plans/2026-11-28-sikwu-epic4-review-principal.md.
+
+Resume plan:
+1. Pre-flight: model store (pi --list-models), no external llama-server
+   clients (journal slot check), clean repo.
+2. Relaunch the Principal review (fresh — do not resume the
+   interrupted session; check the scratch file for partial work first).
+3. If blockers: scoped fix pass → cycle-2 principal re-review (max 2).
+4. Epic 4 closure commit in the loop state.
+5. The user-requested claims demo extension in examples/demo.rs
+   (pung, chow, ron, boat rule, open kong, rob-kong scenarios +
+   run instructions).
