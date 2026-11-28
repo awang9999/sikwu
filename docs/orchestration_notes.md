@@ -531,3 +531,31 @@ at 16:44 — not a pi session; no new session files). That is the exact
 three-way contention that killed B3a. Plan: user closes/stops the Open
 WebUI chat -> restart llama-server for a clean pool -> relaunch B3b with
 the same brief. Repo untouched: clean at c18236a (B3a = b9a5f33).
+
+## B3b landed — T4.2.1 COMPLETE (2026-11-27 17:20)
+
+`impl-E4-B3b` finished in 25m32s (no overflow; clean launch after the
+model-store fix + Open WebUI stopped). Commit e659131 (4 files:
+engine +474/-72, state, event, demo footer 246; no docs, no deps).
+Orchestrator independently verified: 246 + 1 tests (debug+release),
+clippy 0, fmt/doc clean, demo runs. Seams confirmed:
+rob_concealed_would_win = decompose_special contains ThirteenOrphans
+ONLY (line ~910; eligibility at 1729 for concealed vs 1820 for added,
+konger excluded); PhasePublic projection `tile: (*added).then_some(...)`
+(concealed stays None pre-win, FR-K4); RobKongWin now carries the tile
+(the win is the reveal); GameState.concealed_rob_konger set on win
+(2074), cleared in begin_hand (719), conservation +1 at terminal (530),
+expected_concealed lets the konger keep its 14-tile pre-kong hand (488).
+Tests: an_orphans_wait_robbs_a_concealed_kong (limit formula 13+1
+capped 13 = 32768 quarter units, konger pays full, konger keeps 4x,
+privacy asserted pre-win), a_standard_win_is_not_orphans_eligible
+(ClaimUnavailable — orphans-only pin), a_concealed_kong_with_no_
+orphans_waiter_is_pass_only (renamed seam test), flag-off + B1/B3a
+tests unmodified. Skipped (noted): the optional two-orphans-eligible
+double-rob — needs ~26 hand placements; D8 machinery already covered
+by the added-kong tests and the conservation formula is
+winner-count-independent.
+
+NEXT: C = T4.3.1 (ron-side finish: rob-kong payments under both payer
+modes, liability-never-on-ron, flag reset across begin_hand), then the
+Epic 4 review range, then the user-requested claims demo.
