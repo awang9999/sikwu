@@ -4,9 +4,14 @@
 //! walls the T3.2.2/T3.2.3 acceptance tests pin — and prints the
 //! full story of each: the deal, a peek at what different seats
 //! may see, the event stream, and the terminal outcome with its
-//! faan breakdown and point transfers. The discards below are
-//! driven on the no-claim path: if a discard opens a claims phase
-//! (Epic 4) the walkthrough passes through it.
+//! faan breakdown and point transfers. The discards in those three
+//! hands are driven on the no-claim path: if a discard opens a
+//! claims phase (Epic 4) the walkthrough passes through it.
+//!
+//! After the three no-claim hands, a claims section drives five
+//! short scenarios — a pung, a chow, a ron, the boat rule, and an
+//! open kong — through the live claims phase, each printing the
+//! observations that prove the claim landed.
 //!
 //! The engine is deterministic: a game is a pure function of the
 //! ruleset, the wall, and the command stream. No RNG, no I/O.
@@ -17,11 +22,13 @@
 
 use std::fmt::Write as _;
 
-use sikwu::command::Command;
+use sikwu::command::{Command, KongKind};
 use sikwu::engine::{Engine, HandSetup};
 use sikwu::event::{Event, EventKind};
 use sikwu::hand::{Hand, Seat};
-use sikwu::phase::{Outcome, Phase};
+use sikwu::meld::MeldKind;
+use sikwu::observation::{ClaimOption, MeldView};
+use sikwu::phase::{Outcome, Phase, PhasePublic};
 use sikwu::rules::Ruleset;
 use sikwu::scoring::payout::Points;
 use sikwu::tile::{Honor, TileId, TileKind};
@@ -36,6 +43,26 @@ fn swapped_wall(swaps: &[(usize, usize)]) -> [TileId; 144] {
     }
     wall
 }
+
+/// The ron fixture (the same wall the ron acceptance test pins):
+/// South's 13-tile hand (2d, 3d, 4d, 5d, 6d, South×3, Red×3, 9d×2)
+/// completes to 1-2-3d, 4-5-6d, South pung (seat wind), Red pung,
+/// 9-9d pair on East's 1d — concealed hand + seat wind + red
+/// dragon = 3 faan, the minimum. East keeps a 1d (his first kind);
+/// no other seat may claim the 1d.
+const RON_FIXTURE: [(usize, usize); 11] = [
+    (5, 8),
+    (6, 12),
+    (7, 16),
+    (21, 112),
+    (22, 113),
+    (23, 114),
+    (36, 124),
+    (37, 125),
+    (38, 126),
+    (39, 32),
+    (49, 33),
+];
 
 fn setup(rules: Ruleset, round_wind: Honor, wall: [TileId; 144]) -> HandSetup {
     HandSetup {
@@ -66,16 +93,11 @@ fn first_kind(engine: &Engine, seat: Seat) -> TileKind {
         .0
 }
 
-/// One discard by the in-turn seat, with its events. If the discard
-/// opens a claims phase (Epic 4), the demo narrates no-claim games, so
-/// it passes through the phase: every eligible seat passes and the
-/// game continues on the no-claim path.
-fn discard_turn(engine: &mut Engine) -> (Seat, TileKind, Vec<Event>) {
-    let seat = in_turn(engine);
-    let tile = first_kind(engine, seat);
-    let mut events = engine
-        .apply(Command::Discard { by: seat, tile })
-        .expect("a discard is always legal in turn");
+/// Pass through an open claims phase: every eligible, not-yet-
+/// answered seat passes (in seat order) until the phase closes —
+/// the discard stands and the next seat draws.
+fn pass_open_claims(engine: &mut Engine) -> Vec<Event> {
+    let mut events = Vec::new();
     while matches!(engine.state().phase, Phase::ClaimsOpen { .. }) {
         // Read the next eligible, not-yet-answered seat (dropping the
         // borrow before applying), then pass it.
@@ -96,6 +118,20 @@ fn discard_turn(engine: &mut Engine) -> (Seat, TileKind, Vec<Event>) {
                 .expect("a pass on an open claim is always legal"),
         );
     }
+    events
+}
+
+/// One discard by the in-turn seat, with its events. If the discard
+/// opens a claims phase (Epic 4), the demo narrates no-claim games, so
+/// it passes through the phase: every eligible seat passes and the
+/// game continues on the no-claim path.
+fn discard_turn(engine: &mut Engine) -> (Seat, TileKind, Vec<Event>) {
+    let seat = in_turn(engine);
+    let tile = first_kind(engine, seat);
+    let mut events = engine
+        .apply(Command::Discard { by: seat, tile })
+        .expect("a discard is always legal in turn");
+    events.extend(pass_open_claims(engine));
     (seat, tile, events)
 }
 
@@ -104,6 +140,79 @@ fn tiles(ids: &[TileId]) -> String {
         .map(|id| id.kind().to_string())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A river (a seat's discard pile) in one line — "(empty)" if none.
+fn river_str(river: &[TileId]) -> String {
+    if river.is_empty() {
+        "(empty)".to_string()
+    } else {
+        tiles(river)
+    }
+}
+
+/// A seat's claim buttons in one line (in the FR-P2 priority order:
+/// win, kong, pung, chow, pass) — or a dash when the seat may not
+/// claim.
+fn claims_line(claims: &[ClaimOption]) -> String {
+    if claims.is_empty() {
+        return "— (no claim)".to_string();
+    }
+    claims
+        .iter()
+        .map(|c| match c {
+            ClaimOption::Chow { run } => format!("chow {} {} {}", run[0], run[1], run[2]),
+            ClaimOption::Pung => "pung".to_string(),
+            ClaimOption::Kong => "kong".to_string(),
+            ClaimOption::Win => "win".to_string(),
+            ClaimOption::Pass => "pass".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One exposed meld as it appears in an observation.
+fn meld_str(m: &MeldView) -> String {
+    let shape = match &m.kind {
+        MeldKind::Chow(chow) => {
+            let [a, b, c] = chow.tiles();
+            format!("chow {a} {b} {c}")
+        }
+        MeldKind::Pung => "pung".to_string(),
+        MeldKind::Kong { concealed } => {
+            if *concealed {
+                "kong (face-down)".to_string()
+            } else {
+                "kong (face-up)".to_string()
+            }
+        }
+    };
+    let mut s = match m.tile {
+        Some(tile) => {
+            if matches!(m.kind, MeldKind::Chow(_)) {
+                format!("{shape}, claimed on {tile}")
+            } else {
+                format!("{shape} of {tile}")
+            }
+        }
+        None => shape,
+    };
+    if let Some(from) = m.source {
+        s = format!("{s} from {from:?}");
+    }
+    s
+}
+
+/// A public phase in one line (what an observation's `phase` holds).
+fn phase_str(p: &PhasePublic) -> String {
+    match p {
+        PhasePublic::InTurn { seat, source } => format!("{seat:?} in turn (via {source:?})"),
+        PhasePublic::ClaimsOpen { discard, from } => {
+            format!("claims open — {from:?} discarded {}", discard.kind())
+        }
+        PhasePublic::Terminal(_) => "the hand is over".to_string(),
+        _ => "(kong claims open)".to_string(),
+    }
 }
 
 fn hand_str(hand: &Hand) -> String {
@@ -196,6 +305,15 @@ fn describe_event(e: &Event) -> String {
             "{by:?} chows {} {} {} from {from:?}",
             run[0], run[1], run[2]
         ),
+        EventKind::Kong { by, tile, from } => {
+            format!("{by:?} kongs the {tile} discarded by {from:?}")
+        }
+        EventKind::ConcealedKong { by } => {
+            format!("{by:?} declares a concealed kong (the konged kind stays private)")
+        }
+        EventKind::AddedKong { by, tile } => {
+            format!("{by:?} adds the {tile} to its exposed pung (a face-up kong)")
+        }
         EventKind::Terminal { outcome } => describe_outcome(outcome),
         _ => "(future event)".to_string(),
     };
@@ -411,14 +529,348 @@ fn scenario_exhaustion_draw() {
     println!("  Scores are unchanged: a draw pays nothing.");
 }
 
+/// Scenario 4 — a pung claim (FR-C5): East's first discard (1d) is
+/// claimed by South, who holds the pair. The claimed tile leaves
+/// East's river, the pung goes face-up with East as its source, and
+/// the turn moves to South — a claimed turn: it may only discard
+/// (no draw, no tsumo, no kong, FR-C8).
+fn scenario_pung_claim() {
+    section("Scenario 4 — a pung claim (the river tile becomes the meld)");
+    // South's deal holds a pair of 1d (swapped in from East's 1d);
+    // no other seat may claim the 1d.
+    let wall = swapped_wall(&[(2, 4), (3, 5)]);
+    let (mut engine, _) =
+        Engine::begin_hand(setup(Ruleset::default(), Honor::East, wall)).expect("a valid setup");
+
+    let one_d: TileKind = "1d".parse().expect("a tile name");
+    let events = engine
+        .apply(Command::Discard {
+            by: Seat::East,
+            tile: one_d,
+        })
+        .expect("the discard is legal in turn");
+    print_events(&events, "  ");
+    println!();
+    println!("  The discard opens a claims phase — what each seat is offered:");
+    for i in 0..4 {
+        let seat = Seat::from_index(i).unwrap();
+        let obs = engine.observe(seat);
+        println!("    {seat:?}: {}", claims_line(&obs.my_claims));
+    }
+
+    let events = engine
+        .apply(Command::Pung { by: Seat::South })
+        .expect("the pung is legal");
+    print_events(&events, "  ");
+
+    let south = engine.observe(Seat::South);
+    println!();
+    println!("  The claim landed:");
+    println!("    South's meld:   {}", meld_str(&south.melds[0]));
+    println!(
+        "    South's hand:   {} (the pair left the hand — {} tiles)",
+        tiles(&south.hand),
+        south.hand.len()
+    );
+    println!(
+        "    East's river:   {} (the 1d was claimed, never discarded)",
+        river_str(&south.rivers[Seat::East.index()])
+    );
+    println!("    phase:          {}", phase_str(&south.phase));
+
+    let (seat, tile, events) = discard_turn(&mut engine);
+    println!();
+    println!("  The claimed turn may only discard — South throws without drawing:");
+    println!("  {seat:?} discards {tile}");
+    print_events(&events, "      ");
+    println!("    {}", phase_str(&engine.observe(Seat::West).phase));
+}
+
+/// Scenario 5 — a chow claim (FR-C4, FR-P4): only the discarder's
+/// left seat may chow. East discards the 1d; South — the seat
+/// immediately after East — takes it as the 1-2-3d run. West and
+/// North are offered nothing at all.
+fn scenario_chow_claim() {
+    section("Scenario 5 — a chow claim (only the left seat may)");
+    // South holds the 2d and a 3d (the 3d swapped in from West);
+    // only South — the seat after East — may claim the 1d at all.
+    let wall = swapped_wall(&[(8, 6)]);
+    let (mut engine, _) =
+        Engine::begin_hand(setup(Ruleset::default(), Honor::East, wall)).expect("a valid setup");
+
+    let one_d: TileKind = "1d".parse().expect("a tile name");
+    let two_d: TileKind = "2d".parse().expect("a tile name");
+    let three_d: TileKind = "3d".parse().expect("a tile name");
+    let events = engine
+        .apply(Command::Discard {
+            by: Seat::East,
+            tile: one_d,
+        })
+        .expect("the discard is legal in turn");
+    print_events(&events, "  ");
+    println!();
+    println!("  The claims — FR-P4 in action: only the seat after the");
+    println!("  discarder (East's left, South) may chow; the rest see nothing:");
+    for i in 0..4 {
+        let seat = Seat::from_index(i).unwrap();
+        let obs = engine.observe(seat);
+        println!("    {seat:?}: {}", claims_line(&obs.my_claims));
+    }
+
+    let events = engine
+        .apply(Command::Chow {
+            by: Seat::South,
+            run: [one_d, two_d, three_d],
+        })
+        .expect("the chow is legal (South is the seat after East)");
+    print_events(&events, "  ");
+
+    let south = engine.observe(Seat::South);
+    println!();
+    println!("  The claim landed:");
+    println!("    South's meld:   {}", meld_str(&south.melds[0]));
+    println!(
+        "    South's hand:   {} (the 2d and 3d left the hand — {} tiles)",
+        tiles(&south.hand),
+        south.hand.len()
+    );
+    println!(
+        "    East's river:   {} (the 1d was claimed, never discarded)",
+        river_str(&south.rivers[Seat::East.index()])
+    );
+    println!("    phase:          {}", phase_str(&south.phase));
+
+    let (seat, tile, events) = discard_turn(&mut engine);
+    println!();
+    println!("  The claimed turn may only discard — South throws without drawing:");
+    println!("  {seat:?} discards {tile}");
+    print_events(&events, "      ");
+    println!("    {}", phase_str(&engine.observe(Seat::West).phase));
+}
+
+/// Scenario 6 — a ron (FR-C6): East's 1d is exactly the tile South's
+/// waiting hand needs. South's observation offers a win; the win
+/// resolves the claims phase immediately and the hand ends — the
+/// winner, the faan items, and the payout (the discarder pays in
+/// full, the default `RonPayer`).
+fn scenario_ron_claim() {
+    section("Scenario 6 — a ron (the discarder pays)");
+    let wall = swapped_wall(&RON_FIXTURE);
+    let (mut engine, _) =
+        Engine::begin_hand(setup(Ruleset::default(), Honor::East, wall)).expect("a valid setup");
+
+    let one_d: TileKind = "1d".parse().expect("a tile name");
+    let events = engine
+        .apply(Command::Discard {
+            by: Seat::East,
+            tile: one_d,
+        })
+        .expect("the discard is legal in turn");
+    print_events(&events, "  ");
+    println!();
+    println!(
+        "  South's claim buttons: {}",
+        claims_line(&engine.observe(Seat::South).my_claims)
+    );
+    println!("  (the discarder and the other two seats are offered nothing)");
+
+    let events = engine
+        .apply(Command::Win { by: Seat::South })
+        .expect("the ron is legal");
+    print_events(&events, "  ");
+
+    println!();
+    println!("  The terminal reveal — South's winning hand is public to every seat:");
+    let revealed = engine
+        .observe(Seat::North)
+        .winner_hand
+        .clone()
+        .unwrap_or_default();
+    println!("    North sees: {}", tiles(&revealed));
+}
+
+/// Scenario 7 — the boat rule (FR-P5, D6): a seat that passes on a
+/// winnable tile kind may not win on that same kind again in the
+/// same lap. South sees East's 1d, could win, and passes anyway —
+/// the engine records the kind. West later discards the 1d again in
+/// the lap; South's win is rejected `BoatRuleBlocked`. The rejection
+/// is stateless: the claims phase is still open, and South must now
+/// pass.
+fn scenario_boat_rule() {
+    section("Scenario 7 — the boat rule (a passed win is a passed kind)");
+    // The ron fixture, plus a 1d for West (so West discards 1d as
+    // its first kind, in the same lap as East's 1d). South's hand
+    // wins on the 1d; it passes the first 1d (recording the kind),
+    // then West's 1d is discarded again in the lap — South's ron is
+    // blocked.
+    let mut wall = swapped_wall(&RON_FIXTURE);
+    wall.swap(3, 9);
+    let (mut engine, _) =
+        Engine::begin_hand(setup(Ruleset::default(), Honor::East, wall)).expect("a valid setup");
+
+    let one_d: TileKind = "1d".parse().expect("a tile name");
+
+    println!("  Act one — East discards the 1d. South is waiting on it,");
+    println!("  could win, and passes anyway (the player's choice; the engine");
+    println!("  only records the kind passed on):");
+    let events = engine
+        .apply(Command::Discard {
+            by: Seat::East,
+            tile: one_d,
+        })
+        .expect("the discard is legal in turn");
+    print_events(&events, "  ");
+    println!(
+        "    South's claim buttons: {}",
+        claims_line(&engine.observe(Seat::South).my_claims)
+    );
+    let events = engine
+        .apply(Command::Pass { by: Seat::South })
+        .expect("a pass on an open claim is legal");
+    print_events(&events, "  ");
+
+    println!();
+    println!("  Act two — South discards the 5s it just drew; East passes it;");
+    println!("  West discards the 1d again (its first kind, the same lap). South");
+    println!("  tries to win the kind it passed on:");
+    let south_tile: TileKind = "5s".parse().expect("a tile name");
+    let mut events = engine
+        .apply(Command::Discard {
+            by: Seat::South,
+            tile: south_tile,
+        })
+        .expect("the discard is legal in turn");
+    events.extend(pass_open_claims(&mut engine));
+    print_events(&events, "  ");
+    let events = engine
+        .apply(Command::Discard {
+            by: Seat::West,
+            tile: one_d,
+        })
+        .expect("West's repeat 1d is legal in turn");
+    print_events(&events, "  ");
+    let err = engine
+        .apply(Command::Win { by: Seat::South })
+        .expect_err("the boat rule must block the repeat ron");
+    println!();
+    println!("    REJECTED: {err}");
+    println!();
+    println!("    The boat has sailed: South passed on the 1d earlier in this");
+    println!("    lap, so it may not win on the kind again. The rejection");
+    println!("    changed nothing — the claims phase is still open:");
+    println!(
+        "    phase, unchanged: {}",
+        phase_str(&engine.observe(Seat::South).phase)
+    );
+    println!();
+    println!("    South cannot even pass: a boat-blocked win is not a");
+    println!("    claim, so South is not one of the answering seats.");
+    println!("    The phase is still open for East, who holds the 1d");
+    println!("    pair and may claim the repeat discard:");
+    println!(
+        "    East: {}",
+        claims_line(&engine.observe(Seat::East).my_claims)
+    );
+    let events = pass_open_claims(&mut engine);
+    print_events(&events, "  ");
+    println!("    East passes — the discard stands, and North draws:");
+    println!("    {}", phase_str(&engine.observe(Seat::North).phase));
+}
+
+/// Scenario 8 — an open kong (FR-C3): East discards the fourth 1d;
+/// South, holding the other three copies, kongs it. The kong
+/// resolves the claims phase: the meld goes face-up (East as its
+/// source), the claimed tile leaves East's river, and South draws
+/// its replacement from the tail — the dead wall's eight flowers are
+/// exposed and re-replaced first — ending the turn with South
+/// (`InTurn` via `Tail`).
+fn scenario_open_kong() {
+    section("Scenario 8 — an open kong (the tail replacement ends the turn)");
+    // South holds the other three 1d (swapped in from East's 2d); no
+    // other seat may claim the 1d (East's remaining copy is its own
+    // discard — unclaimable).
+    let wall = swapped_wall(&[(1, 5), (2, 6), (3, 7)]);
+    let (mut engine, _) =
+        Engine::begin_hand(setup(Ruleset::default(), Honor::East, wall)).expect("a valid setup");
+
+    let one_d: TileKind = "1d".parse().expect("a tile name");
+    let events = engine
+        .apply(Command::Discard {
+            by: Seat::East,
+            tile: one_d,
+        })
+        .expect("the discard is legal in turn");
+    print_events(&events, "  ");
+    println!();
+    println!("  The claims (kong outranks pung, pung outranks pass):");
+    for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
+        println!(
+            "    {seat:?}: {}",
+            claims_line(&engine.observe(seat).my_claims)
+        );
+    }
+
+    let events = engine
+        .apply(Command::Kong {
+            by: Seat::South,
+            kind: KongKind::Open,
+            tile: one_d,
+        })
+        .expect("the kong is legal");
+    print_events(&events, "  ");
+
+    let south = engine.observe(Seat::South);
+    println!();
+    println!("  The claim landed:");
+    println!("    South's meld:   {}", meld_str(&south.melds[0]));
+    println!(
+        "    East's river:   {} (the fourth 1d was claimed, never discarded)",
+        river_str(&south.rivers[Seat::East.index()])
+    );
+    println!(
+        "    South's hand:   {} (the tail replacement is in it — {} tiles)",
+        tiles(&south.hand),
+        south.hand.len()
+    );
+    println!("    phase:          {}", phase_str(&south.phase));
+
+    // South holds the turn via the tail replacement and discards its
+    // first kind (2d) — opening South's own claims phase, where East
+    // (holding 2d×3 from the deal) is itself offered the kong.
+    let seat = in_turn(&engine);
+    let tile = first_kind(&engine, seat);
+    let events = engine
+        .apply(Command::Discard { by: seat, tile })
+        .expect("the discard is legal in turn");
+    print_events(&events, "  ");
+    println!();
+    println!("  {seat:?} discards {tile} — and East, holding 2d×3, is itself offered the kong:");
+    println!(
+        "    East: {}",
+        claims_line(&engine.observe(Seat::East).my_claims)
+    );
+    let events = pass_open_claims(&mut engine);
+    print_events(&events, "  ");
+    println!("  East passes — the kong stays South's, and the game continues:");
+    println!("    {}", phase_str(&engine.observe(Seat::West).phase));
+}
+
 fn main() {
     println!("sikwu — a deterministic HK (Cantonese) mahjong engine");
     println!("Epic 4: deal, turn loop, tsumo, claims (ron/pung/chow), per-seat observations.");
-    println!("All three hands below replay bit-identically on every run.");
+    println!("Everything below replays bit-identically on every run.");
 
     scenario_tsumo_win();
     scenario_false_win();
     scenario_exhaustion_draw();
+
+    section("Claims — five scenarios through the live claims phase");
+
+    scenario_pung_claim();
+    scenario_chow_claim();
+    scenario_ron_claim();
+    scenario_boat_rule();
+    scenario_open_kong();
 
     section("Explore on your own");
     println!("  cargo test                        # 255 unit + 1 integration tests");
