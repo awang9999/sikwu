@@ -202,6 +202,27 @@ answers from.
   17:53Z failed session and the orchestrator message of 2026-11-26
   ~09:53 local), then B3b (orphans-rob of a concealed kong +
   legality matrix), then C (T4.3.1), then reviews.
+  RESOLVED (2026-11-27 16:45): B3a-retry ran 92 minutes before
+  dying but LEFT 1131 lines of working implementation (the A1
+  salvage pattern). The orchestrator completed it directly: fixed 4
+  compile errors (3 fixture array sizes + a double reference), then
+  5 failing tests — all test-side: (1) the two double-rob tests
+  needed west_boat_pass: true (West is ron-eligible at step 2; the
+  always-claims model waits for it), (2) the orphans test expected
+  ConcealedHand to stack on ThirteenOrphans — E2 pins it excluded
+  for special hands (raw 14 = 13+1, capped 13), (3) the fixture-A
+  and fixture-C winners also score NoFlowers — West A = 5 faan =
+  128 quarter units (PW+RD+NoFlowers+CH+RTK); East C = 5 (SW+PW+
+  NoFlowers+CH+RTK), West C = 4 (RD+NoFlowers+CH+RTK); double-rob
+  transfers [128,-192,64,0]. Also: the boat-rule pin in the main
+  test was reworked — West's step-2 pass is cleared by the lap
+  increment at step 6 before the step-7 kong, so the test now pins
+  the kind back into passed_wins directly and requires the rob to
+  proceed (the exemption is structural: the rob path never reads
+  passed_wins). Committed b9a5f33 (the required 3a message). Bar:
+  244 unit + 1 integration (debug+release), clippy 0, fmt/doc
+  clean, demo runs (footer bumped to 244 + rob hint). B3b launched
+  next.
   Orchestrator decisions recorded (local choices; domain reviewer may
   flag at review):
   - D1/Q12 RESOLVED: tail exhaustion during a kong replacement →
