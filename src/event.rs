@@ -144,9 +144,9 @@ pub enum EventKind {
     /// (and by whom), and the event stream stays replayable without
     /// leaking it. The four tiles leave `by`'s hand when the kong
     /// forms — immediately (the house forbids robbing, FR-R1), or
-    /// after the other three seats each pass in `RobKongClaims` (the
-    /// rob `Win` lands in T4.2.1 part 3) — followed by the tail
-    /// replacement, which rides no event (a
+    /// when the rob-claim phase closes with every other seat having
+    /// passed (a rob `Win` ends the hand instead, D7) — followed by
+    /// the tail replacement, which rides no event (a
     /// [`EventKind::FlowerExposed`] chain and the tile-less
     /// [`EventKind::Drew`], or the [`EventKind::Terminal`] draw when
     /// the tail is exhausted, D1 — like the open kong).
@@ -163,10 +163,10 @@ pub enum EventKind {
     /// visible to every seat. The fourth tile leaves `by`'s hand when
     /// the declaration is applied (it is pending in the phase); the
     /// pung is upgraded to the face-up kong — absorbing the pending
-    /// tile — when the other three seats each pass in
-    /// `RobKongClaims` (pass-only in this pass — the rob `Win` lands
-    /// in T4.2.1 part 3), followed by the tail replacement, which
-    /// rides no event (a [`EventKind::FlowerExposed`] chain and the
+    /// tile — when the rob-claim phase closes with every other seat
+    /// having passed (a rob `Win` ends the hand instead, D7),
+    /// followed by the tail replacement, which rides no event (a
+    /// [`EventKind::FlowerExposed`] chain and the
     /// tile-less [`EventKind::Drew`], or the [`EventKind::Terminal`]
     /// draw when the tail is exhausted, D1 — like the other kongs).
     AddedKong {

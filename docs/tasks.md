@@ -545,6 +545,11 @@ quarter-exact); a liability-never-on-ron fixture (a great-dragons ron
 where a dragon was earlier claimed — the discarder pays normally); flag
 reset across `begin_hand`.
 
+#### T4.4.1 — Housekeeping: per-kind kong-replacement provenance (FR-K5 refinement)
+**Scope:** replace the single-slot `GameState::last_kong_replacement: [Option<TileKind>; 4]` with per-kind provenance ("kinds that arrived as a kong replacement and whose copy the seat still holds" — a small bounded set per seat, e.g. `BTreeSet<TileKind>`), so the boundary documented on the field does not under-score: a seat that holds a copy of kind `A` from a replacement, then draws a replacement of a different kind `B`, then declares an added kong of `A` must score `KongOnKong` today it does not (the slot holds `B`). The set is maintained at the same sites as the slot (replacement settle, discard, kong consumption, `begin_hand` reset) and consumed at added-kong declaration. Keep the existing pins green; add the two-kong-interleave fixture (the documented boundary case) as the new pin.
+**Status:** registered from the Epic 4 principal review (N7) — deferred housekeeping, not required for Epic 4 closure.
+**Acceptance (tests):** the two-kong-interleave fixture scores `KongOnKong` (8) + `SelfPick` (1) = 9 faan; all existing double-kong / win-on-kong pins unchanged.
+
 **Epic 4 exit:** AC-2 (ron), AC-4, AC-5, AC-6 (remainder).
 
 ---

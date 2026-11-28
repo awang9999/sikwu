@@ -134,21 +134,22 @@ flowers and robbing the kong):
         │   • discard(t)      • kong(concealed|added)    │    │
         │   • tsumo()  (validate shape + min faan)       │    │
         └──────┬───────────────────────────┬────────────┘    │
-               │ discard(t)                │ kong(added)      │
-               ▼                           ▼                 │
+               │ discard(t)                │ kong(concealed| │
+               ▼                           │  added)         │
         ┌──────────────┐          ┌─────────────────┐        │
         │ ClaimsOpen   │          │ RobKongClaims   │        │
-        │ { discard,   │          │ { tile, konger }│        │
-        │  eligible }  │          │ (others may ron)│        │
+        │ { discard,   │          │ { tile, konger, │        │
+        │  eligible }  │          │  added }        │        │
+        │              │          │ (others may rob)│        │
         └──────┬───────┘          └───────┬─────────┘        │
    each eligible client sends            │ resolved          │
-   chow/pung/kong/ron/pass (win claims   │ (no rob)          │
-   short-circuit; otherwise all must     ▼
-   answer)                       ┌─────────────────┐
-               │ resolved        │ KongDraw        │
-               ▼                 │ tail draw, then │
-        ┌──────────────┐         │ back to InTurn ─┼──────────┘
-        │  next turn:  │         └─────────────────┘
+   chow/pung/kong/ron/pass (a win        │ (pass-all): the   │
+   claim resolves immediately, D7;       │ kong forms and its│
+   otherwise all must answer)            │ tail replacement  │
+               │ resolved                │ draw happen within│
+               ▼                         │ the step, then    │
+        ┌──────────────┐                 │ InTurn { konger }─┘
+        │  next turn:  │
         │  if no claim │
         │  draw for    │  (a flower drawn here is auto-exposed +
         │  next seat → │   tail-replaced inside InTurn, no client input)
@@ -449,16 +450,19 @@ game:
 ```rust
 struct Observation {
     seat: Seat,
+    dealer: Seat,                    // FR-B3
+    round_wind: Honor,
     phase: PhasePublic,              // whose turn / what's claimable / terminal?
     hand: Vec<TileId>,               // ONLY this seat's concealed tiles
+    winner_hand: Option<Vec<TileId>>,        // terminal reveal (first winner / false-winner)
+    winner_hands: Option<Vec<RevealedHand>>, // terminal reveal, one entry per winner (FR-V5)
     melds: Vec<MeldView>,            // per-seat view of all four players' melds
     rivers: [Vec<TileId>; 4],        // all discard rivers (public)
     flowers: [Vec<Flower>; 4],       // all exposed flowers (public)
     wall: { live_remaining: usize, dead_remaining: usize },
     current_discard: Option<(Seat, TileId)>,  // while ClaimsOpen
     my_claims: Vec<ClaimOption>,     // what THIS seat may send right now
-    scores: [i32; 4],
-    round_wind: Honor,
+    scores: [Points; 4],             // quarter points (exact, no rounding)
     seq: u64,
 }
 ```

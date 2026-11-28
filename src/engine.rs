@@ -27,8 +27,8 @@
 //! | `Discard` | **complete**: river append + claims phase (T4.1.1) or the no-claim auto-advance (head draw; flower → expose + tail replacement, repeat; head exhausted → `Terminal::Draw`), with `TurnSource` tracked per FR-C8 | — |
 //! | `Tsumo` | **complete** (T3.2.3): the completed hand is scored through E2 — best shape over all decompositions and special shapes (FR-V6), `total_fan`, the `min_fan` check — valid → `Outcome::Win` (tsumo split + the liability hook), no shape or below the minimum → `Outcome::FalseWin` (FR-N1, an `Outcome`, not an error). Terminal observations reveal the winner's full concealed hand to every seat | — |
 //! | `Kong` `Open` | **complete** as a claim on a discard (T4.1.1 part 2, FR-C3): eligibility (a triplet in hand, no exposed pung of the kind), priority (win > kong > pung > chow, FR-P2), and resolution (the face-up meld, the tile move out of the river, the tail replacement draw — exhaustion → `Terminal::Draw`, D1) | — |
-//! | `Kong` `Concealed` | **complete** as an in-turn declaration (T4.2.1 part 1, FR-K2): legal on a `Deal`/`Head`/`Tail` turn when the seat holds all four copies of the kind (`InvalidTile` otherwise); never on a claimed turn (FR-C8, `WrongPhase`). Under the rob rule (FR-R1, default) the declaration opens the `RobKongClaims` phase — pass-only in this pass (the rob win, FR-K3, lands in part 3) — and the kong forms, with its tail replacement (exhaustion → `Terminal::Draw`, D1), once every other seat has passed; with the rule off the kong forms immediately | — |
-//! | `Kong` `Added` | **complete** as an in-turn declaration (T4.2.1 part 2, FR-K1): legal on a `Deal`/`Head`/`Tail` turn when the seat holds an exposed pung of the kind and a fourth copy in hand (`InvalidTile` otherwise); never on a claimed turn (FR-C8, `WrongPhase`). The fourth tile leaves the hand (pending in the phase) and the `RobKongClaims` phase opens — always (the rob flag does not gate it), with the rob-win eligibility computed for the three non-konger seats (T4.2.1 part 3, FR-K3): an eligible seat's `Win` resolves the hand immediately (D7 — the winner set is the eligible non-passed seats, `multiple_winners` applied exactly as to the rons, D8), scored as a ron of the kong tile with the `robbed_kong` flag (the `RobTheKong` fan) and paid by the konger per the ron payer rule (no liability, FR-N2); the pass-all upgrades the pung to the face-up kong (`source: None`) and draws the tail replacement (exhaustion → `Terminal::Draw`, D1). Declaring on a kong-replacement turn sets the double-kong fact (FR-K5), read by the tsumo path (`KongOnKong`) and cleared by the konger's next discard | — |
+//! | `Kong` `Concealed` | **complete** as an in-turn declaration (T4.2.1 part 1, FR-K2): legal on a `Deal`/`Head`/`Tail` turn when the seat holds all four copies of the kind (`InvalidTile` otherwise); never on a claimed turn (FR-C8, `WrongPhase`). Under the rob rule (FR-R1, default) the declaration opens the `RobKongClaims` phase — an eligible seat's `Win` (the orphans-only rob, FR-K3) resolves the hand immediately (D7); a pass-all forms the kong, with its tail replacement (exhaustion → `Terminal::Draw`, D1) — and with the rule off the kong forms immediately | — |
+//! | `Kong` `Added` | **complete** as an in-turn declaration (T4.2.1 part 2, FR-K1): legal on a `Deal`/`Head`/`Tail` turn when the seat holds an exposed pung of the kind and a fourth copy in hand (`InvalidTile` otherwise); never on a claimed turn (FR-C8, `WrongPhase`). The fourth tile leaves the hand (pending in the phase) and the `RobKongClaims` phase opens — always (the rob flag does not gate it), with the rob-win eligibility computed for the three non-konger seats (T4.2.1 part 3, FR-K3): an eligible seat's `Win` resolves the hand immediately (D7 — the winner set is the eligible non-passed seats, `multiple_winners` applied exactly as to the rons, D8), scored as a ron of the kong tile with the `robbed_kong` flag (the `RobTheKong` fan) and paid by the konger per the ron payer rule (no liability, FR-N2); the pass-all upgrades the pung to the face-up kong (`source: None`) and draws the tail replacement (exhaustion → `Terminal::Draw`, D1). The double-kong fact (FR-K5) is set when the fourth tile itself came from a kong-replacement draw (tile provenance — `last_kong_replacement`, not the declaration turn), is read by the tsumo path (`KongOnKong`), and is consumed at the declaration | — |
 //! | `Chow` / `Pung` / `Win` / `Pass` | **complete** as claims (T4.1.1): the collect-then-commit claims phase, the priority resolution (a ron resolves immediately, D7), the boat rule on a pass on a win (FR-P5, D6) | — |
 //!
 //! `begin_hand` is an associated function returning
@@ -149,9 +149,12 @@ pub enum InvalidSetup {
 /// context, never a panic and never a silent ignore — and the state
 /// is unchanged by a rejected command.
 ///
-/// The variants are the full FR-E1 list; `ClaimUnavailable`,
-/// `BelowMinimumFaan`, and `BoatRuleBlocked` are constructed with the
-/// claims path (T4.1.1). Serde for the server echo lands at T6.1.1.
+/// The variants are the full FR-E1 list; `ClaimUnavailable` and
+/// `BoatRuleBlocked` are constructed by the claims and kong/rob paths
+/// (T4.1.1, T4.2.1); `BelowMinimumFaan` is reserved — a below-minimum
+/// ron fails the eligibility check and is rejected `ClaimUnavailable`,
+/// so no path constructs it today. Serde for the server echo lands at
+/// T6.1.1.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CommandError {
@@ -196,9 +199,12 @@ pub enum CommandError {
         command: Command,
     },
     /// A win declaration that reaches the minimum-fan check and fails
-    /// it — as a *claim* rejection. (A `Tsumo` below the minimum is a
-    /// false win — an `Outcome`, not an error, FR-N1.) Constructed
-    /// with the claims path (T4.1.1).
+    /// it — as a *claim* rejection (a `Tsumo` below the minimum is a
+    /// false win — an `Outcome`, not an error, FR-N1). **Reserved**
+    /// (FR-E1 list): the claims path folds the minimum-fan check into
+    /// eligibility, so a below-minimum ron is rejected
+    /// [`CommandError::ClaimUnavailable`] and no path constructs this
+    /// variant today.
     #[error("{by:?}: the hand scores {total} faan, below the {min_fan} minimum")]
     BelowMinimumFaan {
         /// The seat that sent the command.
@@ -461,13 +467,12 @@ impl Engine {
                     });
                 }
             },
-            // A kong is under rob claim (T4.2.1 parts 1–2, FR-K3):
-            // the other three seats each `Pass` (this pass is
-            // pass-only — the rob `Win` and its win-resolution land
-            // in part 3, where an eligible seat's win resolves the
-            // hand immediately); the konger is not a claimant (its
-            // `Pass` is `ClaimUnavailable`), and every other command
-            // is `WrongPhase`.
+            // A kong is under rob claim (T4.2.1, FR-K3): each of
+            // the other three seats `Pass`es, or an eligible seat's
+            // rob `Win` resolves the hand immediately (D7); the
+            // konger is not a claimant (its `Pass` is
+            // `ClaimUnavailable`), and every other command is
+            // `WrongPhase`.
             Phase::RobKongClaims {
                 tile,
                 konger,
@@ -965,9 +970,10 @@ impl Engine {
     /// engine-owned win-condition data for the E2 pipeline): the
     /// last-tile flag (the discard was the final discard, FR-K6) and
     /// the earthly flag (the discard was the dealer's first, FR-V4).
-    /// The other flags are false for a ron in this pass (no kong or
-    /// flower replacement is the winning tile; a heavenly hand is a
-    /// tsumo, not a ron).
+    /// The other flags are false for a discard-ron (a kong or flower
+    /// replacement is never its winning tile; a heavenly hand is a
+    /// tsumo, not a ron; the rob-kong wins build their flags directly,
+    /// with `robbed_kong` set).
     fn ron_flags(&self, from: Seat) -> WinFlags {
         WinFlags {
             last_tile: self.state.pending_last_discard,
@@ -1014,11 +1020,23 @@ impl Engine {
         from: Seat,
     ) -> Result<Vec<Event>, CommandError> {
         let cmd = Command::Win { by };
+        // The sharper diagnosis first (principal review N5): an
+        // already-answered seat is `WrongPhase` even when the boat
+        // rule would also block it.
+        if self
+            .state
+            .claims
+            .as_ref()
+            .expect("the claims phase always carries its record")
+            .answered[by.index()]
+        {
+            return Err(CommandError::WrongPhase { by, command: cmd });
+        }
         // FR-P5 (D6): a seat whose hand would win but the boat rule
         // blocks (it passed on this kind earlier in the lap) is
-        // rejected `BoatRuleBlocked` — checked before the plain
-        // eligibility, which a boat-blocked seat without a pung/chow
-        // fails.
+        // rejected `BoatRuleBlocked` — checked before the plain ron
+        // eligibility, which a boat-blocked seat (`ron_would_win`
+        // with `ron: false`) would fail.
         {
             let claims = self
                 .state
@@ -1601,69 +1619,11 @@ impl Engine {
                 from,
             },
         }];
-        // The kong replacement from the tail (FR-K1, D1): a flower is
-        // exposed and re-replaced until a non-flower enters the hand;
-        // a tail that is exhausted (the 9th and later tail draws can
-        // legitimately cross the streams) ends the hand in a draw —
-        // an explicit outcome, never a panic.
-        let mut kind = match self.state.wall.draw_tail() {
-            Err(WallExhausted) => {
-                self.state.phase = Phase::Terminal(Outcome::Draw);
-                events.push(Event {
-                    seq: step,
-                    kind: EventKind::Terminal {
-                        outcome: Outcome::Draw,
-                    },
-                });
-                return events;
-            }
-            Ok(id) => id.kind(),
-        };
-        while let TileKind::Flower(flower) = kind {
-            self.state.players[index].flowers.push(flower);
-            events.push(Event {
-                seq: step,
-                kind: EventKind::FlowerExposed {
-                    by: claimant,
-                    flower,
-                },
-            });
-            match self.state.wall.draw_tail() {
-                Err(WallExhausted) => {
-                    self.state.phase = Phase::Terminal(Outcome::Draw);
-                    events.push(Event {
-                        seq: step,
-                        kind: EventKind::Terminal {
-                            outcome: Outcome::Draw,
-                        },
-                    });
-                    return events;
-                }
-                Ok(id) => kind = id.kind(),
-            }
-        }
-        self.state.players[index]
-            .hand
-            .add(kind)
-            .expect("the loop stops at a non-flower kind");
-        self.state.last_draw = Some((claimant, TurnSource::Tail));
-        // D2: the last tail draw was a kong replacement (the win-
-        // condition flags read it, FR-K2; the double-kong fact, T4.2.1,
-        // reads the same field).
-        self.state.last_tail_draw_was_kong = true;
-        // FR-K5: the replacement's provenance — the double-kong fact
-        // is judged against this kind at the next added-kong
-        // declaration (the fourth tile is the kong's own replacement
-        // exactly when this equals the konged kind).
-        self.state.last_kong_replacement[index] = Some(kind);
-        self.state.phase = Phase::InTurn {
-            seat: claimant,
-            source: TurnSource::Tail,
-        };
-        events.push(Event {
-            seq: step,
-            kind: EventKind::Drew { by: claimant },
-        });
+        // The kong replacement from the tail (FR-K1, D1) — the shared
+        // tail pattern of every kong (the helper also sets the D2 flag
+        // and the FR-K5 provenance and ends in `InTurn { claimant,
+        // Tail }`).
+        events.extend(self.kong_replacement_draw(claimant, step));
         events
     }
 
@@ -2468,8 +2428,10 @@ impl Engine {
                 if total.total < rules.min_fan {
                     // Below the minimum faan (FR-V2): a false win
                     // (FR-N1) — an `Outcome`, not a `CommandError`
-                    // (the `BelowMinimumFaan` error is the claim-side
-                    // rejection, T4.1.1). The comparison reuses the
+                    // (on the claims side a below-minimum ron fails
+                    // eligibility and is `ClaimUnavailable`; the
+                    // reserved `BelowMinimumFaan` variant is never
+                    // constructed). The comparison reuses the
                     // already-computed post-cap total — the same
                     // check `fans::meets_minimum` performs for its
                     // other callers.

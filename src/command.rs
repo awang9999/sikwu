@@ -15,12 +15,11 @@
 //! rolled out across Epic 3–4. [`Command::Discard`],
 //! [`Command::Tsumo`], and the claim commands (`Chow`/`Pung`/`Win`/
 //! `Pass`, plus the `Kong` `Open` claim on a discard) are fully
-//! executable (T4.1.1 and part 2). The in-turn `Kong`
-//! (`Concealed`/`Added`) is rejected with
-//! [`CommandError::WrongPhase`](crate::engine::CommandError::WrongPhase)
-//! until its handler exists (T4.2.1). See
-//! [`Engine`](crate::engine::Engine) for the per-command staging
-//! status.
+//! executable (T4.1.1). The in-turn `Kong` (`Concealed`/`Added`)
+//! declarations are fully executable (T4.2.1): they open the
+//! `RobKongClaims` phase, which the other seats answer with a `Pass`
+//! or a rob `Win`. See [`Engine`](crate::engine::Engine) for the
+//! per-command staging status.
 
 use crate::hand::Seat;
 use crate::tile::TileKind;
@@ -93,7 +92,10 @@ pub enum Command {
     /// Claim a win (ron) on the current discard (FR-C6), or rob a kong
     /// in the kong-claim phase: the claimant's hand plus the discard
     /// (or kong tile) must form a winning shape reaching the minimum
-    /// faan, and the boat rule must not block it.
+    /// faan — a robbed **concealed** kong is the orphans-only
+    /// exception (no minimum check, FR-K3) — and the boat rule must
+    /// not block it (it applies to repeat rons on a discard only, not
+    /// to robbed kongs, D6).
     Win {
         /// The claiming seat.
         by: Seat,

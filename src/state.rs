@@ -224,19 +224,19 @@ pub struct Claims {
 /// ([`Phase::RobKongClaims::added`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RobKong {
-    /// `true` for a seat that has answered the rob claim (a `Pass`;
-    /// part 3 adds the rob-win, which resolves the hand immediately).
+    /// `true` for a seat that has answered the rob claim (a `Pass`,
+    /// or a rob `Win`, which resolves the hand immediately, D7).
     /// Only the three non-konger seats may answer — the konger's
     /// `Pass` is `ClaimUnavailable` (it is not a claimant), and the
     /// rob-kong-consistency invariant rejects a corrupted record in
     /// which the konger has.
     pub answered: [bool; 4],
-    /// `true` for a seat eligible to win on the kong (FR-K3, part 3):
-    /// for an **added** kong (part 3a), the seat's 13-tile hand plus
-    /// the pending fourth tile is a winning shape at the minimum faan
-    /// (computed at the declaration, no boat rule — the robbed tile is
-    /// a kong tile, not a discard); for a **concealed** kong (part
-    /// 3b), the orphans-only shape (FR-K4): the seat's 13-tile hand
+    /// `true` for a seat eligible to win on the kong (FR-K3): for an
+    /// **added** kong, the seat's 13-tile hand plus the pending fourth
+    /// tile is a winning shape at the minimum faan (computed at the
+    /// declaration, no boat rule — the robbed tile is a kong tile, not
+    /// a discard); for a **concealed** kong, the orphans-only shape
+    /// (FR-K4): the seat's 13-tile hand
     /// plus the kong's tile forms the **thirteen orphans** — a
     /// standard winning shape does not qualify, and no minimum-fan
     /// check applies (a 13-orphans win is 13 faan, above any valid
@@ -340,6 +340,14 @@ pub struct GameState {
     /// kind leaves its hand (by discard or by any kong of that kind),
     /// so a later same-kind added kong on a head turn scores
     /// `WinOnKong`, not `KongOnKong`. `None` straight after the deal.
+    ///
+    /// **Single-slot boundary** (principal review N7): each seat
+    /// tracks only one replacement kind — if a seat holds a copy of
+    /// kind `A` from a replacement, then draws a replacement of a
+    /// different kind `B`, and later declares an added kong of `A`,
+    /// the slot holds `B` and the kong scores `WinOnKong` instead of
+    /// `KongOnKong` (a rare two-kong interleave; the per-kind
+    /// provenance refinement is the registered follow-up task).
     pub last_kong_replacement: [Option<TileKind>; 4],
     /// The open claims phase's bookkeeping (T4.1.1, FR-P1): `Some`
     /// exactly while the phase is [`Phase::ClaimsOpen`].
@@ -652,6 +660,7 @@ impl GameState {
             } => match &self.rob_kong {
                 Some(rob) => {
                     rob.answered[konger.index()]
+                        || rob.eligible[konger.index()]
                         || (*added && self.players[konger.index()].hand.get(tile.kind()) > 0)
                 }
                 None => true,

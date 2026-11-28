@@ -17,20 +17,20 @@
 //! claim and its tail replacement, T4.1.1 part 2), or to the next
 //! turn's auto-draw.
 //!
-//! **Staging (Epic 4, T4.2.1):** `RobKongClaims { tile, konger,
-//! added }` is live (parts 1–2) — an in-turn concealed kong declared
-//! under `Ruleset::orphans_may_rob_concealed_kong` (FR-R1, `added:
-//! false`) or an in-turn added kong (T4.2.1 part 2, `added: true` —
-//! the rob phase is always open for an added kong, the flag does not
-//! gate it) enters it, and the other three seats must each `Pass`
-//! before the kong forms and the replacement draw happens (this pass
-//! is pass-only). The rob **win** path (the other three may ron the
-//! konged tile — a standard hand on an added kong's added tile, or a
-//! thirteen-orphans hand on a concealed kong's tile, FR-K3) lands in
-//! **T4.2.1 part 3** (a `Win` during the phase is
-//! [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable)
-//! for every seat until then; the `Kong` `Open` claim is live —
-//! T4.1.1 part 2).
+//! `RobKongClaims { tile, konger, added }` is live (T4.2.1): an
+//! in-turn concealed kong declared under
+//! `Ruleset::orphans_may_rob_concealed_kong` (FR-R1, `added: false`)
+//! or an in-turn added kong (`added: true` — the rob phase is always
+//! open for an added kong, the flag does not gate it) enters it, and
+//! the other three seats each answer — a `Pass`, or a rob **win** for
+//! an eligible seat (a standard hand on an added kong's tile, or a
+//! thirteen-orphans hand on a concealed kong's tile, FR-K3), which
+//! resolves the hand immediately (D7). A pass-all forms the kong and
+//! draws its replacement; a `Win` from a non-eligible seat (or the
+//! konger) is
+//! [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable),
+//! and a boat pass never blocks a rob (the boat rule applies to
+//! repeat rons only, D6).
 
 use crate::hand::Seat;
 use crate::scoring::fans::FanName;
@@ -141,11 +141,10 @@ pub enum Phase {
         from: Seat,
     },
     /// A kong is under rob claim (T4.2.1, FR-K3): `konger` declared
-    /// a kong of `tile` — the in-turn concealed kong (part 1,
-    /// `added: false`) or the in-turn added kong (part 2,
-    /// `added: true`) — and the other three seats must each answer
-    /// (`Pass` in this pass; the rob `Win` for an eligible seat,
-    /// which resolves the hand immediately, lands in part 3). A
+    /// a kong of `tile` — the in-turn concealed kong (`added: false`)
+    /// or the in-turn added kong (`added: true`) — and the other
+    /// three seats each answer: `Pass`, or for a rob-eligible seat
+    /// `Win`, which resolves the hand immediately (D7). A
     /// successful pass-all forms the kong and draws its tail
     /// replacement, ending in `InTurn { konger, Tail }`. The per-seat
     /// answer and eligibility bookkeeping is engine-internal in
@@ -164,12 +163,12 @@ pub enum Phase {
         tile: TileId,
         /// The seat that declared the kong.
         konger: Seat,
-        /// `true` for an added kong (T4.2.1 part 2): the pending
-        /// tile is the kind's fourth copy (out of the konger's
-        /// hand), and the konged kind is face-up (public —
+        /// `true` for an added kong: the pending tile is the kind's
+        /// fourth copy (out of the konger's hand), and the konged
+        /// kind is face-up (public —
         /// [`PhasePublic::RobKongClaims::tile`] carries it). `false`
-        /// (part 1): a concealed kong — the four tiles stay in the
-        /// hand, and the kind is private (FR-K4).
+        /// for a concealed kong — the four tiles stay in the hand,
+        /// and the kind is private (FR-K4).
         added: bool,
     },
     /// The hand has ended with `outcome`.
@@ -206,17 +205,17 @@ pub enum PhasePublic {
         from: Seat,
     },
     /// A kong is under rob claim (T4.2.1, FR-K3): `konger` declared
-    /// the kong and the other three seats must answer before it forms
-    /// (part 1: `Pass` only — part 2 adds `Win` for an eligible seat).
-    /// The phase is public (that a kong was declared and by whom);
-    /// the konged kind is `Some` only for a face-up kong (part 2) —
-    /// a concealed kong's kind stays private (FR-K4, §11).
+    /// the kong and the other three seats each answer — a `Pass`, or
+    /// a rob `Win` for an eligible seat, which resolves the hand
+    /// immediately (D7). The phase is public (that a kong was
+    /// declared and by whom); the konged kind is `Some` only for a
+    /// face-up kong — a concealed kong's kind stays private (FR-K4,
+    /// §11).
     RobKongClaims {
         /// The seat that declared the kong.
         konger: Seat,
-        /// The konged tile kind — `Some` for a face-up kong (T4.2.1
-        /// part 2), `None` for a concealed kong (part 1: the only
-        /// producer, and the kind is hidden).
+        /// The konged tile kind — `Some` for a face-up kong, `None`
+        /// for a concealed kong (the kind is hidden, FR-K4).
         tile: Option<TileKind>,
     },
     /// The hand has ended with `outcome`.
