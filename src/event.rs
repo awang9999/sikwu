@@ -45,13 +45,14 @@ pub struct Event {
 /// What happened at one step (see the module docs for the visibility
 /// rules).
 ///
-/// Grows in later passes: the rob-win event lands with T4.2.1 part 3.
-/// The draw announcement (`Drew`) is emitted by the turn loop from
-/// T3.2.2. The ron claim itself rides the [`EventKind::Terminal`]
-/// outcome (a win is a terminal fact); the pung, chow and open-kong
-/// claims are non-terminal and have their own events (T4.1.1); the
-/// in-turn kongs are non-terminal and have their own events (the
-/// `ConcealedKong`, T4.2.1 part 1; the `AddedKong`, T4.2.1 part 2).
+/// The ron claim itself rides the [`EventKind::Terminal`] outcome (a
+/// win is a terminal fact); the pung, chow and open-kong claims are
+/// non-terminal and have their own events (T4.1.1); the in-turn kongs
+/// are non-terminal and have their own events (the `ConcealedKong`,
+/// T4.2.1 part 1; the `AddedKong`, T4.2.1 part 2). The rob win
+/// (T4.2.1 part 3) has its own event ([`EventKind::RobKongWin`]) —
+/// one per winner, D8 — riding the same step as the
+/// [`EventKind::Terminal`] win it precedes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EventKind {
@@ -173,6 +174,29 @@ pub enum EventKind {
         by: Seat,
         /// The konged tile kind (the kind of the exposed pung and of
         /// the pending fourth tile).
+        tile: TileKind,
+    },
+    /// `winner` won by robbing `konger`'s kong (T4.2.1 part 3,
+    /// FR-K3, FR-K7): `winner`'s 13-tile hand plus the kong's tile is
+    /// a winning shape at the minimum faan. The win resolves the hand
+    /// immediately (D7); this event rides the step's
+    /// [`EventKind::Terminal`] win, one per winner (a multi-winner rob
+    /// under `multiple_winners`, D8), in seat order.
+    ///
+    /// **The tile is public in this pass**: part 3 covers added kongs
+    /// only, and an added kong is face-up (the konged kind is public —
+    /// see [`EventKind::AddedKong`]). The concealed-kong rob (part
+    /// 3b) is pass-only until it lands, when this variant must carry
+    /// the tile conditionally (FR-K4: a concealed kong's kind is
+    /// private).
+    RobKongWin {
+        /// The seat that won on the kong.
+        winner: Seat,
+        /// The seat whose kong was robbed (the payer — the
+        /// "dealer-in" of the win).
+        konger: Seat,
+        /// The konged tile kind (the tile the winner's hand completed
+        /// with).
         tile: TileKind,
     },
 }

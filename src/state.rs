@@ -228,13 +228,16 @@ pub struct RobKong {
     /// which the konger has.
     pub answered: [bool; 4],
     /// `true` for a seat eligible to win on the kong (FR-K3, part 3):
-    /// a standard hand on an added kong's added tile, or a
-    /// thirteen-orphans hand on a concealed kong's tile. Parts 1–2
-    /// (this pass) keep every entry `false` — the eligibility and the
-    /// win-resolution path land in part 3; a `Win` during the phase
-    /// is therefore
+    /// for an **added** kong (part 3a — this pass), the seat's
+    /// 13-tile hand plus the pending fourth tile is a winning shape
+    /// at the minimum faan (computed at the declaration, no boat
+    /// rule — the robbed tile is a kong tile, not a discard); for a
+    /// **concealed** kong (part 3b), a thirteen-orphans hand on the
+    /// kong's tile. A concealed kong's phase keeps every entry
+    /// `false` (part 3b), so its `Win` is
     /// [`CommandError::ClaimUnavailable`](crate::engine::CommandError::ClaimUnavailable)
-    /// for every seat.
+    /// for every seat; a `Win` from a non-eligible seat on an added
+    /// kong is `ClaimUnavailable` too.
     pub eligible: [bool; 4],
 }
 

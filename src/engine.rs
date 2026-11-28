@@ -28,7 +28,7 @@
 //! | `Tsumo` | **complete** (T3.2.3): the completed hand is scored through E2 — best shape over all decompositions and special shapes (FR-V6), `total_fan`, the `min_fan` check — valid → `Outcome::Win` (tsumo split + the liability hook), no shape or below the minimum → `Outcome::FalseWin` (FR-N1, an `Outcome`, not an error). Terminal observations reveal the winner's full concealed hand to every seat | — |
 //! | `Kong` `Open` | **complete** as a claim on a discard (T4.1.1 part 2, FR-C3): eligibility (a triplet in hand, no exposed pung of the kind), priority (win > kong > pung > chow, FR-P2), and resolution (the face-up meld, the tile move out of the river, the tail replacement draw — exhaustion → `Terminal::Draw`, D1) | — |
 //! | `Kong` `Concealed` | **complete** as an in-turn declaration (T4.2.1 part 1, FR-K2): legal on a `Deal`/`Head`/`Tail` turn when the seat holds all four copies of the kind (`InvalidTile` otherwise); never on a claimed turn (FR-C8, `WrongPhase`). Under the rob rule (FR-R1, default) the declaration opens the `RobKongClaims` phase — pass-only in this pass (the rob win, FR-K3, lands in part 3) — and the kong forms, with its tail replacement (exhaustion → `Terminal::Draw`, D1), once every other seat has passed; with the rule off the kong forms immediately | — |
-//! | `Kong` `Added` | **complete** as an in-turn declaration (T4.2.1 part 2, FR-K1): legal on a `Deal`/`Head`/`Tail` turn when the seat holds an exposed pung of the kind and a fourth copy in hand (`InvalidTile` otherwise); never on a claimed turn (FR-C8, `WrongPhase`). The fourth tile leaves the hand (pending in the phase) and the `RobKongClaims` phase opens — always (the rob flag does not gate it) and pass-only in this pass (the rob win, FR-K3, lands in part 3); the pass-all upgrades the pung to the face-up kong (`source: None`) and draws the tail replacement (exhaustion → `Terminal::Draw`, D1). Declaring on a kong-replacement turn sets the double-kong fact (FR-K5), read by the tsumo path (`KongOnKong`) and cleared by the konger's next discard | — |
+//! | `Kong` `Added` | **complete** as an in-turn declaration (T4.2.1 part 2, FR-K1): legal on a `Deal`/`Head`/`Tail` turn when the seat holds an exposed pung of the kind and a fourth copy in hand (`InvalidTile` otherwise); never on a claimed turn (FR-C8, `WrongPhase`). The fourth tile leaves the hand (pending in the phase) and the `RobKongClaims` phase opens — always (the rob flag does not gate it), with the rob-win eligibility computed for the three non-konger seats (T4.2.1 part 3, FR-K3): an eligible seat's `Win` resolves the hand immediately (D7 — the winner set is the eligible non-passed seats, `multiple_winners` applied exactly as to the rons, D8), scored as a ron of the kong tile with the `robbed_kong` flag (the `RobTheKong` fan) and paid by the konger per the ron payer rule (no liability, FR-N2); the pass-all upgrades the pung to the face-up kong (`source: None`) and draws the tail replacement (exhaustion → `Terminal::Draw`, D1). Declaring on a kong-replacement turn sets the double-kong fact (FR-K5), read by the tsumo path (`KongOnKong`) and cleared by the konger's next discard | — |
 //! | `Chow` / `Pung` / `Win` / `Pass` | **complete** as claims (T4.1.1): the collect-then-commit claims phase, the priority resolution (a ron resolves immediately, D7), the boat rule on a pass on a win (FR-P5, D6) | — |
 //!
 //! `begin_hand` is an associated function returning
@@ -471,14 +471,11 @@ impl Engine {
                 added,
             } => match cmd {
                 Command::Pass { by } => self.rob_pass(by, *tile, *konger, *added)?,
-                // Parts 1–2: no seat is rob-win-eligible (the
-                // eligibility and the win-resolution land in part 3)
-                // — `Win` is `ClaimUnavailable` for every seat, like
-                // a claim in the claims phase from a seat with no
-                // options.
-                Command::Win { by } => {
-                    return Err(CommandError::ClaimUnavailable { by, command: cmd });
-                }
+                // Part 3 (added kong, FR-K3): an eligible non-konger
+                // seat may win on the kong; the win resolves the hand
+                // immediately (D7). A concealed kong (part 3b) and a
+                // non-eligible seat are `ClaimUnavailable`.
+                Command::Win { by } => self.rob_win(by, *tile, *konger, *added)?,
                 _ => {
                     return Err(CommandError::WrongPhase {
                         by: cmd.by(),
@@ -625,15 +622,16 @@ impl Engine {
     }
 
     /// The observing seat's available commands while a rob-kong phase
-    /// is open (T4.2.1 parts 1–2, FR-K3): exactly
-    /// [`ClaimOption::Pass`] for an unanswered non-konger seat — the
-    /// konger is not a claimant (it declared the kong; its `Pass` is
-    /// `ClaimUnavailable`), and an answered seat holds nothing (a
-    /// repeat `Pass` is `WrongPhase`, like the claims phase). Part 3
-    /// seam: a rob-win-eligible seat would see [`ClaimOption::Win`]
-    /// first (the FR-P2 priority order); parts 1–2 keep every
-    /// [`RobKong::eligible`] entry `false`, so this is a `Pass`
-    /// alone.
+    /// is open (T4.2.1, FR-K3): [`ClaimOption::Win`] for an
+    /// unanswered rob-win-eligible non-konger seat (part 3, added
+    /// kongs — the FR-P2 priority order puts the win first) plus
+    /// [`ClaimOption::Pass`], and the `Pass` alone for an ineligible
+    /// seat — the konger is not a claimant (it declared the kong;
+    /// its `Pass` is `ClaimUnavailable`), and an answered seat holds
+    /// nothing (a repeat `Pass` is `WrongPhase`, like the claims
+    /// phase). A concealed kong (part 3b) keeps every
+    /// [`RobKong::eligible`] entry `false`, so its phase is a
+    /// `Pass` alone.
     fn my_rob_claims_for(&self, seat: Seat, konger: Seat, rob: &RobKong) -> Vec<ClaimOption> {
         if seat == konger || rob.answered[seat.index()] {
             return Vec::new();
@@ -815,6 +813,62 @@ impl Engine {
         // FR-V6 (T4.2.1 part 1): the menzen-break fact (the rule is
         // on and the seat holds an exposed concealed kong) — the
         // eligibility and the resolution score identically.
+        let broke_menzen = self.concealed_kong_broke_menzen(seat);
+        let Some(choice) = best_scoring_shape(
+            &completed,
+            seat_wind_of(seat),
+            self.state.round_wind,
+            &player.flowers,
+            source,
+            flags,
+            broke_menzen,
+        ) else {
+            return false;
+        };
+        let ctx = FaanContext {
+            hand: &completed,
+            best: choice.as_borrowed(),
+            seat_wind: seat_wind_of(seat),
+            round_wind: self.state.round_wind,
+            flowers: &player.flowers,
+            source,
+            flags,
+            concealed_kong_broke_menzen: broke_menzen,
+        };
+        meets_minimum(&ctx, &self.state.rules)
+    }
+
+    /// Whether `seat`'s 13-tile hand plus the kong's `tile` is a
+    /// winning shape reaching the minimum faan as a rob of `konger`'s
+    /// kong (FR-K3, T4.2.1 part 3) — the rob analogue of
+    /// [`Self::ron_would_win`]: the same shape and minimum check
+    /// through the E2 pipeline, with the rob win source (the konger
+    /// as the dealer-in, `via_rob_kong: true`) and the `robbed_kong`
+    /// win-condition flag. The boat rule does not apply (the robbed
+    /// tile is a kong tile, not a discard — FR-P5 is a discard-claim
+    /// rule), and no other flag applies (the winning tile is neither
+    /// a discard nor a replacement draw). The eligibility and the
+    /// resolution score identically (the same source and flags), so
+    /// the minimum check is consistent with the scored total.
+    fn rob_would_win(&self, seat: Seat, tile: TileKind, konger: Seat) -> bool {
+        let player = &self.state.players[seat.index()];
+        let mut completed_hand = player.hand;
+        completed_hand
+            .add(tile)
+            .expect("a non-flower kong tile is accepted");
+        let Ok(completed) = CompletedHand::new(completed_hand, player.melds.clone()) else {
+            return false;
+        };
+        let source = WinSource::Ron {
+            dealer_in: konger,
+            via_rob_kong: true,
+        };
+        let flags = WinFlags {
+            robbed_kong: true,
+            ..WinFlags::default()
+        };
+        // FR-V6: the menzen-break fact — the eligibility and the
+        // resolution score identically.
         let broke_menzen = self.concealed_kong_broke_menzen(seat);
         let Some(choice) = best_scoring_shape(
             &completed,
@@ -1645,14 +1699,19 @@ impl Engine {
     /// the phase, not in any hand, river, or wall — the
     /// tile-conservation invariant counts it, the rob-kong-consistency
     /// invariant keeps it out of the hand), and the exposed pung stays
-    /// a pung until the phase resolves, when it is upgraded to the
-    /// face-up kong absorbing the fourth tile (the provenance rule,
-    /// FR-K1: an added kong is face-up with `source: None` — the
-    /// pung's discarder source is dropped). The rob phase is **always
+    /// a pung until the phase resolves — the pass-all resolution
+    /// upgrades it to the face-up kong absorbing the fourth tile (the
+    /// provenance rule, FR-K1: an added kong is face-up with
+    /// `source: None` — the pung's discarder source is dropped),
+    /// while a rob win ends the hand with the pung surviving
+    /// untouched and the pending tile taken by the winner (T4.2.1
+    /// part 3, [Self::resolve_rob_kong]). The rob phase is **always
     /// open** for an added kong (FR-R1's
     /// `orphans_may_rob_concealed_kong` gates only the concealed
-    /// kong's phase) and pass-only in this pass (the rob win, FR-K3,
-    /// lands in part 3).
+    /// kong's phase), with the rob-win eligibility (FR-K3) computed
+    /// for the three non-konger seats: each seat's 13-tile hand plus
+    /// the pending fourth tile is a winning shape at the minimum faan
+    /// ([Self::rob_would_win] — the boat rule does not apply).
     ///
     /// FR-K5: when the declaration happens on a kong-replacement turn
     /// (the fourth tile came itself from a kong replacement draw — the
@@ -1665,7 +1724,11 @@ impl Engine {
     /// is public — the kong is face-up) carries the step's `seq`; the
     /// formation events (the replacement's `FlowerExposed` chain and
     /// the tile-less `Drew`, or the `Terminal`) carry the declaration's
-    /// `seq` at the pass-all resolution ([Self::rob_pass]).
+    /// `seq` at the pass-all resolution ([Self::rob_pass]), and the
+    /// rob-win resolution ([Self::rob_win]) emits one
+    /// [`EventKind::RobKongWin`] per winner (D8) before its
+    /// [`EventKind::Terminal`] win — also at the declaration's `seq`
+    /// (D7: the win resolves within the step, no seq increment).
     fn added_kong(&mut self, by: Seat, tile: TileKind) -> Result<Vec<Event>, CommandError> {
         let index = by.index();
         // An exposed pung of the kind (face-up — a concealed kong is
@@ -1698,11 +1761,20 @@ impl Engine {
             konger: by,
             added: true,
         };
+        // FR-K3 (T4.2.1 part 3): the rob-win eligibility — each
+        // non-konger seat's 13-tile hand plus the pending fourth
+        // tile is a winning shape at the minimum faan. The boat rule
+        // does not apply (the robbed tile is a kong tile, not a
+        // discard), and the konger itself is never eligible (it
+        // declared the kong).
+        let mut eligible = [false; 4];
+        for (i, seat_eligible) in eligible.iter_mut().enumerate() {
+            let seat = Seat::from_index(i).expect("seat index is in 0..4");
+            *seat_eligible = seat != by && self.rob_would_win(seat, tile, by);
+        }
         self.state.rob_kong = Some(RobKong {
             answered: [false; 4],
-            // Parts 1–2: no seat is rob-win-eligible (part 3
-            // computes the FR-K3 eligibility here).
-            eligible: [false; 4],
+            eligible,
         });
         Ok(vec![Event {
             seq: step,
@@ -1890,6 +1962,217 @@ impl Engine {
             Ok(self.kong_replacement_draw(konger, step))
         } else {
             Ok(self.form_concealed_kong(konger, tile.kind(), step))
+        }
+    }
+
+    /// The rob win (T4.2.1 part 3, FR-K3): the sender (an eligible
+    /// non-konger seat) wins on the kong — the sender's 13-tile hand
+    /// plus the kong's tile is a winning shape at the minimum faan.
+    /// The win resolves the phase **immediately** (D7), like a ron:
+    /// the winner set is every eligible non-passed seat, independent
+    /// of which eligible seat sent the `Win` — `multiple_winners` →
+    /// all of them win (一炮多響, D8); otherwise the nearest
+    /// counterclockwise winner from the konger wins alone. A
+    /// non-eligible seat — including the konger, which is not a
+    /// claimant — is `ClaimUnavailable`, like a claim in the claims
+    /// phase from a seat with no options; an already-passed seat is
+    /// `WrongPhase` (the rob is committed); a concealed kong (part
+    /// 3b) is pass-only in this pass — `Win` is `ClaimUnavailable`
+    /// there.
+    fn rob_win(
+        &mut self,
+        by: Seat,
+        tile: TileId,
+        konger: Seat,
+        added: bool,
+    ) -> Result<Vec<Event>, CommandError> {
+        let cmd = Command::Win { by };
+        if !added || by == konger {
+            return Err(CommandError::ClaimUnavailable { by, command: cmd });
+        }
+        let rob = self
+            .state
+            .rob_kong
+            .as_ref()
+            .expect("the rob-kong phase always carries its record");
+        if rob.answered[by.index()] {
+            return Err(CommandError::WrongPhase { by, command: cmd });
+        }
+        if !rob.eligible[by.index()] {
+            return Err(CommandError::ClaimUnavailable { by, command: cmd });
+        }
+        // The win resolves within the declaration's step (D7): the
+        // `Terminal` carries the declaration's seq — the rob answers
+        // are bookkeeping, not separate steps (FR-B4), so no seq
+        // increment (like the ron, the event stream and seq
+        // progression match the no-claim fast path exactly).
+        let step = self.state.seq;
+        let outcome = self.resolve_rob_kong(tile, konger);
+        // The replayable rob event (one per winner, D8, in seat
+        // order) precedes the `Terminal` in the step: who won, on
+        // whose kong, and the tile (public — the added kong is
+        // face-up, FR-K1).
+        let mut events = Vec::new();
+        if let Outcome::Win { winners, .. } = &outcome {
+            for winner in winners {
+                events.push(Event {
+                    seq: step,
+                    kind: EventKind::RobKongWin {
+                        winner: winner.winner,
+                        konger,
+                        tile: tile.kind(),
+                    },
+                });
+            }
+        }
+        events.push(Event {
+            seq: step,
+            kind: EventKind::Terminal { outcome },
+        });
+        Ok(events)
+    }
+
+    /// The rob-win resolution (T4.2.1 part 3, FR-K3, D7): the winner
+    /// set is every eligible seat that has not passed, independent of
+    /// command arrival order (the `Win` sender is one of them — an
+    /// eligible seat's answers are still pending, and they win
+    /// unless they have passed). `multiple_winners` → all of them
+    /// win (一炮多響, D8 — the same rule as the rons); otherwise the
+    /// nearest counterclockwise winner from the konger wins alone.
+    /// Each winner is scored through E2 as a ron of the kong's tile
+    /// (the konger as the dealer-in, `via_rob_kong: true`, the
+    /// `robbed_kong` flag); the outcome's `transfers` is the sum of
+    /// the winners' payouts (zero-sum, paid by the konger per the
+    /// ron payer rule — no liability, FR-N2).
+    ///
+    /// The pending fourth tile leaves the phase: each winner takes
+    /// the robbed tile into its hand (a multi-winner rob duplicates
+    /// the single physical tile, one per winner — the
+    /// tile-conservation invariant accounts for the duplication,
+    /// like the multi-winner ron), and the konger's exposed pung
+    /// survives untouched (it is not upgraded to a kong — the hand
+    /// ends before the pass-all upgrade, and no replacement is
+    /// drawn).
+    fn resolve_rob_kong(&mut self, tile: TileId, konger: Seat) -> Outcome {
+        let rob = self
+            .state
+            .rob_kong
+            .take()
+            .expect("the rob-kong phase always carries its record");
+        // The winner set: every eligible seat that has not passed.
+        let is_winner = |seat: &Seat| rob.eligible[seat.index()] && !rob.answered[seat.index()];
+        let all: Vec<Seat> = (0..4)
+            .filter_map(Seat::from_index)
+            .filter(|seat| is_winner(seat))
+            .collect();
+        let winners: Vec<Seat> = if self.state.rules.multiple_winners {
+            all
+        } else {
+            // The nearest counterclockwise winner from the konger
+            // (D8, like the rons' 截胡): the first winner in play
+            // order after the konger.
+            let mut current = konger;
+            let mut chosen = None;
+            for _ in 0..3 {
+                current = current.next();
+                if is_winner(&current) {
+                    chosen = Some(current);
+                    break;
+                }
+            }
+            // The rob claimant is always a winner, so this is set.
+            vec![chosen.expect("the rob claimant is in the winner set")]
+        };
+        // Score each winner as a rob of the kong (E2) and sum the
+        // payouts (the konger pays per the ron payer rule —
+        // `dealer_in` is the konger).
+        let source = WinSource::Ron {
+            dealer_in: konger,
+            via_rob_kong: true,
+        };
+        let mut scored: Vec<Winner> = Vec::with_capacity(winners.len());
+        let mut transfers = [Points::new(0); 4];
+        for winner in &winners {
+            let w = self.score_rob(*winner, tile.kind(), konger);
+            let pay = payout(*winner, w.total, &self.state.rules, &source)
+                .expect("a validated ruleset makes every rob split exact");
+            for (mine, theirs) in transfers.iter_mut().zip(pay.transfers) {
+                *mine += theirs;
+            }
+            scored.push(w);
+        }
+        let outcome = Outcome::Win {
+            winners: scored,
+            transfers,
+        };
+        // The pending fourth tile leaves the phase: each winner takes
+        // the robbed tile into its hand (after all the scoring — the
+        // scored hands are the 13-tile hands plus the tile).
+        for winner in &winners {
+            self.state.players[winner.index()]
+                .hand
+                .add(tile.kind())
+                .expect("a non-flower kong tile is accepted");
+        }
+        self.state.phase = Phase::Terminal(outcome.clone());
+        outcome
+    }
+
+    /// Score one winner's rob of the kong through E2 (T4.2.1 part
+    /// 3): the completed hand (the winner's 13-tile hand plus the
+    /// robbed tile), the best shape, the faan total, and the points
+    /// value. The minimum-fan check is guaranteed by the eligibility
+    /// (a winner is rob-eligible); the win source is the ron with
+    /// `via_rob_kong: true` (the konger as the dealer-in — the
+    /// payer) and the `robbed_kong` flag (the
+    /// [`FanName::RobTheKong`] fan); no other flag applies (the
+    /// winning tile is neither a discard nor a replacement draw, and
+    /// a rob is not self-drawn — `SelfPick` does not score).
+    fn score_rob(&self, winner: Seat, tile: TileKind, konger: Seat) -> Winner {
+        let player = &self.state.players[winner.index()];
+        let mut completed_hand = player.hand;
+        completed_hand
+            .add(tile)
+            .expect("a non-flower kong tile is accepted");
+        let completed = CompletedHand::new(completed_hand, player.melds.clone())
+            .expect("a winner holds a complete hand");
+        let source = WinSource::Ron {
+            dealer_in: konger,
+            via_rob_kong: true,
+        };
+        let flags = WinFlags {
+            robbed_kong: true,
+            ..WinFlags::default()
+        };
+        let broke_menzen = self.concealed_kong_broke_menzen(winner);
+        let choice = best_scoring_shape(
+            &completed,
+            seat_wind_of(winner),
+            self.state.round_wind,
+            &player.flowers,
+            source,
+            flags,
+            broke_menzen,
+        )
+        .expect("a winner admits a winning shape");
+        let ctx = FaanContext {
+            hand: &completed,
+            best: choice.as_borrowed(),
+            seat_wind: seat_wind_of(winner),
+            round_wind: self.state.round_wind,
+            flowers: &player.flowers,
+            source,
+            flags,
+            concealed_kong_broke_menzen: broke_menzen,
+        };
+        let total = total_fan(&ctx, self.state.rules.fan_cap);
+        Winner {
+            winner,
+            items: total.items,
+            total: total.total,
+            points: payout(winner, total.total, &self.state.rules, &source)
+                .expect("a validated ruleset makes every rob split exact")
+                .points,
         }
     }
 
@@ -8183,6 +8466,1037 @@ mod tests {
                 },
             ]
         );
+    }
+
+    // ----------------------------------------------------------------
+    // T4.2.1 part 3a: robbing the added kong (FR-K3, D7, D8) —
+    // eligibility, immediate resolution, and payout.
+    //
+    // The rob fixtures share one line (East dealer, `labeled_setup`):
+    // East discards the kong kind (step 2); South pungs it (South
+    // holds three); South discards 1s (3); West 5s (4); North and
+    // East discard their unclaimable kinds (5, 6 — the head draws
+    // are 53, 54, 55 = 5s, 5s, 5s); South draws the head (56) and
+    // declares the added kong (7). Every discard is checked
+    // unclaimable (or ron-eligible where noted) against all three
+    // other hands — the model in the task notes pins the walls.
+    //
+    // Fixture A — the basic rob (West robs 5d). South = 5d×3, 2m,
+    // 3m, 4m, 8m, 9m, 1s, 2s, Green×2, 6s; East = 5d, 3d, 4d, 8d,
+    // 9d, 1s, 2s, 6m, 7m, 8m, Green×2, North×2; West = 4d, 6d,
+    // East×3, Red×3, 2m, 3m, 4m, South×2; North = 3d×2, 4d, 6d×2,
+    // 1s, 2s, 6s, 8m, 9m×2, South×2.
+    //   - At step 2 West is ron-eligible on the 5d (PrevailingWind +
+    //     RedDragon + ConcealedHand = 3) and passes it — the rob
+    //     then proves the boat rule does not apply to a kong.
+    //   - West's rob scores 4 faan (the same three + RobTheKong).
+    const ROB_KONG_FIXTURE_A: [(usize, usize); 82] = [
+        (0, 16),
+        (1, 8),
+        (2, 12),
+        (3, 28),
+        (4, 17),
+        (5, 18),
+        (6, 19),
+        (7, 76),
+        (8, 13),
+        (9, 20),
+        (10, 108),
+        (11, 109),
+        (12, 20),
+        (13, 108),
+        (15, 21),
+        (16, 32),
+        (17, 36),
+        (18, 40),
+        (19, 92),
+        (20, 80),
+        (21, 84),
+        (22, 101),
+        (23, 104),
+        (24, 110),
+        (25, 124),
+        (26, 125),
+        (27, 126),
+        (28, 101),
+        (29, 38),
+        (30, 42),
+        (31, 57),
+        (32, 96),
+        (33, 100),
+        (34, 128),
+        (35, 129),
+        (36, 37),
+        (37, 41),
+        (38, 130),
+        (39, 131),
+        (40, 77),
+        (41, 81),
+        (42, 85),
+        (43, 112),
+        (44, 102),
+        (45, 105),
+        (46, 106),
+        (47, 114),
+        (48, 120),
+        (49, 56),
+        (50, 113),
+        (51, 115),
+        (52, 121),
+        (56, 96),
+        (57, 108),
+        (76, 80),
+        (77, 101),
+        (80, 81),
+        (81, 101),
+        (84, 92),
+        (85, 101),
+        (92, 109),
+        (96, 109),
+        (100, 104),
+        (101, 110),
+        (102, 124),
+        (104, 125),
+        (105, 126),
+        (106, 130),
+        (108, 110),
+        (109, 110),
+        (110, 125),
+        (112, 128),
+        (113, 129),
+        (114, 131),
+        (115, 128),
+        (120, 124),
+        (121, 126),
+        (124, 130),
+        (125, 131),
+        (126, 130),
+        (128, 131),
+        (130, 131),
+    ];
+
+    // Fixture C — the double rob (East and West both rob 5d). East =
+    // 5d, 4d, 6d, 2m, 3m, 4m, 7s, 8s, 9s, East×3, South×2; West =
+    // 4d, 6d, 2m, 3m, 4m, 7s, 8s, 9s, Red×3, North×2; South and
+    // North as in fixture A.
+    //   - At step 2 West's 5d win is a shape win below the minimum
+    //     (2 faan) — ron-ineligible, so South's pung is the only
+    //     claim.
+    //   - On the added kong both East (PrevailingWind + ConcealedHand
+    //     + RobTheKong) and West (RedDragon + ConcealedHand +
+    //     RobTheKong) are eligible — 3 faan each.
+    const ROB_KONG_FIXTURE_C: [(usize, usize); 82] = [
+        (0, 16),
+        (1, 12),
+        (2, 20),
+        (3, 76),
+        (4, 17),
+        (5, 18),
+        (6, 19),
+        (7, 78),
+        (8, 13),
+        (9, 21),
+        (10, 77),
+        (11, 81),
+        (12, 13),
+        (13, 21),
+        (15, 22),
+        (16, 80),
+        (17, 84),
+        (18, 60),
+        (19, 64),
+        (20, 82),
+        (21, 86),
+        (22, 100),
+        (23, 104),
+        (24, 85),
+        (25, 61),
+        (26, 65),
+        (27, 69),
+        (28, 104),
+        (29, 37),
+        (30, 41),
+        (31, 57),
+        (32, 68),
+        (33, 108),
+        (34, 109),
+        (35, 110),
+        (37, 40),
+        (38, 128),
+        (39, 129),
+        (40, 124),
+        (41, 125),
+        (42, 126),
+        (43, 120),
+        (44, 101),
+        (45, 105),
+        (46, 106),
+        (47, 114),
+        (48, 112),
+        (49, 56),
+        (50, 121),
+        (51, 115),
+        (52, 113),
+        (56, 80),
+        (57, 86),
+        (60, 82),
+        (61, 76),
+        (64, 84),
+        (65, 82),
+        (68, 84),
+        (69, 78),
+        (76, 77),
+        (77, 81),
+        (78, 100),
+        (80, 85),
+        (84, 100),
+        (85, 104),
+        (86, 124),
+        (100, 125),
+        (101, 124),
+        (104, 125),
+        (105, 108),
+        (106, 109),
+        (108, 110),
+        (109, 128),
+        (110, 129),
+        (112, 126),
+        (113, 120),
+        (114, 124),
+        (115, 129),
+        (120, 128),
+        (121, 124),
+        (124, 126),
+        (128, 129),
+    ];
+
+    // Fixture B — the thirteen-orphans rob (West robs 1d). East =
+    // 1d, 8d×3, 7d×2, 6m×2, 5m×2, 4s×2, 3s, 2s; South = 1d×3, 2m,
+    // 3m, 4m, 8m×2, 9m×2, 1s×2, 6s; West = 9d×2, 1s, 9s, 1m, 9m,
+    // East, South, West, North, Red, Green, White (the 13 orphans
+    // minus the 1d); North = 2d×2, 3d×2, 4d×2, 5d×2, 6d×2, 7d, 1s,
+    // 9s.
+    //   - At step 2 West is ron-eligible on the 1d (the 13-orphans
+    //     limit, 13 + ConcealedHand) and passes it.
+    //   - The rob scores the limit formula: ThirteenOrphans (13) +
+    //     ConcealedHand + RobTheKong, raw 15, capped at 13.
+    const ROB_KONG_FIXTURE_B: [(usize, usize); 70] = [
+        (1, 28),
+        (2, 29),
+        (3, 30),
+        (4, 28),
+        (5, 29),
+        (6, 30),
+        (7, 76),
+        (8, 32),
+        (9, 38),
+        (10, 68),
+        (11, 72),
+        (12, 28),
+        (13, 29),
+        (14, 32),
+        (15, 38),
+        (16, 24),
+        (17, 25),
+        (18, 92),
+        (19, 93),
+        (20, 80),
+        (21, 84),
+        (22, 100),
+        (23, 101),
+        (24, 106),
+        (25, 108),
+        (26, 112),
+        (27, 116),
+        (30, 106),
+        (31, 108),
+        (32, 88),
+        (33, 89),
+        (34, 48),
+        (35, 49),
+        (36, 104),
+        (37, 105),
+        (38, 104),
+        (39, 105),
+        (40, 120),
+        (41, 124),
+        (42, 128),
+        (43, 132),
+        (44, 80),
+        (45, 84),
+        (46, 112),
+        (47, 105),
+        (48, 80),
+        (49, 56),
+        (50, 89),
+        (51, 69),
+        (52, 120),
+        (56, 106),
+        (68, 76),
+        (69, 76),
+        (76, 88),
+        (80, 104),
+        (84, 92),
+        (88, 93),
+        (89, 100),
+        (92, 101),
+        (93, 116),
+        (100, 108),
+        (101, 104),
+        (104, 106),
+        (105, 124),
+        (106, 128),
+        (108, 132),
+        (112, 128),
+        (116, 128),
+        (120, 124),
+        (124, 132),
+    ];
+
+    /// Drives the rob-kong line (the three fixtures above) to the
+    /// `RobKongClaims` phase: East discards `first_discard` (step
+    /// 2); South pungs it, and — when `west_boat_pass` — West (the
+    /// ron-eligible seat in fixtures A and B) passes the same
+    /// discard (the boat-rule setup, FR-P5: the kind joins West's
+    /// `passed_wins`); South discards 1s (3); West 5s (4); North
+    /// `north_discard` (5); East `east_second_discard` (6); South
+    /// draws the head (56) and declares the added kong of
+    /// `kong_tile` (7). Returns the engine (in `RobKongClaims`)
+    /// and every event so far.
+    fn drive_to_rob_claims(
+        rules: Ruleset,
+        fixture: &[(usize, usize)],
+        first_discard: TileKind,
+        west_boat_pass: bool,
+        north_discard: TileKind,
+        east_second_discard: TileKind,
+        kong_tile: TileKind,
+    ) -> (Engine, Vec<Event>) {
+        let wall = swapped_wall(fixture);
+        let mut setup = labeled_setup();
+        setup.rules = rules;
+        setup.wall = wall;
+        let (mut engine, mut events) = Engine::begin_hand(setup).expect("a valid setup");
+
+        // Step 2: East discards; South pungs (its three plus the
+        // discard). West answers when it is ron-eligible — the
+        // phase waits for every eligible seat.
+        events.extend(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::East,
+                    tile: first_discard,
+                })
+                .expect("the discard is legal in turn"),
+        );
+        events.extend(
+            engine
+                .apply(Command::Pung { by: Seat::South })
+                .expect("the pung is eligible"),
+        );
+        if west_boat_pass {
+            assert_eq!(
+                engine.observe(Seat::West).my_claims,
+                vec![ClaimOption::Win, ClaimOption::Pass],
+                "West is ron-eligible on the kong kind (the boat setup)"
+            );
+            events.extend(
+                engine
+                    .apply(Command::Pass { by: Seat::West })
+                    .expect("the pass is legal in the claims phase"),
+            );
+        }
+        assert!(
+            matches!(
+                engine.state().phase,
+                Phase::InTurn {
+                    seat: Seat::South,
+                    source: TurnSource::Claim
+                }
+            ),
+            "the pung hands South the claim turn"
+        );
+        // Steps 3–6: the unclaimable discards (the head draws: W 53,
+        // N 54, E 55 — all 5s).
+        for (seat, tile) in [
+            (Seat::South, "1s".parse().expect("a tile name")),
+            (Seat::West, "5s".parse().expect("a tile name")),
+            (Seat::North, north_discard),
+            (Seat::East, east_second_discard),
+        ] {
+            assert_eq!(in_turn(&engine), seat);
+            events.extend(
+                engine
+                    .apply(Command::Discard { by: seat, tile })
+                    .expect("a discard is legal in turn"),
+            );
+        }
+        // Step 7: South (in turn on the head draw at 56) declares
+        // the added kong.
+        events.extend(
+            engine
+                .apply(Command::Kong {
+                    by: Seat::South,
+                    kind: KongKind::Added,
+                    tile: kong_tile,
+                })
+                .expect("the added kong is legal in turn"),
+        );
+        (engine, events)
+    }
+
+    /// T4.2.1 part 3a (FR-K3, D7): the basic rob — West's 13-tile
+    /// hand plus the added 5d is a winning shape at the minimum faan,
+    /// so the phase is eligible for West (and no one else); West's
+    /// `Win` resolves the hand immediately on the declaration's
+    /// step, scored as a ron of the kong tile (the `RobTheKong` fan
+    /// on top of West's four ron fans), paid by the konger (South)
+    /// per the ron payer rule, zero-sum. The robbed tile lands in
+    /// the winner's terminal hand (the reveal includes it), the
+    /// konger's pung survives untouched, and the boat rule — West
+    /// passed a 3-fan ron of the same kind at step 2 — does not
+    /// block the rob.
+    #[test]
+    fn a_rob_win_wins_on_the_added_kong_and_is_paid_by_the_konger() {
+        let (mut engine, _events) = drive_to_rob_claims(
+            Ruleset::default(),
+            &ROB_KONG_FIXTURE_A,
+            "5d".parse().expect("a tile name"),
+            true,
+            "3d".parse().expect("a tile name"),
+            "8d".parse().expect("a tile name"),
+            "5d".parse().expect("a tile name"),
+        );
+        let five_d: TileKind = "5d".parse().expect("a tile name");
+        let state = engine.state();
+        // The phase: South's added kong of the 5d (the canonical
+        // base ID), with the rob-win eligibility computed — West
+        // only (East and North are shape wins away; South is the
+        // konger).
+        assert!(
+            matches!(
+                state.phase,
+                Phase::RobKongClaims {
+                    tile,
+                    konger: Seat::South,
+                    added: true
+                } if tile.kind() == five_d
+            ),
+            "the added kong opens the rob phase"
+        );
+        let rob = state
+            .rob_kong
+            .as_ref()
+            .expect("the rob-kong phase carries its record");
+        assert!(!rob.answered.iter().any(|&a| a));
+        assert_eq!(
+            rob.eligible,
+            [false, false, true, false],
+            "only West may rob (seat order E, S, W, N)"
+        );
+        // The boat setup: West passed a winning 5d discard at
+        // step 2 (FR-P5) — it was recorded in `passed_wins`, then
+        // cleared by the lap increment at step 6 (the turn returned
+        // to East before the kong at step 7). The rob must ignore
+        // the boat record either way (T4.1.1 assumption: a robbed
+        // kong is not a discard claim), so pin the kind back in and
+        // require the rob to proceed regardless.
+        engine.state.passed_wins[Seat::West.index()].insert(five_d);
+        // The observations: West sees the win first (the FR-P2
+        // priority order); East and North the pass alone; the
+        // konger nothing.
+        assert_eq!(
+            engine.observe(Seat::West).my_claims,
+            vec![ClaimOption::Win, ClaimOption::Pass]
+        );
+        assert_eq!(
+            engine.observe(Seat::East).my_claims,
+            vec![ClaimOption::Pass]
+        );
+        assert_eq!(
+            engine.observe(Seat::North).my_claims,
+            vec![ClaimOption::Pass]
+        );
+        assert!(engine.observe(Seat::South).my_claims.is_empty());
+
+        // West robs. The win resolves within the declaration's step
+        // (D7, no seq increment): the `RobKongWin` (who won, on
+        // whose kong, the tile) precedes the `Terminal`, both at the
+        // declaration's seq.
+        let events = engine
+            .apply(Command::Win { by: Seat::West })
+            .expect("the rob is legal");
+        let outcome = terminal_win(&engine);
+        assert_eq!(
+            engine.state().seq,
+            7,
+            "the rob resolves at the declaration's step (D7)"
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            Event {
+                seq: 7,
+                kind: EventKind::RobKongWin {
+                    winner: Seat::West,
+                    konger: Seat::South,
+                    tile: five_d,
+                },
+            }
+        );
+        assert_eq!(events[1].seq, 7);
+        assert!(matches!(events[1].kind, EventKind::Terminal { .. }));
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the rob is a win")
+        };
+        // A single winner (West). The konger (South) pays the full
+        // amount (DiscarderAll, the default), zero-sum — no
+        // liability (FR-N2: the robbed kong never triggers it).
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].winner, Seat::West);
+        assert_eq!(winners[0].total, 5, "items: {:?}", winners[0].items);
+        assert_eq!(
+            winners[0].points,
+            Points::new(128),
+            "5 faan: 32 points = 128 quarter units"
+        );
+        let items = winners[0].items.clone();
+        assert_eq!(
+            items.len(),
+            5,
+            "exactly PrevailingWind, RedDragon, NoFlowers, ConcealedHand, and RobTheKong: {items:?}"
+        );
+        assert!(items.contains(&(FanName::PrevailingWind, 1)));
+        assert!(items.contains(&(FanName::RedDragon, 1)));
+        assert!(items.contains(&(FanName::NoFlowers, 1)));
+        assert!(items.contains(&(FanName::ConcealedHand, 1)));
+        assert!(items.contains(&(FanName::RobTheKong, 1)));
+        assert!(
+            !items
+                .iter()
+                .any(|(name, _)| matches!(name, FanName::SelfPick)),
+            "a rob is not self-drawn — the SelfPick fan does not score"
+        );
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(0),
+                Points::new(-128),
+                Points::new(128),
+                Points::new(0)
+            ]
+        );
+        // The robbed tile landed in the winner's hand — the terminal
+        // reveal includes it — and the konger's pung survives
+        // untouched (not upgraded to a kong; the hand ended first).
+        let state = engine.state();
+        let revealed = hand_to_ids(&state.players[Seat::West.index()].hand);
+        assert_eq!(
+            revealed.len(),
+            14,
+            "the winner holds its 14-tile completed hand"
+        );
+        assert!(
+            revealed.iter().any(|id| id.kind() == five_d),
+            "the reveal includes the robbed tile"
+        );
+        let south_melds = &state.players[Seat::South.index()].melds;
+        assert_eq!(
+            south_melds,
+            &vec![Meld {
+                kind: MeldKind::Pung,
+                tile: five_d,
+                source: Some(Seat::East),
+            }],
+            "the konger's pung survives untouched (no replacement, no upgrade)"
+        );
+        // Every seat sees the same reveal (FR-V5/§11).
+        for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
+            let obs = engine.observe(seat);
+            assert_eq!(obs.winner_hand, Some(revealed.clone()));
+        }
+        // The invariants hold at the rob terminal (the pending tile
+        // is now in the winner's hand; the record is dropped).
+        assert!(
+            state.invariant_violations().is_empty(),
+            "the rob terminal is healthy: {:?}",
+            state.invariant_violations()
+        );
+    }
+
+    /// T4.2.1 part 3a (FR-S5): the same rob under
+    /// `RonPayer::DiscarderHalf` — the konger pays half, the other
+    /// two pay a quarter each, exact and zero-sum.
+    #[test]
+    fn a_rob_win_splits_the_konger_half() {
+        let rules = Ruleset {
+            ron_payer: RonPayer::DiscarderHalf,
+            ..Default::default()
+        };
+        let (mut engine, _events) = drive_to_rob_claims(
+            rules,
+            &ROB_KONG_FIXTURE_A,
+            "5d".parse().expect("a tile name"),
+            true,
+            "3d".parse().expect("a tile name"),
+            "8d".parse().expect("a tile name"),
+            "5d".parse().expect("a tile name"),
+        );
+        let events = engine
+            .apply(Command::Win { by: Seat::West })
+            .expect("the rob is legal");
+        let outcome = terminal_win(&engine);
+        assert_eq!(events.len(), 2, "the `RobKongWin` precedes the `Terminal`");
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the rob is a win")
+        };
+        assert_eq!(winners[0].winner, Seat::West);
+        assert_eq!(winners[0].total, 5, "items: {:?}", winners[0].items);
+        // 5 faan: 32 points = 128 quarter units; the konger pays
+        // half (64), the other two a quarter each (32).
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(-32),
+                Points::new(-64),
+                Points::new(128),
+                Points::new(-32),
+            ],
+            "items: {:?}",
+            winners[0].items
+        );
+    }
+
+    /// T4.2.1 part 3a (D7, D8): the double rob — East and West are
+    /// both eligible on South's added 5d. `multiple_winners` (the
+    /// default) → both win, independent of which eligible seat sent
+    /// the `Win` (West sent it; East had not answered) — the
+    /// transfers are the sum of the two payouts, zero-sum.
+    #[test]
+    fn a_double_rob_wins_for_every_eligible_seat() {
+        let (mut engine, _events) = drive_to_rob_claims(
+            Ruleset::default(),
+            &ROB_KONG_FIXTURE_C,
+            "5d".parse().expect("a tile name"),
+            true,
+            "4d".parse().expect("a tile name"),
+            "5s".parse().expect("a tile name"),
+            "5d".parse().expect("a tile name"),
+        );
+        let five_d: TileKind = "5d".parse().expect("a tile name");
+        let rob = engine
+            .state()
+            .rob_kong
+            .as_ref()
+            .expect("the rob-kong phase carries its record");
+        assert_eq!(
+            rob.eligible,
+            [true, false, true, false],
+            "East and West may rob (seat order E, S, W, N)"
+        );
+        // West robs before East has answered (D7: the winner set is
+        // the eligible non-passed seats, independent of arrival
+        // order).
+        let events = engine
+            .apply(Command::Win { by: Seat::West })
+            .expect("the rob is legal");
+        let outcome = terminal_win(&engine);
+        assert_eq!(
+            events.len(),
+            3,
+            "one `RobKongWin` per winner (D8) before the `Terminal`"
+        );
+        assert_eq!(
+            events[0].kind,
+            EventKind::RobKongWin {
+                winner: Seat::East,
+                konger: Seat::South,
+                tile: five_d,
+            },
+            "the winners are in seat order"
+        );
+        assert_eq!(
+            events[1].kind,
+            EventKind::RobKongWin {
+                winner: Seat::West,
+                konger: Seat::South,
+                tile: five_d,
+            }
+        );
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the rob is a win")
+        };
+        assert_eq!(winners.len(), 2);
+        assert_eq!(winners[0].winner, Seat::East);
+        assert_eq!(winners[1].winner, Seat::West);
+        // The winners score different hands — each payout is the
+        // winner's own fan value: East 5 (SeatWind, PrevailingWind,
+        // NoFlowers, ConcealedHand, RobTheKong) = 32 points = 128
+        // quarter units; West 4 (RedDragon, NoFlowers, ConcealedHand,
+        // RobTheKong) = 16 points = 64.
+        assert_eq!(winners[0].total, 5, "items: {:?}", winners[0].items);
+        assert_eq!(winners[0].points, Points::new(128));
+        assert_eq!(winners[1].total, 4, "items: {:?}", winners[1].items);
+        assert_eq!(winners[1].points, Points::new(64));
+        for w in winners {
+            let items = w.items.clone();
+            assert!(items.contains(&(FanName::ConcealedHand, 1)));
+            assert!(items.contains(&(FanName::RobTheKong, 1)));
+            assert!(items.contains(&(FanName::NoFlowers, 1)));
+        }
+        assert!(winners[0].items.contains(&(FanName::SeatWind, 1)));
+        assert!(winners[0].items.contains(&(FanName::PrevailingWind, 1)));
+        assert!(winners[1].items.contains(&(FanName::RedDragon, 1)));
+        // South pays each winner the full amount (DiscarderAll):
+        // East 128 + West 64 = −192 — zero-sum.
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(128),
+                Points::new(-192),
+                Points::new(64),
+                Points::new(0),
+            ]
+        );
+        // Both winners hold the robbed tile (the duplicated physical
+        // tile, one per winner — the conservation invariant accounts
+        // for it), and the konger's pung survives.
+        let state = engine.state();
+        for winner in [Seat::East, Seat::West] {
+            let revealed = hand_to_ids(&state.players[winner.index()].hand);
+            assert!(
+                revealed.iter().any(|id| id.kind() == five_d),
+                "winner {winner:?}'s reveal includes the robbed tile"
+            );
+        }
+        assert_eq!(
+            state.players[Seat::South.index()].melds[0].kind,
+            MeldKind::Pung
+        );
+        assert!(
+            state.invariant_violations().is_empty(),
+            "the double-rob terminal is healthy: {:?}",
+            state.invariant_violations()
+        );
+    }
+
+    /// T4.2.1 part 3a (D8): the same double-rob fixture with
+    /// `multiple_winners` off — the nearest counterclockwise winner
+    /// from the konger wins alone (West, the first eligible seat in
+    /// play order after South).
+    #[test]
+    fn a_double_rob_picks_the_nearest_when_multiple_winners_is_off() {
+        let rules = Ruleset {
+            multiple_winners: false,
+            ..Default::default()
+        };
+        let (mut engine, _events) = drive_to_rob_claims(
+            rules,
+            &ROB_KONG_FIXTURE_C,
+            "5d".parse().expect("a tile name"),
+            true,
+            "4d".parse().expect("a tile name"),
+            "5s".parse().expect("a tile name"),
+            "5d".parse().expect("a tile name"),
+        );
+        let events = engine
+            .apply(Command::Win { by: Seat::West })
+            .expect("the rob is legal");
+        let outcome = terminal_win(&engine);
+        assert_eq!(
+            events.len(),
+            2,
+            "one `RobKongWin` (the single winner) before the `Terminal`"
+        );
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the rob is a win")
+        };
+        assert_eq!(winners.len(), 1);
+        assert_eq!(
+            winners[0].winner,
+            Seat::West,
+            "the nearest counterclockwise winner from South"
+        );
+        // West's 4-fan hand: 16 points = 64 quarter units, paid in
+        // full by the konger (DiscarderAll).
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(0),
+                Points::new(-64),
+                Points::new(64),
+                Points::new(0)
+            ]
+        );
+        // East (eligible, non-passed) did not win: its hand is the
+        // steady 13 (no robbed tile).
+        let state = engine.state();
+        let five_d: TileKind = "5d".parse().expect("a tile name");
+        assert_eq!(state.players[Seat::East.index()].hand.len(), 13);
+        assert_eq!(
+            state.players[Seat::East.index()].hand.get(five_d),
+            0,
+            "East holds no copy of the robbed tile"
+        );
+    }
+
+    /// T4.2.1 part 3a (FR-V5): the thirteen-orphans rob — the limit
+    /// formula scores the limit fan (ThirteenOrphans, 13) plus the
+    /// non-limit win-condition fans (RobTheKong; ConcealedHand does
+    /// not stack on special hands — the E2 pin); the raw 14 is
+    /// capped at 13, and the konger pays the 13-fan value (8192
+    /// points = 32768 quarter units) in full.
+    #[test]
+    fn a_thirteen_orphans_rob_scores_the_limit_formula() {
+        let (mut engine, _events) = drive_to_rob_claims(
+            Ruleset::default(),
+            &ROB_KONG_FIXTURE_B,
+            "1d".parse().expect("a tile name"),
+            true,
+            "9s".parse().expect("a tile name"),
+            "8d".parse().expect("a tile name"),
+            "1d".parse().expect("a tile name"),
+        );
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let rob = engine
+            .state()
+            .rob_kong
+            .as_ref()
+            .expect("the rob-kong phase carries its record");
+        assert_eq!(
+            rob.eligible,
+            [false, false, true, false],
+            "only West's 13-orphans hand completes on the 1d"
+        );
+        let events = engine
+            .apply(Command::Win { by: Seat::West })
+            .expect("the rob is legal");
+        let outcome = terminal_win(&engine);
+        assert_eq!(events.len(), 2);
+        let Outcome::Win { winners, transfers } = outcome else {
+            panic!("the rob is a win")
+        };
+        assert_eq!(winners.len(), 1);
+        assert_eq!(winners[0].winner, Seat::West);
+        assert_eq!(winners[0].total, 13, "the raw 14 (13 + 1) is capped at 13");
+        assert_eq!(
+            winners[0].points,
+            Points::new(32768),
+            "13 faan: 8192 points = 32768 quarter units"
+        );
+        let items = winners[0].items.clone();
+        assert_eq!(
+            items.len(),
+            2,
+            "the limit fan plus the win-condition fans: {items:?}"
+        );
+        assert!(items.contains(&(FanName::ThirteenOrphans, 13)));
+        assert!(items.contains(&(FanName::RobTheKong, 1)));
+        assert_eq!(
+            *transfers,
+            [
+                Points::new(0),
+                Points::new(-32768),
+                Points::new(32768),
+                Points::new(0)
+            ]
+        );
+        // The reveal is the complete 13 orphans — including the
+        // robbed 1d.
+        let revealed = hand_to_ids(&engine.state().players[Seat::West.index()].hand);
+        assert_eq!(revealed.len(), 14);
+        assert!(revealed.iter().any(|id| id.kind() == one_d));
+    }
+
+    /// T4.2.1 part 3a (D7 legality): the `Win` is only for an
+    /// eligible non-konger seat — the konger and the non-eligible
+    /// seats are `ClaimUnavailable`, an already-passed seat is
+    /// `WrongPhase`, the other commands are `WrongPhase` in the
+    /// phase, and every answer after the rob win is `WrongPhase`
+    /// (the hand is over).
+    #[test]
+    fn rob_answers_outside_the_eligible_seat_are_rejected() {
+        let (mut engine, _events) = drive_to_rob_claims(
+            Ruleset::default(),
+            &ROB_KONG_FIXTURE_A,
+            "5d".parse().expect("a tile name"),
+            true,
+            "3d".parse().expect("a tile name"),
+            "8d".parse().expect("a tile name"),
+            "5d".parse().expect("a tile name"),
+        );
+        let five_d: TileKind = "5d".parse().expect("a tile name");
+        // The konger is not a claimant (it declared the kong), and
+        // the non-eligible seats hold no win.
+        assert_eq!(
+            engine.apply(Command::Win { by: Seat::South }).unwrap_err(),
+            CommandError::ClaimUnavailable {
+                by: Seat::South,
+                command: Command::Win { by: Seat::South },
+            }
+        );
+        assert_eq!(
+            engine.apply(Command::Win { by: Seat::East }).unwrap_err(),
+            CommandError::ClaimUnavailable {
+                by: Seat::East,
+                command: Command::Win { by: Seat::East },
+            }
+        );
+        assert_eq!(
+            engine.apply(Command::Win { by: Seat::North }).unwrap_err(),
+            CommandError::ClaimUnavailable {
+                by: Seat::North,
+                command: Command::Win { by: Seat::North },
+            }
+        );
+        // The other commands are not rob answers (A1/B1 convention:
+        // `WrongPhase` in the phase).
+        assert_eq!(
+            engine
+                .apply(Command::Discard {
+                    by: Seat::East,
+                    tile: five_d,
+                })
+                .unwrap_err(),
+            CommandError::WrongPhase {
+                by: Seat::East,
+                command: Command::Discard {
+                    by: Seat::East,
+                    tile: five_d,
+                },
+            }
+        );
+        assert_eq!(
+            engine.apply(Command::Tsumo { by: Seat::East }).unwrap_err(),
+            CommandError::WrongPhase {
+                by: Seat::East,
+                command: Command::Tsumo { by: Seat::East },
+            }
+        );
+        // An already-passed seat is `WrongPhase` (the rob is
+        // committed for it — D7, like the claims phase).
+        assert!(engine.apply(Command::Pass { by: Seat::West }).is_ok());
+        assert_eq!(
+            engine.apply(Command::Win { by: Seat::West }).unwrap_err(),
+            CommandError::WrongPhase {
+                by: Seat::West,
+                command: Command::Win { by: Seat::West },
+            }
+        );
+        // East (non-eligible) passes; the phase stays open for North.
+        assert!(engine.apply(Command::Pass { by: Seat::East }).is_ok());
+        // North passes too — West already passed its rob, so the
+        // pass-all resolution runs: the pung upgrades to the kong
+        // and South draws the tail replacement (the part-2 path,
+        // unchanged when nobody robs).
+        let events = engine
+            .apply(Command::Pass { by: Seat::North })
+            .expect("the last pass is legal");
+        assert!(
+            matches!(
+                engine.state().phase,
+                Phase::InTurn {
+                    seat: Seat::South,
+                    source: TurnSource::Tail
+                }
+            ),
+            "the pass-all resolution hands South the replacement turn"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Drew { by: Seat::South })),
+            "the replacement draw is announced"
+        );
+        assert_eq!(
+            engine.state().players[Seat::South.index()].melds[0].kind,
+            MeldKind::Kong { concealed: false },
+            "the pass-all upgrades the pung to the face-up kong"
+        );
+
+        // A fresh drive to the rob phase: West robs, and every later
+        // answer is `WrongPhase` (the hand is over — D7).
+        let (mut engine, _events) = drive_to_rob_claims(
+            Ruleset::default(),
+            &ROB_KONG_FIXTURE_A,
+            "5d".parse().expect("a tile name"),
+            true,
+            "3d".parse().expect("a tile name"),
+            "8d".parse().expect("a tile name"),
+            "5d".parse().expect("a tile name"),
+        );
+        // East passes first (a non-eligible seat may still pass).
+        assert!(engine.apply(Command::Pass { by: Seat::East }).is_ok());
+        assert!(
+            matches!(engine.state().phase, Phase::RobKongClaims { .. }),
+            "the phase stays open until the rob resolves it"
+        );
+        assert!(
+            engine.apply(Command::Win { by: Seat::West }).is_ok(),
+            "West robs (the win resolves immediately — D7)"
+        );
+        for cmd in [
+            Command::Pass { by: Seat::East },
+            Command::Pass { by: Seat::West },
+            Command::Win { by: Seat::West },
+            Command::Win { by: Seat::North },
+            Command::Pass { by: Seat::North },
+            Command::Win { by: Seat::South },
+        ] {
+            assert_eq!(
+                engine.apply(cmd).unwrap_err(),
+                CommandError::WrongPhase {
+                    by: cmd.by(),
+                    command: cmd,
+                },
+                "every answer after the rob win is WrongPhase"
+            );
+        }
+    }
+
+    /// T4.2.1 part 3a boundary (part 3b seam): a concealed kong's
+    /// rob phase is still pass-only in this pass — the eligibility
+    /// is all `false` (the thirteen-orphans rob of a concealed kong
+    /// lands in part 3b), so a `Win` is `ClaimUnavailable` for every
+    /// seat and the phase resolves on the passes.
+    #[test]
+    fn a_concealed_kongs_rob_phase_is_still_pass_only() {
+        let (mut engine, _events) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        engine
+            .apply(Command::Kong {
+                by: Seat::East,
+                kind: KongKind::Concealed,
+                tile: one_d,
+            })
+            .expect("the concealed kong is legal in turn (FR-K2)");
+        let state = engine.state();
+        let rob = state
+            .rob_kong
+            .as_ref()
+            .expect("the rob-kong phase carries its record");
+        assert!(
+            !rob.eligible.iter().any(|&e| e),
+            "part 3b computes the concealed-kong eligibility"
+        );
+        assert!(matches!(
+            state.phase,
+            Phase::RobKongClaims {
+                tile,
+                konger: Seat::East,
+                added: false
+            } if tile.kind() == one_d
+        ));
+        for seat in [Seat::South, Seat::West, Seat::North] {
+            assert_eq!(
+                engine.apply(Command::Win { by: seat }).unwrap_err(),
+                CommandError::ClaimUnavailable {
+                    by: seat,
+                    command: Command::Win { by: seat },
+                },
+                "the concealed kong is pass-only in this pass"
+            );
+        }
     }
 
     // Small local helpers: the fixed kinds of the double-kong

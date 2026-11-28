@@ -421,8 +421,9 @@ fn main() {
     scenario_exhaustion_draw();
 
     section("Explore on your own");
-    println!("  cargo test                        # 219 unit + 1 integration tests");
-    println!("  cargo test claim -- --nocapture   # the ron / pung / chow claim tests");
+    println!("  cargo test                        # 244 unit + 1 integration tests");
+    println!("  cargo test claim -- --nocapture   # the ron / pung / chow / kong claim tests");
+    println!("  cargo test rob -- --nocapture     # the robbing-the-kong tests");
     println!("  cargo test tsumo -- --nocapture   # the win / false-win acceptance tests");
     println!("  cargo test flower -- --nocapture  # the flower-pass tests");
     println!("  cargo run --example demo          # this walkthrough");
