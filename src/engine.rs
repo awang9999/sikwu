@@ -838,8 +838,8 @@ impl Engine {
     /// completes the hand at or above the minimum: the completed
     /// hand (the concealed tiles + `k`, the same melds) is run
     /// through the same E2 pipeline the tsumo command path validates
-    /// (shape **and** minimum faan — the shared
-    /// [`Engine::win_validation`] core). A shape-complete wait worth
+    /// (shape **and** minimum faan — the shared private
+    /// `win_validation` core). A shape-complete wait worth
     /// less than `min_fan` is **not** listed: the wait set respects
     /// the house rules.
     ///
