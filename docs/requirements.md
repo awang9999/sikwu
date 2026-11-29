@@ -115,8 +115,11 @@ IDs are stable; tasks and tests reference them.
 - **FR-C8.** A player may not declare a kong on the same turn they
   chowed or punged; a kong must follow their own draw.
 - **FR-C9.** Read-only queries (no state change):
-  - `legal_commands(seat) -> Vec<Command>` — everything the seat may
-    send right now (drives client UIs).
+  - `legal_commands(seat) -> Vec<Command>` — every command the seat
+    may send that the dispatcher would accept (drives client UIs);
+    `Tsumo` is offered only when the hand wins at `min_fan` (a false
+    tsumo is a `FalseWin` outcome on the command path, not excluded
+    from the projection).
   - `tenpai(seat) -> Vec<TileKind>` — the tile kinds that would complete
     the seat's hand at or above the minimum fan.
 
@@ -283,7 +286,9 @@ IDs are stable; tasks and tests reference them.
   advances (East → South → West → North). A full game is one "one East"
   (四個 East rounds, at least 16 hands).
 - **FR-M4.** After a false win the same hand is replayed: same wall,
-  same dealer, same scores as before the offending hand started.
+  same dealer, post-penalty scores — the penalty transfers are applied
+  when the false win is recorded (no rollback, no double application;
+  decision D9).
 
 ### 2.12 Configuration
 

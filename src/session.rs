@@ -472,6 +472,75 @@ mod tests {
     }
 
     #[test]
+    fn the_deal_passes_to_the_next_seat_not_the_winner() {
+        // FR-M2: the deal walks one seat counter-clockwise from the
+        // DEALER on a non-dealer win — it does not jump to the
+        // winner. The previous rotation test only pins the weaker
+        // reading (winner == next at every step); this one pins the
+        // stronger one, where winner != next.
+        let mut m = fresh();
+        // East is dealer; North (two seats away) wins. A
+        // "winner becomes dealer" regression would put North in the
+        // deal; the rule puts South.
+        m.record(&win(Seat::North, zero_sum(Seat::North)));
+        assert_eq!(
+            m.dealer,
+            Seat::South,
+            "the deal walks one seat CCW, not to the winner"
+        );
+        // South is dealer; West wins. Here winner == next, so both
+        // readings agree (kept as the control row).
+        m.record(&win(Seat::West, zero_sum(Seat::West)));
+        assert_eq!(m.dealer, Seat::West, "winner == next — both readings agree");
+        // West is dealer; East (the original dealer, three seats
+        // away) wins. "Winner becomes dealer" would put East in the
+        // deal; the rule puts North.
+        m.record(&win(Seat::East, zero_sum(Seat::East)));
+        assert_eq!(m.dealer, Seat::North, "again next, not the winner");
+    }
+
+    /// A 一炮多響-style win for `a` and `b` with the given
+    /// transfers.
+    fn multi_win(a: Seat, b: Seat, transfers: [Points; 4]) -> Outcome {
+        Outcome::Win {
+            winners: vec![
+                Winner {
+                    winner: a,
+                    items: Vec::new(),
+                    total: 3,
+                    points: Points::new(8),
+                },
+                Winner {
+                    winner: b,
+                    items: Vec::new(),
+                    total: 3,
+                    points: Points::new(8),
+                },
+            ],
+            transfers,
+        }
+    }
+
+    #[test]
+    fn the_dealer_stays_only_if_the_dealer_is_among_the_winners() {
+        let mut m = fresh();
+        // East is dealer and among the winners of a two-winner ron
+        // (East + North) → the deal stays.
+        m.record(&multi_win(Seat::East, Seat::North, zero_sum(Seat::East)));
+        assert_eq!(m.dealer, Seat::East, "dealer among the winners → stays");
+        // East stays dealer; a two-winner ron for North + West
+        // (dealer absent; NEITHER is South, the next seat) → the
+        // deal walks one seat to South. A "first-listed winner
+        // becomes dealer" regression would put North in the deal.
+        m.record(&multi_win(Seat::North, Seat::West, zero_sum(Seat::North)));
+        assert_eq!(
+            m.dealer,
+            Seat::South,
+            "dealer absent from the winners → rotates"
+        );
+    }
+
+    #[test]
     fn draw_keeps_the_dealer_iff_the_flag_is_set() {
         let staying = Ruleset {
             dealer_stays_on_draw: true,

@@ -655,10 +655,13 @@ impl Engine {
 
     /// The commands `seat` may legally issue in the current phase
     /// (FR-C9, T5.2.1 part 1) — a read-only projection of
-    /// [`Engine::apply`]'s dispatch, for UI enablement: a command
-    /// appears in the result if and only if it would not be
-    /// rejected with a `CommandError` (outcome-level adjudication —
-    /// a false tsumo — is not excluded). It agrees with the
+    /// [`Engine::apply`]'s dispatch, for UI enablement: every
+    /// command the seat may issue that the dispatcher would accept
+    /// into a transition. [`Command::Tsumo`] is the one
+    /// outcome-level exception — it is offered only when the hand
+    /// wins at `min_fan`, since a false tsumo is adjudicated as a
+    /// [`Outcome::FalseWin`] by the command path, not excluded
+    /// from it. It agrees with the
     /// per-seat claim projection the engine already publishes in
     /// [`Observation::my_claims`] (which carries the seat's
     /// available claims in a claims phase and its available rob
@@ -10715,6 +10718,23 @@ mod tests {
             vec![ClaimOption::Pass]
         );
         assert!(engine.observe(Seat::East).my_claims.is_empty());
+
+        // The FR-C9 projection agrees with the observation
+        // projection (T5.2.1 part 1): the eligible seat the
+        // `Win` first, then the `Pass`; the non-eligible
+        // non-konger the `Pass` alone; the konger nothing.
+        assert_eq!(
+            engine.legal_commands(Seat::West),
+            vec![
+                Command::Win { by: Seat::West },
+                Command::Pass { by: Seat::West }
+            ]
+        );
+        assert_eq!(
+            engine.legal_commands(Seat::South),
+            vec![Command::Pass { by: Seat::South }]
+        );
+        assert!(engine.legal_commands(Seat::East).is_empty());
 
         // West robs. The win resolves within the declaration's step
         // (D7, no seq increment): the `RobKongWin` (who won, on whose
