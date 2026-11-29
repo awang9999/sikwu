@@ -659,10 +659,11 @@ impl Engine {
     /// appears in the result if and only if it would not be
     /// rejected with a `CommandError` (outcome-level adjudication —
     /// a false tsumo — is not excluded). It agrees with the
-    /// per-seat claim projections the engine already publishes —
-    /// [`Observation::my_claims`] (claims phase) and
-    /// [`Observation::my_rob_claims`] (rob phase) — in the
-    /// [`Command`] shape instead of the [`ClaimOption`] shape.
+    /// per-seat claim projection the engine already publishes in
+    /// [`Observation::my_claims`] (which carries the seat's
+    /// available claims in a claims phase and its available rob
+    /// commands in a rob phase) — in the [`Command`] shape instead
+    /// of the [`ClaimOption`] shape.
     ///
     /// The `Vec` order is fixed (deterministic — no hash iteration
     /// reaches the result):
