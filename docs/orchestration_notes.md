@@ -864,3 +864,31 @@ kinds (3d/6d/9d), not two.
 Epic 5 scorecard: A1 30c68ff (274) · A2 b66b88d (278) · B1
 7662174 + 28fa1ea (284) · B2 7008cfb + 1c56af5 (293).
 NEXT: domain review over 30c68ff..1c56af5.
+
+## Epic 5 domain review — CLOSED, APPROVED (2026-11-29)
+
+Review: .pi/plans/2026-11-29-sikwu-epic5-review-domain.md, range
+30c68ff..1c56af5. VERDICT: APPROVED, zero BLOCKING. The reviewer
+re-derived all 23 AC-8 rows by hand (bookkeeping exact, zero-sum,
+final [132, −96, 42, −78]), adjudicated every boundary case of the
+distinct-dealer wind advance, confirmed the D9 false-win replay is
+faithful HK practice (penalty moved; only the hand is re-dealt),
+confirmed the min-fan-gated wait set is the right HK reading (a
+shape-complete wait that cannot legally win is a 詐糊, not a wait),
+verified the orphans/seven-pairs fixtures against orphans theory,
+and confirmed the B1/B2 refactors are behavior-preserving against
+the diffs. Four nitpicks:
+- F1: legal_commands preamble overclaims its "iff not rejected"
+  contract — the Tsumo case it names in the parenthetical is
+  excluded (offered only when the hand wins at min_fan). Fix the
+  doc; reconcile FR-C9's loose wording.
+- F2: requirements.md FR-M4 still says "same scores as before the
+  offending hand started" (pre-penalty) — contradicts approved D9
+  (post-penalty). Fix the FR-M4 wording.
+- F3: FR-M2's "deal passes to dealer.next(), NOT to the winner" is
+  unpinned — every existing non-dealer row happens to have winner
+  == dealer.next(). Add a winner-farther-than-next pin + the
+  multi-winner dealer-stay row.
+- F4: the rob-eligible [Win, Pass] projection of legal_commands is
+  not directly asserted. Add the assertion.
+Polish pass next, then principal review over the full Epic 5 range.
