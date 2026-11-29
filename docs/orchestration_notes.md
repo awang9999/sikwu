@@ -791,3 +791,26 @@ every recorded outcome (false hand + replay = 2). 19 new tests incl.
 the sharp wind-boundary cases and a 300-outcome no-panic sequence.
 Orchestrator verification: full bar green (274 + 1 debug/release,
 clippy 0, fmt, doc, demo). Next: A2.
+
+## A2 landed (2026-11-29) — T5.1.1 COMPLETE
+
+Commit b66b88d (session.rs only, +638/−3; 278 + 1 tests).
+game_over() keyed on a private winds_completed counter
+(incremented exactly at the wind-advance site, North→East wrap
+included): one "one East" = four completed winds, never a hand
+count (documented: ≥16 hands is a lower bound; the match keeps
+working after the flip; configurable termination is the
+caller's). AC-8 full-game fixture: a 23-row data table (entering
+wind/dealer/scores, outcome with exact [Points; 4] transfers,
+post-hand state per row) with three boundary-crossing stay chains,
+a draw under dealer_stays_on_draw: true (companion fixture for
+false), a false-win replay mid-game (penalty at record, replay
+setup identical, wind advances once not twice), non-flat
+zero-sum entry scores, the exact-flip assert (row 23 only), a
+post-termination hand, and the independent zero-sum check.
+Match→Engine smoke: next_setup output feeds begin_hand
+successfully (no engine changes). The implementer's per-row asserts
+caught a first-draft table error (non-dealer win passes the deal to
+dealer.next(), not to the winner — FR-M2 rotation, confirmed
+correct). Orchestrator verification: full bar green (278 + 1
+debug/release, clippy 0, fmt, doc, demo). Next: B1.
