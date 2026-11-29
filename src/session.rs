@@ -57,9 +57,18 @@
 //! setup is issued, `replay_pending` is cleared and the hand after the
 //! replay proceeds normally.
 //!
-//! Termination is out of scope here: `Match` exposes
-//! [`hands_played`](Match::hands_played) and keeps wrapping the wind
-//! (North → East); the caller decides when a game is over.
+//! ## Termination (FR-M3)
+//!
+//! A full game is one "one East" (一東): all four winds (East,
+//! South, West, North) **completed** —
+//! [`game_over`](Match::game_over) flips exactly when the fourth wind
+//! completes. A game is *at least* 16 hands (four distinct dealers
+//! per wind); dealer stays (連莊, a draw-stay) and false-hand
+//! replays only add hands, so the hand count is a lower bound, never
+//! the trigger. After `game_over()` the match keeps working — the
+//! wind wraps (North → East) and the bookkeeping continues
+//! unchanged. Configurable termination is out of scope: the caller
+//! decides when to stop.
 
 use crate::engine::HandSetup;
 use crate::hand::Seat;
@@ -108,6 +117,14 @@ pub struct Match {
     /// `record` counts one hand — a false hand **and** its replay each
     /// count (see [`hands_played`](Match::hands_played)).
     hands_played: u64,
+    /// The number of winds that have completed (FR-M3 termination):
+    /// incremented on every wind advance in `record`, the North →
+    /// East wrap included. A full game is one "one East" — four
+    /// completed winds — which is what [`game_over`](Match::game_over)
+    /// is keyed on, never a hand count. Private — an implementation
+    /// detail of `game_over`; the match keeps counting if the caller
+    /// keeps playing after the game is over.
+    winds_completed: u8,
 }
 
 impl Match {
@@ -136,6 +153,7 @@ impl Match {
             dealt_in_wind: [false; 4],
             replay_pending: false,
             hands_played: 0,
+            winds_completed: 0,
         }
     }
 
@@ -244,6 +262,10 @@ impl Match {
                 self.round_wind = next_wind(self.round_wind);
                 self.hands_in_wind = 0;
                 self.dealt_in_wind = [false; 4];
+                // A wind just completed (FR-M3). `game_over` is keyed
+                // on this count — four winds, one "one East" — never
+                // on a hand count.
+                self.winds_completed += 1;
             }
         }
 
@@ -261,6 +283,22 @@ impl Match {
     /// that dealt one false hand and then the replay reports 2.
     pub fn hands_played(&self) -> u64 {
         self.hands_played
+    }
+
+    /// Whether the game is over: a full game is one "one East" — all
+    /// four winds (East, South, West, North) completed (FR-M3).
+    ///
+    /// Keyed on the completed-wind count, never on a hand count: a
+    /// game is *at least* 16 hands (four distinct dealers per wind),
+    /// and dealer stays (連莊, a draw-stay) and false-hand replays
+    /// only add hands.
+    ///
+    /// After this returns true the match keeps working: the wind
+    /// wraps (North → East) and the bookkeeping continues unchanged.
+    /// Configurable termination is out of scope — the caller decides
+    /// when to stop.
+    pub fn game_over(&self) -> bool {
+        self.winds_completed >= 4
     }
 
     /// The internal invariants, debug-checked on every transition so a
@@ -309,6 +347,8 @@ fn next_wind(wind: Honor) -> Honor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Engine;
+    use crate::event::EventKind;
     use crate::phase::Winner;
 
     /// A canonical 144-tile wall (the caller owns it, NFR-1).
@@ -857,5 +897,600 @@ mod tests {
         assert_eq!(m.hands_played(), 2, "the false hand counts");
         m.record(&win(Seat::East, zero_sum(Seat::East)));
         assert_eq!(m.hands_played(), 3, "the replay counts as a separate hand");
+    }
+
+    // ---- Game termination (FR-M3) and the AC-8 fixture -------------
+
+    /// Shorthand for the trace tables: `Points::new`.
+    fn pts(quarter_points: i64) -> Points {
+        Points::new(quarter_points)
+    }
+
+    /// The score transfer an outcome applies at `record` (FR-M1):
+    /// the win's transfers, the false win's penalty, or nothing for a
+    /// draw.
+    fn outcome_transfers(outcome: &Outcome) -> Option<[Points; 4]> {
+        match outcome {
+            Outcome::Win { transfers, .. } => Some(*transfers),
+            Outcome::FalseWin { penalty, .. } => Some(*penalty),
+            Outcome::Draw => None,
+        }
+    }
+
+    /// One row of a hand-by-hand trace: the entering wind/dealer
+    /// (asserted on the issued setup, with the entering scores)
+    /// and the expected post-hand state.
+    struct Row {
+        wind: Honor,
+        dealer: Seat,
+        outcome: Outcome,
+        wind_after: Honor,
+        dealer_after: Seat,
+        hands_in_wind_after: u8,
+        scores_after: [Points; 4],
+        game_over_after: bool,
+    }
+
+    #[test]
+    fn game_over_flips_exactly_when_the_fourth_wind_completes() {
+        let mut m = fresh();
+
+        // The first three winds, no stays: each completes in exactly
+        // four hands (four distinct dealers), and the game is not
+        // over after any of them.
+        for wind in [Honor::East, Honor::South, Honor::West] {
+            assert_eq!(m.round_wind, wind);
+            for _ in 0..4 {
+                let dealer = m.dealer;
+                m.record(&win(dealer.next(), zero_sum(dealer.next())));
+            }
+            assert!(!m.game_over(), "not over after the {wind:?} wind");
+        }
+        assert_eq!(m.round_wind, Honor::North, "the North round begins");
+        assert_eq!(m.hands_played(), 12);
+
+        // The North round, with dealer stays (連莊) at every seat:
+        // the 4th distinct dealer (North) wins and stays, so the flip
+        // lands on recorded hand 19 — well past the 16-hand lower
+        // bound, proving the hand count is not the trigger.
+        // Row: (dealer in, outcome, dealer out, wind out,
+        // hands_in_wind out, game_over out).
+        let north_round: [(Seat, Outcome, Seat, Honor, u8, bool); 7] = [
+            (
+                Seat::East,
+                win(Seat::East, zero_sum(Seat::East)),
+                Seat::East,
+                Honor::North,
+                1,
+                false,
+            ),
+            (
+                Seat::East,
+                win(Seat::South, zero_sum(Seat::South)),
+                Seat::South,
+                Honor::North,
+                1,
+                false,
+            ),
+            (
+                Seat::South,
+                win(Seat::South, zero_sum(Seat::South)),
+                Seat::South,
+                Honor::North,
+                2,
+                false,
+            ),
+            (
+                Seat::South,
+                win(Seat::West, zero_sum(Seat::West)),
+                Seat::West,
+                Honor::North,
+                2,
+                false,
+            ),
+            (
+                Seat::West,
+                win(Seat::West, zero_sum(Seat::West)),
+                Seat::West,
+                Honor::North,
+                3,
+                false,
+            ),
+            (
+                Seat::West,
+                win(Seat::North, zero_sum(Seat::North)),
+                Seat::North,
+                Honor::North,
+                3,
+                false,
+            ),
+            (
+                Seat::North,
+                win(Seat::North, zero_sum(Seat::North)),
+                Seat::North,
+                Honor::East,
+                0,
+                true,
+            ),
+        ];
+        for (i, (dealer_in, outcome, dealer_out, wind_out, hiw_out, over_out)) in
+            north_round.iter().enumerate()
+        {
+            let hand_no = 13 + i;
+            assert_eq!(m.dealer, *dealer_in, "hand {hand_no} entering dealer");
+            m.record(outcome);
+            assert_eq!(m.dealer, *dealer_out, "hand {hand_no} dealer");
+            assert_eq!(m.round_wind, *wind_out, "hand {hand_no} wind");
+            assert_eq!(m.hands_in_wind, *hiw_out, "hand {hand_no} wind count");
+            assert_eq!(
+                m.game_over(),
+                *over_out,
+                "hand {hand_no}: the flip is exact"
+            );
+        }
+        assert_eq!(
+            m.hands_played(),
+            19,
+            "the flip lands on recorded hand 19, not on a 16-hand count"
+        );
+
+        // The match keeps working past termination: the wind has
+        // wrapped to East and North's 連莊 still deals this hand.
+        m.record(&win(Seat::East, zero_sum(Seat::East)));
+        assert!(m.game_over(), "true stays true");
+        assert_eq!(
+            m.round_wind,
+            Honor::East,
+            "the wind wrapped and keeps running"
+        );
+        assert_eq!(
+            m.dealer,
+            Seat::East,
+            "North's stay carried over; East's win rotates"
+        );
+        assert_eq!(m.hands_in_wind, 1, "the new wind counts from zero");
+        assert_eq!(m.hands_played(), 20, "19 hands to the flip + 1 after");
+    }
+
+    /// The AC-8 centerpiece: one scripted "one East" (a full game),
+    /// hand by hand. The table pins, for every hand, the entering
+    /// wind/dealer (asserted on the issued setup, with the entering
+    /// scores) and the post-hand wind/dealer/scores/wind-count/
+    /// termination. Woven in: dealer-stay chains — two of them
+    /// spanning a wind boundary (the 4th distinct dealer wins and
+    /// stays, so the new wind opens on the same dealer) — a draw
+    /// under `dealer_stays_on_draw: true`, and a false-win replay
+    /// mid-game (penalty applied; the replay setup is identical —
+    /// same wind/dealer, post-penalty scores; the wind count advances
+    /// once, not twice).
+    #[test]
+    fn a_full_one_east_game_traces_wind_dealer_and_scores_exactly() {
+        // Non-flat entry scores (zero-sum) so the trace cannot pass by
+        // coincidence with a zero-start.
+        let entry: [Points; 4] = [pts(100), pts(-60), pts(10), pts(-50)];
+        let mut m = Match::new(Ruleset::default(), Seat::East, Honor::East, entry);
+
+        // Hand # is the row index + 1. Columns: entering wind,
+        // entering dealer, outcome (with its exact transfers), post-hand
+        // wind, post-hand dealer, post-hand hands_in_wind, post-hand
+        // scores, post-hand game_over.
+        let rows: [Row; 23] = [
+            // ---- East round --------------------------------------
+            // E stays (chain); S wins.
+            Row {
+                wind: Honor::East,
+                dealer: Seat::East,
+                outcome: win(Seat::East, [pts(3), pts(-1), pts(-1), pts(-1)]),
+                wind_after: Honor::East,
+                dealer_after: Seat::East,
+                hands_in_wind_after: 1,
+                scores_after: [pts(103), pts(-61), pts(9), pts(-51)],
+                game_over_after: false,
+            },
+            Row {
+                wind: Honor::East,
+                dealer: Seat::East,
+                outcome: win(Seat::South, [pts(-2), pts(6), pts(-2), pts(-2)]),
+                wind_after: Honor::East,
+                dealer_after: Seat::South,
+                hands_in_wind_after: 1,
+                scores_after: [pts(101), pts(-55), pts(7), pts(-53)],
+                game_over_after: false,
+            },
+            // S stays (chain); then a draw under the default
+            // `dealer_stays_on_draw: true` — S keeps the deal.
+            Row {
+                wind: Honor::East,
+                dealer: Seat::South,
+                outcome: win(Seat::South, [pts(-3), pts(9), pts(-3), pts(-3)]),
+                wind_after: Honor::East,
+                dealer_after: Seat::South,
+                hands_in_wind_after: 2,
+                scores_after: [pts(98), pts(-46), pts(4), pts(-56)],
+                game_over_after: false,
+            },
+            Row {
+                wind: Honor::East,
+                dealer: Seat::South,
+                outcome: Outcome::Draw,
+                wind_after: Honor::East,
+                dealer_after: Seat::South,
+                hands_in_wind_after: 2,
+                scores_after: [pts(98), pts(-46), pts(4), pts(-56)],
+                game_over_after: false,
+            },
+            Row {
+                wind: Honor::East,
+                dealer: Seat::South,
+                outcome: win(Seat::West, [pts(-4), pts(-4), pts(12), pts(-4)]),
+                wind_after: Honor::East,
+                dealer_after: Seat::West,
+                hands_in_wind_after: 2,
+                scores_after: [pts(94), pts(-50), pts(16), pts(-60)],
+                game_over_after: false,
+            },
+            // W stays (chain).
+            Row {
+                wind: Honor::East,
+                dealer: Seat::West,
+                outcome: win(Seat::West, [pts(-5), pts(-5), pts(15), pts(-5)]),
+                wind_after: Honor::East,
+                dealer_after: Seat::West,
+                hands_in_wind_after: 3,
+                scores_after: [pts(89), pts(-55), pts(31), pts(-65)],
+                game_over_after: false,
+            },
+            Row {
+                wind: Honor::East,
+                dealer: Seat::West,
+                outcome: win(Seat::North, [pts(-2), pts(-2), pts(-2), pts(6)]),
+                wind_after: Honor::East,
+                dealer_after: Seat::North,
+                hands_in_wind_after: 3,
+                scores_after: [pts(87), pts(-57), pts(29), pts(-59)],
+                game_over_after: false,
+            },
+            // Boundary: N (4th distinct dealer) wins and stays — the
+            // South round opens on the SAME dealer, N.
+            Row {
+                wind: Honor::East,
+                dealer: Seat::North,
+                outcome: win(Seat::North, [pts(-7), pts(-7), pts(-7), pts(21)]),
+                wind_after: Honor::South,
+                dealer_after: Seat::North,
+                hands_in_wind_after: 0,
+                scores_after: [pts(80), pts(-64), pts(22), pts(-38)],
+                game_over_after: false,
+            },
+            // ---- South round (opens on N's stay) ------------------
+            Row {
+                wind: Honor::South,
+                dealer: Seat::North,
+                outcome: win(Seat::East, [pts(18), pts(-6), pts(-6), pts(-6)]),
+                wind_after: Honor::South,
+                dealer_after: Seat::East,
+                hands_in_wind_after: 1,
+                scores_after: [pts(98), pts(-70), pts(16), pts(-44)],
+                game_over_after: false,
+            },
+            // E stays (chain).
+            Row {
+                wind: Honor::South,
+                dealer: Seat::East,
+                outcome: win(Seat::East, [pts(24), pts(-8), pts(-8), pts(-8)]),
+                wind_after: Honor::South,
+                dealer_after: Seat::East,
+                hands_in_wind_after: 2,
+                scores_after: [pts(122), pts(-78), pts(8), pts(-52)],
+                game_over_after: false,
+            },
+            Row {
+                wind: Honor::South,
+                dealer: Seat::East,
+                outcome: win(Seat::South, [pts(-10), pts(30), pts(-10), pts(-10)]),
+                wind_after: Honor::South,
+                dealer_after: Seat::South,
+                hands_in_wind_after: 2,
+                scores_after: [pts(112), pts(-48), pts(-2), pts(-62)],
+                game_over_after: false,
+            },
+            // FALSE WIN by S: the penalty is applied at record (D9);
+            // dealer/wind/wind-count are untouched and the replay is
+            // pending.
+            Row {
+                wind: Honor::South,
+                dealer: Seat::South,
+                outcome: false_win(Seat::South, [pts(4), pts(-12), pts(4), pts(4)]),
+                wind_after: Honor::South,
+                dealer_after: Seat::South,
+                hands_in_wind_after: 2,
+                scores_after: [pts(116), pts(-60), pts(2), pts(-58)],
+                game_over_after: false,
+            },
+            // REPLAY: the setup is identical — same wind/dealer, and
+            // the entry scores are the post-penalty scores above. The
+            // hand completes normally and the wind count advances once
+            // (2 → 3), not twice.
+            Row {
+                wind: Honor::South,
+                dealer: Seat::South,
+                outcome: win(Seat::West, [pts(-11), pts(-11), pts(33), pts(-11)]),
+                wind_after: Honor::South,
+                dealer_after: Seat::West,
+                hands_in_wind_after: 3,
+                scores_after: [pts(105), pts(-71), pts(35), pts(-69)],
+                game_over_after: false,
+            },
+            // Boundary: W (4th distinct dealer of the South round) wins
+            // and stays — the West round opens on W.
+            Row {
+                wind: Honor::South,
+                dealer: Seat::West,
+                outcome: win(Seat::West, [pts(-12), pts(-12), pts(36), pts(-12)]),
+                wind_after: Honor::West,
+                dealer_after: Seat::West,
+                hands_in_wind_after: 0,
+                scores_after: [pts(93), pts(-83), pts(71), pts(-81)],
+                game_over_after: false,
+            },
+            // ---- West round (opens on W's stay) -------------------
+            Row {
+                wind: Honor::West,
+                dealer: Seat::West,
+                outcome: win(Seat::North, [pts(-3), pts(-3), pts(-3), pts(9)]),
+                wind_after: Honor::West,
+                dealer_after: Seat::North,
+                hands_in_wind_after: 1,
+                scores_after: [pts(90), pts(-86), pts(68), pts(-72)],
+                game_over_after: false,
+            },
+            // N stays (chain).
+            Row {
+                wind: Honor::West,
+                dealer: Seat::North,
+                outcome: win(Seat::North, [pts(-4), pts(-4), pts(-4), pts(12)]),
+                wind_after: Honor::West,
+                dealer_after: Seat::North,
+                hands_in_wind_after: 2,
+                scores_after: [pts(86), pts(-90), pts(64), pts(-60)],
+                game_over_after: false,
+            },
+            Row {
+                wind: Honor::West,
+                dealer: Seat::North,
+                outcome: win(Seat::East, [pts(15), pts(-5), pts(-5), pts(-5)]),
+                wind_after: Honor::West,
+                dealer_after: Seat::East,
+                hands_in_wind_after: 2,
+                scores_after: [pts(101), pts(-95), pts(59), pts(-65)],
+                game_over_after: false,
+            },
+            Row {
+                wind: Honor::West,
+                dealer: Seat::East,
+                outcome: win(Seat::South, [pts(-2), pts(6), pts(-2), pts(-2)]),
+                wind_after: Honor::West,
+                dealer_after: Seat::South,
+                hands_in_wind_after: 3,
+                scores_after: [pts(99), pts(-89), pts(57), pts(-67)],
+                game_over_after: false,
+            },
+            // Boundary: S (the West round's 4th distinct dealer) wins
+            // and stays — the North round opens on the SAME dealer, S.
+            Row {
+                wind: Honor::West,
+                dealer: Seat::South,
+                outcome: win(Seat::South, [pts(-4), pts(12), pts(-4), pts(-4)]),
+                wind_after: Honor::North,
+                dealer_after: Seat::South,
+                hands_in_wind_after: 0,
+                scores_after: [pts(95), pts(-77), pts(53), pts(-71)],
+                game_over_after: false,
+            },
+            // ---- North round (opens on S's stay) ------------------
+            Row {
+                wind: Honor::North,
+                dealer: Seat::South,
+                outcome: win(Seat::West, [pts(-6), pts(-6), pts(18), pts(-6)]),
+                wind_after: Honor::North,
+                dealer_after: Seat::West,
+                hands_in_wind_after: 1,
+                scores_after: [pts(89), pts(-83), pts(71), pts(-77)],
+                game_over_after: false,
+            },
+            Row {
+                wind: Honor::North,
+                dealer: Seat::West,
+                outcome: win(Seat::North, [pts(-7), pts(-7), pts(-7), pts(21)]),
+                wind_after: Honor::North,
+                dealer_after: Seat::North,
+                hands_in_wind_after: 2,
+                scores_after: [pts(82), pts(-90), pts(64), pts(-56)],
+                game_over_after: false,
+            },
+            Row {
+                wind: Honor::North,
+                dealer: Seat::North,
+                outcome: win(Seat::East, [pts(24), pts(-8), pts(-8), pts(-8)]),
+                wind_after: Honor::North,
+                dealer_after: Seat::East,
+                hands_in_wind_after: 3,
+                scores_after: [pts(106), pts(-98), pts(56), pts(-64)],
+                game_over_after: false,
+            },
+            // The flip: E (the North wind's 4th distinct dealer) wins
+            // and stays. Four winds have completed — one "one East" —
+            // so `game_over` becomes true HERE, and only here; the
+            // wind wraps to East and E still deals the next hand.
+            Row {
+                wind: Honor::North,
+                dealer: Seat::East,
+                outcome: win(Seat::East, [pts(30), pts(-10), pts(-10), pts(-10)]),
+                wind_after: Honor::East,
+                dealer_after: Seat::East,
+                hands_in_wind_after: 0,
+                scores_after: [pts(136), pts(-108), pts(46), pts(-74)],
+                game_over_after: true,
+            },
+        ];
+
+        let mut entry_scores = entry;
+        for (i, row) in rows.iter().enumerate() {
+            let hand_no = i + 1;
+            if let Some(transfers) = outcome_transfers(&row.outcome) {
+                assert_eq!(sum(&transfers), 0, "hand {hand_no} transfers are zero-sum");
+            }
+
+            // The setup the match issues: entering wind/dealer/scores.
+            // (The replay row's entry scores are the post-penalty
+            // scores — D9, asserted by the same check.)
+            let setup = m.next_setup(wall());
+            assert_eq!(setup.round_wind, row.wind, "hand {hand_no} entering wind");
+            assert_eq!(setup.dealer, row.dealer, "hand {hand_no} entering dealer");
+            assert_eq!(setup.scores, entry_scores, "hand {hand_no} entering scores");
+
+            m.record(&row.outcome);
+            assert_eq!(m.round_wind, row.wind_after, "hand {hand_no} wind");
+            assert_eq!(m.dealer, row.dealer_after, "hand {hand_no} dealer");
+            assert_eq!(
+                m.hands_in_wind, row.hands_in_wind_after,
+                "hand {hand_no} wind count"
+            );
+            assert_eq!(m.scores, row.scores_after, "hand {hand_no} scores");
+            assert_eq!(
+                m.game_over(),
+                row.game_over_after,
+                "hand {hand_no} game over — the flip is exact"
+            );
+            if matches!(row.outcome, Outcome::FalseWin { .. }) {
+                assert!(m.replay_pending, "hand {hand_no}: the replay is pending");
+            }
+            entry_scores = row.scores_after;
+        }
+
+        assert!(m.game_over(), "one 'one East' is complete");
+        assert_eq!(
+            m.hands_played(),
+            23,
+            "23 recorded hands: 16 distinct-dealer completions + 6 stays + 1 false hand"
+        );
+
+        // The match keeps working after termination: the wind wrapped
+        // to East and E's 連莊 still deals this hand.
+        let setup = m.next_setup(wall());
+        assert_eq!(setup.round_wind, Honor::East, "the wind wrapped");
+        assert_eq!(setup.dealer, Seat::East, "the boundary stay carried over");
+        assert_eq!(setup.scores, entry_scores);
+        let extra = win(Seat::South, [pts(-4), pts(12), pts(-4), pts(-4)]);
+        m.record(&extra);
+        assert_eq!(m.round_wind, Honor::East);
+        assert_eq!(m.dealer, Seat::South, "S's win rotates the deal");
+        assert_eq!(m.hands_in_wind, 1, "the new wind counts from zero");
+        assert!(m.game_over(), "true stays true after termination");
+
+        // Independent zero-sum check: the final scores equal the entry
+        // scores plus the sum of every transfer applied — computed
+        // here straight from the table, without touching the match's
+        // bookkeeping.
+        let mut total: [Points; 4] = [Points::new(0); 4];
+        for row in &rows {
+            if let Some(transfers) = outcome_transfers(&row.outcome) {
+                for (acc, delta) in total.iter_mut().zip(transfers.iter()) {
+                    *acc += *delta;
+                }
+            }
+        }
+        if let Some(transfers) = outcome_transfers(&extra) {
+            for (acc, delta) in total.iter_mut().zip(transfers.iter()) {
+                *acc += *delta;
+            }
+        }
+        let expected_final: [Points; 4] = [
+            entry[0] + total[0],
+            entry[1] + total[1],
+            entry[2] + total[2],
+            entry[3] + total[3],
+        ];
+        assert_eq!(
+            m.scores, expected_final,
+            "final scores = entry scores + sum of all transfers applied"
+        );
+        assert_eq!(
+            sum(&m.scores),
+            sum(&entry),
+            "every transfer is zero-sum, so the table total is preserved"
+        );
+    }
+
+    /// Companion to the full-game fixture, which runs its draw under
+    /// the default `dealer_stays_on_draw: true`: with the flag off, a
+    /// draw rotates the deal — and the wind still advances on the
+    /// fourth *distinct* dealer, not on the fourth hand.
+    #[test]
+    fn a_draw_under_the_flag_false_rotates_the_deal() {
+        let rotating = Ruleset {
+            dealer_stays_on_draw: false,
+            ..Ruleset::default()
+        };
+        let mut m = Match::new(rotating, Seat::East, Honor::East, [Points::new(0); 4]);
+
+        m.record(&Outcome::Draw);
+        assert_eq!(
+            (m.dealer, m.hands_in_wind),
+            (Seat::South, 1),
+            "the draw rotates the deal"
+        );
+        m.record(&Outcome::Draw);
+        assert_eq!((m.dealer, m.hands_in_wind), (Seat::West, 2));
+        m.record(&Outcome::Draw);
+        assert_eq!((m.dealer, m.hands_in_wind), (Seat::North, 3));
+
+        // North's draw is the 4th distinct dealer's hand: the deal
+        // rotates and the wind advances.
+        m.record(&Outcome::Draw);
+        assert_eq!(
+            (m.dealer, m.round_wind, m.hands_in_wind),
+            (Seat::East, Honor::South, 0),
+            "4th distinct dealer: the wind advances on the draw too"
+        );
+        assert!(!m.game_over(), "only one wind is complete");
+
+        // The South round opens on East; a win there rotates as usual.
+        m.record(&win(Seat::South, zero_sum(Seat::South)));
+        assert_eq!(
+            (m.dealer, m.round_wind, m.hands_in_wind),
+            (Seat::South, Honor::South, 1)
+        );
+    }
+
+    /// Match → Engine smoke (AC-8 plumbing): the [`HandSetup`] the
+    /// match builds is engine-legal — `Engine::begin_hand` accepts it.
+    /// One hand, one outcome, recorded back into the match. No command
+    /// driving.
+    #[test]
+    fn the_match_setup_is_engine_legal() {
+        let mut m = fresh();
+        let setup = m.next_setup(wall());
+        let (engine, events) =
+            Engine::begin_hand(setup).expect("the match-built setup must be engine-legal");
+
+        // The deal (step 1) completed on the match's dealer/wind.
+        assert_eq!(engine.state().dealer, Seat::East);
+        assert_eq!(engine.state().round_wind, Honor::East);
+        assert_eq!(events.first().expect("the deal emits events").seq, 1);
+        assert_eq!(
+            events[0].kind,
+            EventKind::HandStarted {
+                dealer: Seat::East,
+                round_wind: Honor::East
+            }
+        );
+
+        // One outcome, recorded back into the match.
+        let transfers = [pts(3), pts(-1), pts(-1), pts(-1)];
+        m.record(&win(Seat::East, transfers));
+        assert_eq!(m.scores, transfers, "the match applied the same transfers");
+        assert_eq!(m.dealer, Seat::East, "the dealer win keeps the deal");
+        assert_eq!(m.round_wind, Honor::East);
     }
 }
