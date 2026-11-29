@@ -773,3 +773,21 @@ play and the T5.1.1 task spec ("apply transfers (Win/FalseWin)").
 After Epic 5: the natural demo add-on — a scripted multi-hand match
 + tenpai readout in examples/demo.rs (user pattern from the claims
 demo). T4.4.1 remains registered housekeeping.
+
+## A1 landed (2026-11-29)
+
+Commit 30c68ff (session.rs new, 861 lines + lib.rs 3 lines; 274 + 1
+tests). Match core: new/next_setup/record total over Outcome (Win
+transfers + 連莊 dealer-stay incl. multi-winner, Draw per flag,
+FalseWin per D9 — penalty applied, dealer/wind unchanged,
+replay_pending set, replay setup structurally identical + flag
+cleared); FR-M3 via private dealt_in_wind mask (hands_in_wind ==
+popcount, debug-asserted): a seat marked on its first COMPLETED
+hand, dealer stays re-enter already-marked (no grow, no reset), wind
+advances at the first hand after the 4th distinct dealer's completed
+hand (incl. the 4th-dealer-stays case — wind advances, that dealer
+still deals the next hand), North→East wrap. hands_played() counts
+every recorded outcome (false hand + replay = 2). 19 new tests incl.
+the sharp wind-boundary cases and a 300-outcome no-panic sequence.
+Orchestrator verification: full bar green (274 + 1 debug/release,
+clippy 0, fmt, doc, demo). Next: A2.
