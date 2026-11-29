@@ -814,3 +814,23 @@ caught a first-draft table error (non-dealer win passes the deal to
 dealer.next(), not to the winner — FR-M2 rotation, confirmed
 correct). Orchestrator verification: full bar green (278 + 1
 debug/release, clippy 0, fmt, doc, demo). Next: B1.
+
+## B1 landed (2026-11-29)
+
+Commit 7662174 (engine.rs only, +1223/−51; 284 + 1 tests) +
+28fa1ea (one doc-link fix — the implementer's legal_commands doc
+referenced a nonexistent Observation::my_rob_claims; the observation
+carries both phases' projections in my_claims). legal_commands is a
+pure &self projection: InTurn → discards (one per copy, canonical
+order) + concealed/added kongs by kind + Tsumo last iff the shared
+validation passes; InTurn{Claim} → the 11 discards only; ClaimsOpen
+→ the stored record in FR-P2 order (Win, Kong, Pung, Chow runs,
+Pass) with boat-blocked/ineligible/answered seats empty by
+construction (any() false — no special case); RobKongClaims → Win
+iff stored eligible + Pass, konger empty; Terminal → empty. Refactor
+shared: tsumo_validation (shape + min-faan pipeline, used by both
+the tsumo handler and the query), concealed/added_kong_would_pass
+predicates. 6 new table-driven tests incl. the pure-read state
+check and the full rob-flow per-seat projections. Orchestrator
+verification: full bar green (284 + 1 debug/release, clippy 0, fmt,
+doc 0, demo). Next: B2.
