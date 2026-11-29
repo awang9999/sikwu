@@ -727,3 +727,49 @@ clippy 0, fmt clean, doc 0, demo runs).
 NEXT: Epic 5 (Match layer, T5.1.1) is the remaining implementation
 epic per tasks.md — a new-epic decision point for the user. T4.4.1
 (per-kind kong-replacement provenance) is registered housekeeping.
+
+## Epic 5 starting — split recorded, D9 recorded (2026-11-28)
+
+User request: break Epic 5 into individually tackleable,
+self-contained parts. Approved split (4 sequential passes, then the
+established domain → principal review over the whole range):
+
+- **A1 — Match core** (T5.1.1 part 1, FR-M1–M3): src/session.rs —
+  `Match` struct (all specced fields, `[Points; 4]` scores —
+  HandSetup uses Points, not raw i64), `new`, `next_setup(wall)`,
+  `record` total over Outcome: Win (apply transfers; dealer stays on
+  dealer win, rotates on non-dealer win), Draw (dealer per
+  `dealer_stays_on_draw`), FalseWin (apply penalty transfers, dealer/
+  wind unchanged, set `replay_pending`); FR-M3 wind bookkeeping
+  (`hands_in_wind`: wind advances at the first hand after the wind's
+  4th DISTINCT dealer; dealer stays extend the wind without
+  resetting); `hands_played()`.
+- **A2 — Match: termination + full game** (T5.1.1 part 2, FR-M4 +
+  AC-8): `replay_pending` gate semantics + `game_over()` (one East =
+  4 winds, ≥16 hands) + the 16-hand full-game fixture with the exact
+  dealer/wind/score trace (incl. a false-win replay mid-game) + a
+  Match→Engine::begin_hand smoke.
+- **B1 — `Engine::legal_commands(seat)`** (T5.2.1 part 1, FR-C9):
+  phase table (in-turn: all discards + concealed/added kongs +
+  Tsumo iff E2 passes; Claim turn: discards only; claim/rob phases:
+  stored eligibles + Pass iff unanswered; Terminal: empty). Small
+  contained refactor: factor tsumo/kong eligibility into read-only
+  helpers. Table-driven matrix tests.
+- **B2 — `Engine::tenpai(seat)`** (T5.2.1 part 2, FR-C9): 13-tile
+  hand → the 34-kind wait set respecting min_fan (shape AND
+  minimum); 14 tiles → empty (documented). ≥5 exact wait fixtures
+  incl. a min-fan exclusion and a Thirteen-Orphans wait.
+
+Dependencies: A1 → A2; B1, B2 independent of A (may interleave;
+plan: A1 → A2 → B1 → B2).
+
+**Decision D9 (Q14 resolved — false-win replay scores):** the
+FalseWin penalty transfers ARE applied at `record(FalseWin)`; the
+replayed hand starts from the POST-penalty scores (no rollback, no
+double application). The caller re-supplies the same wall (Match
+does not store walls — determinism, FR-M4). Matches real HK table
+play and the T5.1.1 task spec ("apply transfers (Win/FalseWin)").
+
+After Epic 5: the natural demo add-on — a scripted multi-hand match
++ tenpai readout in examples/demo.rs (user pattern from the claims
+demo). T4.4.1 remains registered housekeeping.
