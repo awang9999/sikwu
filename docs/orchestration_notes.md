@@ -931,3 +931,36 @@ Five nits, all closed in one polish pass:
   domain) returns empty.
 Bar after polish: 297 + 1 debug/release, clippy 0, fmt, doc 0,
 demo. EPIC 5 CLOSED.
+
+## Epic 5 demo landed (2026-11-29) — EPIC 5 COMPLETE
+
+Commit 74403f6 (examples/demo.rs only; public API only, no
+dependencies). Two new scenarios:
+- Scenario 9 — a six-hand match through Match (FR-M1..M4):
+  dealer_stays_on_draw: false so the deal walks on draws. Hand 1:
+  the tsumo wall, East (dealer) wins at 5 faan → the dealer stays
+  (連莊), scores move. Hand 2: the false-win wall, South's
+  2-fan tsumo is accepted and adjudicated a FalseWin — the penalty
+  (8192 × 3) is applied at record, dealer/wind do NOT move; the
+  replay re-issues the same wall, dealer, and wind from the
+  post-penalty scores (D9, printed) and is drawn, passing the deal
+  to South. Hands 3–6: draws walking South → West → North → East;
+  on the 4th distinct dealer's completed hand the wind advances to
+  South (printed). Ends with the final scores, hands_played() = 7
+  (false hand + replay each count), game_over() = false (one
+  "one East" = four winds).
+- Scenario 10 — the read-only queries (FR-C9) on the false-win
+  wall: South's 13-tile deal (shape-wise a 4s wait) → tenpai(South)
+  = ∅ — the min-fan gate excludes the 2-fan completion (no
+  no-flowers fan: South exposed the Bamboo flower); legal_commands
+  projections at three moments (East's Deal turn: 17 commands — 14
+  discards + 3 concealed kongs, the deal holds three four-of-a-kinds;
+  South not in turn: 0; South after drawing: 14 discards, NO Tsumo
+  — the one outcome-level exception), then the tsumo command is
+  still accepted and adjudicated a FalseWin (the query is a
+  projection for UI enablement, not a gate — the F1 contract in
+  action).
+Module doc updated (Epic 5, the two new sections); footer test
+count 255 → 297. Bar: 297 + 1 debug/release, clippy 0, fmt, doc 0.
+EPIC 5 COMPLETE — implementation, domain review (approved),
+principal review (approved, nits closed), demo.
