@@ -24,6 +24,9 @@ pub mod observation;
 pub mod phase;
 pub mod rules;
 pub mod scoring;
+pub mod session;
 pub mod state;
 pub mod tile;
 pub mod wall;
+
+pub use session::Match;
