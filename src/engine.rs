@@ -54,7 +54,8 @@ use crate::rules::{InvalidRuleset, Ruleset};
 use crate::scoring::CompletedHand;
 use crate::scoring::decompose::{SpecialShape, decompose_special};
 use crate::scoring::fans::{
-    FaanContext, WinFlags, WinSource, best_scoring_shape, meets_minimum, total_fan,
+    BestShapeChoice, FaanContext, FaanTotal, WinFlags, WinSource, best_scoring_shape,
+    meets_minimum, total_fan,
 };
 use crate::scoring::payout::{Points, apply_liability, payout};
 use crate::scoring::penalties::{false_win_penalty, liability};
@@ -650,6 +651,164 @@ impl Engine {
         }
         options.push(ClaimOption::Pass);
         options
+    }
+
+    /// The commands `seat` may legally issue in the current phase
+    /// (FR-C9, T5.2.1 part 1) — a read-only projection of
+    /// [`Engine::apply`]'s dispatch, for UI enablement: a command
+    /// appears in the result if and only if it would not be
+    /// rejected with a `CommandError` (outcome-level adjudication —
+    /// a false tsumo — is not excluded). It agrees with the
+    /// per-seat claim projections the engine already publishes —
+    /// [`Observation::my_claims`] (claims phase) and
+    /// [`Observation::my_rob_claims`] (rob phase) — in the
+    /// [`Command`] shape instead of the [`ClaimOption`] shape.
+    ///
+    /// The `Vec` order is fixed (deterministic — no hash iteration
+    /// reaches the result):
+    ///
+    /// - `InTurn` (a turn entered by a draw — `Deal`, `Head`, or
+    ///   `Tail`): every concealed-hand tile as a
+    ///   [`Command::Discard`] (one per copy, canonical kind order),
+    ///   then one [`Command::Kong`] per concealed four-of-a-kind
+    ///   and per exposed pung with a fourth copy in hand (canonical
+    ///   kind order, the concealed kongs first), and finally
+    ///   [`Command::Tsumo`] — only if the same validation the
+    ///   tsumo command path runs (shape + minimum faan) passes.
+    /// - `InTurn` (a turn entered by a claim — `Claim`): exactly
+    ///   the concealed-hand discards — no kongs, no tsumo
+    ///   (FR-C8, D5).
+    /// - `ClaimsOpen`: for an eligible seat that has not answered,
+    ///   the stored per-seat claim record projected in the FR-P2
+    ///   priority order — [`Command::Win`], [`Command::Kong`],
+    ///   [`Command::Pung`], each stored [`Command::Chow`] (ascending
+    ///   runs), and [`Command::Pass`] last; ineligible seats
+    ///   (including boat-blocked winners and the discarder) and
+    ///   answered seats project to `[]`.
+    /// - `RobKongClaims`: for a non-konger seat that has not
+    ///   answered, [`Command::Pass`] — plus [`Command::Win`] first,
+    ///   only if the stored rob-eligibility flag is set; the konger
+    ///   and answered seats project to `[]`.
+    /// - `Terminal`: `[]` for every seat (the dispatcher rejects
+    ///   everything after the hand ends).
+    ///
+    /// A pure read (`&self`): calling this never mutates the
+    /// engine, and the result is a fresh `Vec` on every call.
+    pub fn legal_commands(&self, seat: Seat) -> Vec<Command> {
+        match &self.state.phase {
+            Phase::InTurn {
+                seat: in_turn,
+                source,
+            } => {
+                if seat != *in_turn {
+                    return Vec::new();
+                }
+                let player = &self.state.players[seat.index()];
+                // Every concealed tile as a discard (one per copy),
+                // canonical kind order — the hand iterates in kind
+                // order, and a discard is the in-turn command always
+                // valid in turn (FR-C1).
+                let mut commands: Vec<Command> = player
+                    .hand
+                    .iter()
+                    .flat_map(|(tile, count)| {
+                        (0..count).map(move |_| Command::Discard { by: seat, tile })
+                    })
+                    .collect();
+                // A claimed turn (FR-C8, D5) may only discard.
+                if !matches!(source, TurnSource::Claim) {
+                    // The in-turn kongs: the same declaration checks
+                    // the kong handlers run (the read-only forms),
+                    // canonical kind order, the concealed kongs
+                    // first (the hand iterates in kind order, so
+                    // each group is already in kind order).
+                    commands.extend(
+                        player
+                            .hand
+                            .iter()
+                            .filter(|(tile, _)| self.concealed_kong_would_pass(seat, *tile))
+                            .map(|(tile, _)| Command::Kong {
+                                by: seat,
+                                kind: KongKind::Concealed,
+                                tile,
+                            }),
+                    );
+                    commands.extend(
+                        player
+                            .hand
+                            .iter()
+                            .filter(|(tile, _)| self.added_kong_would_pass(seat, *tile))
+                            .map(|(tile, _)| Command::Kong {
+                                by: seat,
+                                kind: KongKind::Added,
+                                tile,
+                            }),
+                    );
+                    // The self-drawn win: the same validation the
+                    // tsumo command path runs (shape + minimum
+                    // faan).
+                    if self.tsumo_validation(seat).is_some() {
+                        commands.push(Command::Tsumo { by: seat });
+                    }
+                }
+                commands
+            }
+            Phase::ClaimsOpen { discard, .. } => {
+                let Some(claims) = &self.state.claims else {
+                    return Vec::new();
+                };
+                let index = seat.index();
+                if claims.answered[index] || !claims.eligible[index].any() {
+                    // An ineligible seat (including a boat-blocked
+                    // winner and the discarder) and an answered
+                    // seat hold no claims — `[]`, like
+                    // `Observation::my_claims`.
+                    return Vec::new();
+                }
+                // The stored per-seat record, FR-P2 priority order:
+                // win, kong, pung, chow runs (ascending), pass last.
+                let mut commands = Vec::new();
+                if claims.eligible[index].ron {
+                    commands.push(Command::Win { by: seat });
+                }
+                if claims.eligible[index].kong {
+                    commands.push(Command::Kong {
+                        by: seat,
+                        kind: KongKind::Open,
+                        tile: discard.kind(),
+                    });
+                }
+                if claims.eligible[index].pung {
+                    commands.push(Command::Pung { by: seat });
+                }
+                for run in &claims.eligible[index].chow_runs {
+                    commands.push(Command::Chow {
+                        by: seat,
+                        run: *run,
+                    });
+                }
+                commands.push(Command::Pass { by: seat });
+                commands
+            }
+            Phase::RobKongClaims { konger, .. } => {
+                let Some(rob) = &self.state.rob_kong else {
+                    return Vec::new();
+                };
+                if seat == *konger || rob.answered[seat.index()] {
+                    // The konger is not a claimant (it declared the
+                    // kong) and an answered seat holds nothing —
+                    // `[]`, like `Observation::my_rob_claims`.
+                    return Vec::new();
+                }
+                let mut commands = Vec::new();
+                if rob.eligible[seat.index()] {
+                    commands.push(Command::Win { by: seat });
+                }
+                commands.push(Command::Pass { by: seat });
+                commands
+            }
+            Phase::Terminal(_) => Vec::new(),
+        }
     }
 
     /// The full authoritative state (server-side only — a client
@@ -1666,7 +1825,9 @@ impl Engine {
     /// A concealed kong never sets the double-kong fact (FR-K5): the
     /// double kong is scoped to added kongs only ([`Self::added_kong`]).
     fn concealed_kong(&mut self, by: Seat, tile: TileKind) -> Result<Vec<Event>, CommandError> {
-        if self.state.players[by.index()].hand.get(tile) != 4 {
+        if !self.concealed_kong_would_pass(by, tile) {
+            // The declaration check is shared with `legal_commands`
+            // (the read-only predicate).
             return Err(CommandError::InvalidTile { by, tile });
         }
 
@@ -1764,12 +1925,9 @@ impl Engine {
     fn added_kong(&mut self, by: Seat, tile: TileKind) -> Result<Vec<Event>, CommandError> {
         let index = by.index();
         // An exposed pung of the kind (face-up — a concealed kong is
-        // `Kong { concealed: true }`) plus a fourth copy in hand.
-        let has_exposed_pung = self.state.players[index]
-            .melds
-            .iter()
-            .any(|m| matches!(m.kind, MeldKind::Pung) && m.tile == tile);
-        if !has_exposed_pung || self.state.players[index].hand.get(tile) == 0 {
+        // `Kong { concealed: true }`) plus a fourth copy in hand
+        // (the read-only check shared with `legal_commands`).
+        if !self.added_kong_would_pass(by, tile) {
             return Err(CommandError::InvalidTile { by, tile });
         }
         let step = self.state.seq + 1;
@@ -2373,6 +2531,10 @@ impl Engine {
     /// One engine step: the single [`EventKind::Terminal`] event it
     /// emits carries the step's `seq` (FR-B4) — the same pattern the
     /// exhaustion `Draw` transition uses.
+    ///
+    /// The validation pipeline itself (shape + minimum faan) lives
+    /// in [`Self::tsumo_validation`], shared with
+    /// [`Self::legal_commands`].
     fn tsumo(&mut self, by: Seat) -> Result<Vec<Event>, CommandError> {
         let player = &self.state.players[by.index()];
         // The completed hand: the 14 concealed tiles plus the melds
@@ -2397,23 +2559,27 @@ impl Engine {
         // when the rule is on (the flag is read from the winner's
         // own melds).
         let broke_menzen = self.concealed_kong_broke_menzen(by);
-        let choice = best_scoring_shape(
-            &completed,
-            seat_wind_of(by),
-            self.state.round_wind,
-            &player.flowers,
-            WinSource::Tsumo,
-            flags,
-            broke_menzen,
-        );
 
-        let outcome = match choice {
-            // No winning shape at all (FR-V2): a false win (FR-N1).
+        let outcome = match self.tsumo_validation(by) {
+            // No winning shape, or below the minimum faan (FR-V2):
+            // a false win (FR-N1) — an `Outcome`, not a
+            // `CommandError` (on the claims side a below-minimum ron
+            // fails eligibility and is `ClaimUnavailable`; the
+            // reserved `BelowMinimumFaan` variant is never
+            // constructed). The comparison reuses the already-
+            // computed post-cap total — the same check
+            // `fans::meets_minimum` performs for its other callers.
+            // (A non-complete hand was rejected above, before the
+            // step.)
             None => Outcome::FalseWin {
                 by,
                 penalty: false_win_transfers(&self.state, by),
             },
-            Some(choice) => {
+            Some((choice, total)) => {
+                // A valid win (FR-V5): the tsumo split, with the
+                // liability hook wired in (FR-N2, T2.3.2). The
+                // context is rebuilt over the same completed hand
+                // (the shared check computed its own copy).
                 let ctx = FaanContext {
                     hand: &completed,
                     best: choice.as_borrowed(),
@@ -2424,37 +2590,17 @@ impl Engine {
                     flags,
                     concealed_kong_broke_menzen: broke_menzen,
                 };
-                let total = total_fan(&ctx, rules.fan_cap);
-                if total.total < rules.min_fan {
-                    // Below the minimum faan (FR-V2): a false win
-                    // (FR-N1) — an `Outcome`, not a `CommandError`
-                    // (on the claims side a below-minimum ron fails
-                    // eligibility and is `ClaimUnavailable`; the
-                    // reserved `BelowMinimumFaan` variant is never
-                    // constructed). The comparison reuses the
-                    // already-computed post-cap total — the same
-                    // check `fans::meets_minimum` performs for its
-                    // other callers.
-                    Outcome::FalseWin {
-                        by,
-                        penalty: false_win_transfers(&self.state, by),
-                    }
-                } else {
-                    // A valid win (FR-V5): the tsumo split, with the
-                    // liability hook wired in (FR-N2, T2.3.2).
-                    let mut pay = payout(by, total.total, rules, &WinSource::Tsumo).expect(
-                        "a validated ruleset makes every tsumo split exact (base % 4 == 0)",
-                    );
-                    apply_liability(&mut pay, liability(&ctx, rules));
-                    Outcome::Win {
-                        winners: vec![Winner {
-                            winner: by,
-                            items: total.items,
-                            total: total.total,
-                            points: pay.points,
-                        }],
-                        transfers: pay.transfers,
-                    }
+                let mut pay = payout(by, total.total, rules, &WinSource::Tsumo)
+                    .expect("a validated ruleset makes every tsumo split exact (base % 4 == 0)");
+                apply_liability(&mut pay, liability(&ctx, rules));
+                Outcome::Win {
+                    winners: vec![Winner {
+                        winner: by,
+                        items: total.items,
+                        total: total.total,
+                        points: pay.points,
+                    }],
+                    transfers: pay.transfers,
                 }
             }
         };
@@ -2464,6 +2610,82 @@ impl Engine {
             seq: step,
             kind: EventKind::Terminal { outcome },
         }])
+    }
+
+    /// The tsumo validation (the E2 pipeline: shape + minimum faan)
+    /// as a read-only projection: the post-cap total of `seat`'s
+    /// best-scoring winning shape, or `None` when the seat cannot
+    /// declare a tsumo (a non-complete hand, no winning shape, or a
+    /// total below `min_fan`). Shared by the tsumo command path
+    /// (which scores the `Some` result into the `Win` outcome) and
+    /// [`Engine::legal_commands`] (which only asks whether it is
+    /// `Some`).
+    fn tsumo_validation(&self, seat: Seat) -> Option<(BestShapeChoice, FaanTotal)> {
+        let player = &self.state.players[seat.index()];
+        // The completed hand: the concealed tiles plus the melds. The
+        // in-turn seat always holds 14 (invariant), so this only
+        // guards a corrupt state.
+        let Ok(completed) = CompletedHand::new(player.hand, player.melds.clone()) else {
+            return None;
+        };
+        // The win-condition flags the engine owns (FR-V3, FR-K2,
+        // FR-K6 — the `fans` module treats them as opaque data and
+        // never re-derives them).
+        let flags = self.tsumo_flags(seat);
+        // FR-V6 (T4.2.1 part 1): a concealed kong breaks the menzen
+        // when the rule is on (the flag is read from the winner's
+        // own melds).
+        let broke_menzen = self.concealed_kong_broke_menzen(seat);
+        let Some(choice) = best_scoring_shape(
+            &completed,
+            seat_wind_of(seat),
+            self.state.round_wind,
+            &player.flowers,
+            WinSource::Tsumo,
+            flags,
+            broke_menzen,
+        ) else {
+            // No winning shape at all (FR-V2).
+            return None;
+        };
+        let ctx = FaanContext {
+            hand: &completed,
+            best: choice.as_borrowed(),
+            seat_wind: seat_wind_of(seat),
+            round_wind: self.state.round_wind,
+            flowers: &player.flowers,
+            source: WinSource::Tsumo,
+            flags,
+            concealed_kong_broke_menzen: broke_menzen,
+        };
+        let total = total_fan(&ctx, self.state.rules.fan_cap);
+        // Below the minimum faan (FR-V2) — the same check `fans::
+        // meets_minimum` performs for its other callers (the
+        // comparison is against the post-cap total).
+        (total.total >= self.state.rules.min_fan).then_some((choice, total))
+    }
+
+    /// Whether a concealed-kong declaration of `tile` by `seat`
+    /// would pass the declaration check (the seat holds all four
+    /// copies of the kind) — the read-only form of the check the
+    /// declaration handler rejects with `InvalidTile`, shared with
+    /// [`Engine::legal_commands`].
+    fn concealed_kong_would_pass(&self, seat: Seat, tile: TileKind) -> bool {
+        self.state.players[seat.index()].hand.get(tile) == 4
+    }
+
+    /// Whether an added-kong declaration of `tile` by `seat` would
+    /// pass the declaration check (an exposed pung of the kind and a
+    /// fourth copy in the concealed hand) — the read-only form of
+    /// the check the declaration handler rejects with `InvalidTile`,
+    /// shared with [`Engine::legal_commands`].
+    fn added_kong_would_pass(&self, seat: Seat, tile: TileKind) -> bool {
+        let player = &self.state.players[seat.index()];
+        player
+            .melds
+            .iter()
+            .any(|m| matches!(m.kind, MeldKind::Pung) && m.tile == tile)
+            && player.hand.get(tile) > 0
     }
 
     /// Whether the seat's menzen has been broken by a concealed kong
@@ -11200,5 +11422,955 @@ mod tests {
             "the fresh hand is healthy: {:?}",
             state.invariant_violations()
         );
+    }
+
+    // ------------------------------------------------------------------
+    // T5.2.1 part 1 (FR-C9): legal_commands — the read-only, per-
+    // phase projection of the command space (the UI enablement
+    // query).
+    // ------------------------------------------------------------------
+
+    /// FR-C9: the in-turn (deal) seat sees every discard (one per
+    /// copy, canonical kind order), a concealed kong per
+    /// four-of-a-kind (kind order), no tsumo for a non-winning
+    /// hand; the other seats see nothing. The query is a pure read:
+    /// repeated calls agree and leave the state untouched.
+    #[test]
+    fn legal_commands_in_turn_lists_discards_and_kongs_in_order() {
+        let (engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+        // The labeled-wall deal: East 1d×4, 5d×4, 9d×4, 4s, 5s —
+        // three four-of-a-kinds, a non-winning 14-tile hand.
+        assert!(matches!(
+            engine.state().phase,
+            Phase::InTurn {
+                seat: Seat::East,
+                source: TurnSource::Deal
+            }
+        ));
+
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let five_d: TileKind = "5d".parse().expect("a tile name");
+        let nine_d: TileKind = "9d".parse().expect("a tile name");
+        let four_s: TileKind = "4s".parse().expect("a tile name");
+        let five_s: TileKind = "5s".parse().expect("a tile name");
+
+        let before = engine.state().clone();
+        for _ in 0..2 {
+            // Discards in canonical kind order (one per copy), then
+            // the concealed kongs (kind order); no tsumo (the hand
+            // is not a winning shape) and no kongs of other kinds.
+            assert_eq!(
+                engine.legal_commands(Seat::East),
+                vec![
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: one_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: one_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: one_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: one_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: five_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: five_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: five_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: five_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: nine_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: nine_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: nine_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: nine_d
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: four_s
+                    },
+                    Command::Discard {
+                        by: Seat::East,
+                        tile: five_s
+                    },
+                    Command::Kong {
+                        by: Seat::East,
+                        kind: KongKind::Concealed,
+                        tile: one_d,
+                    },
+                    Command::Kong {
+                        by: Seat::East,
+                        kind: KongKind::Concealed,
+                        tile: five_d,
+                    },
+                    Command::Kong {
+                        by: Seat::East,
+                        kind: KongKind::Concealed,
+                        tile: nine_d,
+                    },
+                ]
+            );
+        }
+        // A pure read: the state is untouched.
+        assert_eq!(
+            *engine.state(),
+            before,
+            "the query must not mutate the state"
+        );
+        // The non-in-turn seats see nothing in turn.
+        for seat in [Seat::South, Seat::West, Seat::North] {
+            assert!(engine.legal_commands(seat).is_empty());
+        }
+    }
+
+    /// FR-C9: a tsumo-eligible in-turn seat (the canonical T3.2.3
+    /// fixture after one go-round) sees its 14 discards (canonical
+    /// kind order) plus the `Tsumo`, last.
+    #[test]
+    fn legal_commands_in_turn_on_a_winning_hand_includes_tsumo_last() {
+        let wall = swapped_wall(&[
+            (1, 108),
+            (2, 109),
+            (3, 110),
+            (16, 40),
+            (17, 44),
+            (18, 72),
+            (19, 76),
+            (32, 80),
+            (33, 57),
+            (34, 124),
+            (35, 125),
+            (48, 143),
+            (52, 126),
+        ]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        setup.round_wind = Honor::South;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        // One full go-round of no-claim discards: East's 14th tile
+        // (the 6s at head position 56) completes the pair — a
+        // 4-fan tsumo.
+        drive_discards(&mut engine, 4);
+        assert!(matches!(
+            engine.state().phase,
+            Phase::InTurn {
+                seat: Seat::East,
+                source: TurnSource::Head
+            }
+        ));
+
+        let two_s: TileKind = "2s".parse().expect("a tile name");
+        let three_s: TileKind = "3s".parse().expect("a tile name");
+        let four_s: TileKind = "4s".parse().expect("a tile name");
+        let six_s: TileKind = "6s".parse().expect("a tile name");
+        let one_m: TileKind = "1m".parse().expect("a tile name");
+        let two_m: TileKind = "2m".parse().expect("a tile name");
+        let three_m: TileKind = "3m".parse().expect("a tile name");
+        let east_h: TileKind = "E".parse().expect("a tile name");
+        let red: TileKind = "Red".parse().expect("a tile name");
+
+        assert_eq!(
+            engine.legal_commands(Seat::East),
+            vec![
+                Command::Discard {
+                    by: Seat::East,
+                    tile: two_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: three_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: four_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: six_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: six_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_m
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: two_m
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: three_m
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: east_h
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: east_h
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: east_h
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: red
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: red
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: red
+                },
+                Command::Tsumo { by: Seat::East },
+            ]
+        );
+        for seat in [Seat::South, Seat::West, Seat::North] {
+            assert!(engine.legal_commands(seat).is_empty());
+        }
+    }
+
+    /// FR-C9: a claimed turn (FR-C8, D5) — exactly the concealed-
+    /// hand discards, no kongs, no tsumo; the other seats see
+    /// nothing.
+    #[test]
+    fn legal_commands_on_a_claimed_turn_lists_discards_only() {
+        let wall = swapped_wall(&[(2, 4), (3, 5)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        // East's first discard is the 1d; South pungs it (the pair).
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("a legal discard");
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+        // The claimant's claims: the pung and the pass (the FR-P2
+        // order — no win, kong, or chow is eligible for South).
+        assert_eq!(
+            engine.legal_commands(Seat::South),
+            vec![
+                Command::Pung { by: Seat::South },
+                Command::Pass { by: Seat::South },
+            ]
+        );
+        engine
+            .apply(Command::Pung { by: Seat::South })
+            .expect("the pung is eligible");
+        assert!(matches!(
+            engine.state().phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Claim
+            }
+        ));
+
+        let two_d: TileKind = "2d".parse().expect("a tile name");
+        let six_d: TileKind = "6d".parse().expect("a tile name");
+        let one_s: TileKind = "1s".parse().expect("a tile name");
+        let four_s: TileKind = "4s".parse().expect("a tile name");
+        // South's 11: 2d×2, 6d×4, 1s×4, 4s — discards only (the
+        // claimed turn may not kong or tsumo).
+        assert_eq!(
+            engine.legal_commands(Seat::South),
+            vec![
+                Command::Discard {
+                    by: Seat::South,
+                    tile: two_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: two_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: six_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: six_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: six_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: six_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: one_s
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: one_s
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: one_s
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: one_s
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: four_s
+                },
+            ]
+        );
+        assert!(engine.legal_commands(Seat::East).is_empty());
+    }
+
+    /// FR-C9: the claims-open projection — the stored per-seat
+    /// records in the FR-P2 order (win, kong, pung, chow runs,
+    /// pass), the boat-blocked winner and the ineligible seats
+    /// empty, and the answered seat empty once it has passed.
+    #[test]
+    fn legal_commands_in_claims_projects_the_stored_records() {
+        // The ron fixture + a 1d for West: South wins on the 1d and
+        // passes the first one (recording the kind for the boat
+        // rule); West then discards the same 1d in the lap.
+        let mut wall = swapped_wall(&RON_FIXTURE);
+        wall.swap(3, 9);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let two_d: TileKind = "2d".parse().expect("a tile name");
+        let three_d: TileKind = "3d".parse().expect("a tile name");
+        let four_d: TileKind = "4d".parse().expect("a tile name");
+        let five_d: TileKind = "5d".parse().expect("a tile name");
+        let six_d: TileKind = "6d".parse().expect("a tile name");
+        let nine_d: TileKind = "9d".parse().expect("a tile name");
+        let five_s: TileKind = "5s".parse().expect("a tile name");
+        let south_h: TileKind = "S".parse().expect("a tile name");
+        let red: TileKind = "Red".parse().expect("a tile name");
+
+        // East's first discard: the 1d — South would win (3 faan,
+        // the minimum) and may chow (the 2d and 3d in hand).
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("a legal discard");
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+        let before = engine.state().clone();
+        assert_eq!(
+            engine.legal_commands(Seat::South),
+            vec![
+                Command::Win { by: Seat::South },
+                Command::Chow {
+                    by: Seat::South,
+                    run: [one_d, two_d, three_d],
+                },
+                Command::Pass { by: Seat::South },
+            ]
+        );
+        for seat in [Seat::East, Seat::West, Seat::North] {
+            assert!(
+                engine.legal_commands(seat).is_empty(),
+                "{seat:?} is not eligible for the 1d"
+            );
+        }
+        // A pure read, even mid-claims: the state is untouched.
+        assert_eq!(
+            *engine.state(),
+            before,
+            "the query must not mutate the state"
+        );
+        // South passes (the boat rule records the 1d). South was the
+        // only eligible seat, so the phase resolves: the discard
+        // stands and the turn (with the draw) goes to South — the
+        // seat after the discarder. (The answered-seat-holds-
+        // nothing projection is asserted in the rob-kong test, where
+        // the phase stays open for the other seats.)
+        engine
+            .apply(Command::Pass { by: Seat::South })
+            .expect("a legal pass");
+        assert!(matches!(
+            engine.state().phase,
+            Phase::InTurn {
+                seat: Seat::South,
+                source: TurnSource::Head
+            }
+        ));
+        // The draw is the 5s at head position 53: South's 14 — the
+        // 1d wait is intact, so the 5s discard is legal (and keeps
+        // the wait for the boat rule below). Discards only (no
+        // winning shape, no four-of-a-kind, no exposed melds).
+        assert_eq!(
+            engine.legal_commands(Seat::South),
+            vec![
+                Command::Discard {
+                    by: Seat::South,
+                    tile: two_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: three_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: four_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: six_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: nine_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: nine_d
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: five_s
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: south_h
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: south_h
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: south_h
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: red
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: red
+                },
+                Command::Discard {
+                    by: Seat::South,
+                    tile: red
+                },
+            ]
+        );
+        // The game continues: South discards its drawn 5s (keeping
+        // the 1d wait); North's chow claim on it is passed.
+        let mut events = engine
+            .apply(Command::Discard {
+                by: Seat::South,
+                tile: five_s,
+            })
+            .expect("a legal discard");
+        pass_through_claims(&mut engine, &mut events);
+        assert_eq!(in_turn(&engine), Seat::West);
+        // West's repeat 1d (same lap): East may pung (the pair —
+        // one of its 1d went to West, so no kong); South's would-be
+        // ron is boat-blocked (the kind was passed on earlier in the
+        // lap); the discarder and the ineligible seats hold nothing.
+        engine
+            .apply(Command::Discard {
+                by: Seat::West,
+                tile: one_d,
+            })
+            .expect("a legal discard");
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+        assert_eq!(
+            engine.legal_commands(Seat::East),
+            vec![
+                Command::Pung { by: Seat::East },
+                Command::Pass { by: Seat::East },
+            ]
+        );
+        assert!(
+            engine.legal_commands(Seat::South).is_empty(),
+            "the boat-blocked winner projects to nothing"
+        );
+        for seat in [Seat::West, Seat::North] {
+            assert!(
+                engine.legal_commands(seat).is_empty(),
+                "{seat:?} is not eligible for the repeat 1d"
+            );
+        }
+        // East passes: the answered seat is empty, and the phase
+        // resolves (the discard stands — North draws).
+        engine
+            .apply(Command::Pass { by: Seat::East })
+            .expect("a legal pass");
+        assert!(engine.legal_commands(Seat::East).is_empty());
+        assert!(matches!(
+            engine.state().phase,
+            Phase::InTurn {
+                seat: Seat::North,
+                source: TurnSource::Head
+            }
+        ));
+    }
+
+    /// FR-C9: the in-turn kongs — a concealed four-of-a-kind and an
+    /// added kong (an exposed pung with the fourth copy in hand) are
+    /// offered in the documented order (concealed kongs first, then
+    /// added kongs, each in kind order); the rob-kong phase offers
+    /// the non-konger seats the pass alone (no rob eligibility here)
+    /// and the konger nothing; the pass-all forms the kong and
+    /// returns the turn to the konger on a tail turn.
+    #[test]
+    fn legal_commands_offers_kongs_and_projects_the_rob_phase() {
+        // East: 1d×4, 4s×3, 5d×4, 6s, 9d, 5s (the 4s swapped out of
+        // the other seats' deals; the 6s from the wall — the 9d it
+        // displaces settles at head position 56). North keeps the
+        // fourth 4s.
+        let wall = swapped_wall(&[(33, 49), (34, 50), (35, 56)]);
+        let mut setup = labeled_setup();
+        setup.wall = wall;
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let state = engine.state();
+        assert_eq!(
+            state.players[0].hand,
+            hand_of(&[
+                "1d", "1d", "1d", "1d", "4s", "4s", "4s", "5d", "5d", "5d", "5d", "6s", "9d", "5s",
+            ])
+        );
+        assert_eq!(
+            state.players[3].hand,
+            hand_of(&[
+                "4d", "4d", "4d", "4d", "8d", "8d", "8d", "8d", "3s", "3s", "3s", "3s", "4s",
+            ])
+        );
+
+        let one_d: TileKind = "1d".parse().expect("a tile name");
+        let four_s: TileKind = "4s".parse().expect("a tile name");
+        let five_d: TileKind = "5d".parse().expect("a tile name");
+        let nine_d: TileKind = "9d".parse().expect("a tile name");
+        let five_s: TileKind = "5s".parse().expect("a tile name");
+        let six_s: TileKind = "6s".parse().expect("a tile name");
+
+        // The deal turn: every discard (kind order), the concealed
+        // kongs (1d, 5d), no tsumo (not a winning shape).
+        assert_eq!(
+            engine.legal_commands(Seat::East),
+            vec![
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: nine_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: four_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: four_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: four_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: six_s
+                },
+                Command::Kong {
+                    by: Seat::East,
+                    kind: KongKind::Concealed,
+                    tile: one_d,
+                },
+                Command::Kong {
+                    by: Seat::East,
+                    kind: KongKind::Concealed,
+                    tile: five_d,
+                },
+            ]
+        );
+
+        // East discards the 1d (unclaimable); the go-round: South
+        // the 2d, West the 3d (both unclaimable); North discards
+        // the 4s — East may kong (the triplet), pung (the pair), or
+        // chow the 4s-5s-6s run (the 5s and 6s in hand), in the
+        // FR-P2 order.
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("a legal discard");
+        drive_discards(&mut engine, 2);
+        engine
+            .apply(Command::Discard {
+                by: Seat::North,
+                tile: four_s,
+            })
+            .expect("a legal discard");
+        assert!(matches!(engine.state().phase, Phase::ClaimsOpen { .. }));
+        assert_eq!(
+            engine.legal_commands(Seat::East),
+            vec![
+                Command::Kong {
+                    by: Seat::East,
+                    kind: KongKind::Open,
+                    tile: four_s,
+                },
+                Command::Pung { by: Seat::East },
+                Command::Chow {
+                    by: Seat::East,
+                    run: [four_s, five_s, six_s],
+                },
+                Command::Pass { by: Seat::East },
+            ]
+        );
+        for seat in [Seat::South, Seat::West, Seat::North] {
+            assert!(
+                engine.legal_commands(seat).is_empty(),
+                "{seat:?} is not eligible for the 4s"
+            );
+        }
+
+        // East pungs the 4s (keeping the fourth copy): the claimed
+        // turn — discards only.
+        engine
+            .apply(Command::Pung { by: Seat::East })
+            .expect("the pung is eligible");
+        assert_eq!(
+            engine.legal_commands(Seat::East),
+            vec![
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: nine_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: four_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: six_s
+                },
+            ]
+        );
+        // East discards the 1d (keeping the fourth 4s); the go-round
+        // is unclaimable (South 2d, West 3d, North 4d) and East
+        // draws the 6s — now in turn with an exposed 4s pung and
+        // the fourth copy in hand.
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: one_d,
+            })
+            .expect("a legal discard");
+        drive_discards(&mut engine, 3);
+        assert!(matches!(
+            engine.state().phase,
+            Phase::InTurn {
+                seat: Seat::East,
+                source: TurnSource::Head
+            }
+        ));
+        assert_eq!(
+            engine.state().players[0].hand,
+            hand_of(&[
+                "1d", "1d", "4s", "5d", "5d", "5d", "5d", "6s", "6s", "9d", "5s",
+            ])
+        );
+        // The in-turn kongs: the concealed 5d four first, then the
+        // added 4s kong (the exposed pung + the fourth copy); no
+        // tsumo (not a winning shape).
+        assert_eq!(
+            engine.legal_commands(Seat::East),
+            vec![
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: nine_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: four_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: six_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: six_s
+                },
+                Command::Kong {
+                    by: Seat::East,
+                    kind: KongKind::Concealed,
+                    tile: five_d,
+                },
+                Command::Kong {
+                    by: Seat::East,
+                    kind: KongKind::Added,
+                    tile: four_s,
+                },
+            ]
+        );
+
+        // East declares the added kong: the rob-kong phase opens.
+        engine
+            .apply(Command::Kong {
+                by: Seat::East,
+                kind: KongKind::Added,
+                tile: four_s,
+            })
+            .expect("the added kong is legal in turn");
+        assert!(matches!(
+            engine.state().phase,
+            Phase::RobKongClaims {
+                konger: Seat::East,
+                ..
+            }
+        ));
+        // The konger holds nothing (it declared the kong); the
+        // other three seats hold the pass alone (no seat is eligible
+        // to rob — no orphans shape).
+        assert!(engine.legal_commands(Seat::East).is_empty());
+        for seat in [Seat::South, Seat::West, Seat::North] {
+            assert_eq!(
+                engine.legal_commands(seat),
+                vec![Command::Pass { by: seat }]
+            );
+        }
+        // The passes: an answered seat holds nothing; the pass-all
+        // forms the kong (the pung upgrades) and returns the turn to
+        // the konger on a tail turn (the tail chain exposes the
+        // dead wall's 8 flowers, then the White settles the
+        // replacement).
+        for seat in [Seat::South, Seat::West, Seat::North] {
+            engine
+                .apply(Command::Pass { by: seat })
+                .expect("a legal pass in the rob-kong phase");
+            assert!(
+                engine.legal_commands(seat).is_empty(),
+                "the answered seat holds nothing"
+            );
+        }
+        let state = engine.state();
+        assert!(matches!(
+            state.phase,
+            Phase::InTurn {
+                seat: Seat::East,
+                source: TurnSource::Tail
+            }
+        ));
+        assert_eq!(state.players[0].flowers.len(), 8);
+        let white: TileKind = "White".parse().expect("a tile name");
+        assert_eq!(
+            state.players[0].hand,
+            hand_of(&[
+                "1d", "1d", "5d", "5d", "5d", "5d", "6s", "6s", "9d", "5s", "White",
+            ])
+        );
+        // The tail turn: discards plus the concealed 5d kong (the
+        // 4s is now a kong, not a pung — no added kong); no tsumo.
+        assert_eq!(
+            engine.legal_commands(Seat::East),
+            vec![
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: one_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: nine_d
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: five_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: six_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: six_s
+                },
+                Command::Discard {
+                    by: Seat::East,
+                    tile: white
+                },
+                Command::Kong {
+                    by: Seat::East,
+                    kind: KongKind::Concealed,
+                    tile: five_d,
+                },
+            ]
+        );
+    }
+
+    /// FR-C9: the terminal phase — nothing is legal for any seat.
+    #[test]
+    fn legal_commands_is_empty_in_the_terminal_phase() {
+        let (mut engine, _) = Engine::begin_hand(labeled_setup()).expect("a valid setup");
+        drive_until_terminal(&mut engine);
+        assert!(matches!(
+            engine.state().phase,
+            Phase::Terminal(Outcome::Draw)
+        ));
+        for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
+            assert!(
+                engine.legal_commands(seat).is_empty(),
+                "{seat:?}: nothing is legal after the hand ends"
+            );
+        }
     }
 }
