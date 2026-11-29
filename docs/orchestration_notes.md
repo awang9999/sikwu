@@ -892,3 +892,42 @@ the diffs. Four nitpicks:
 - F4: the rob-eligible [Win, Pass] projection of legal_commands is
   not directly asserted. Add the assertion.
 Polish pass next, then principal review over the full Epic 5 range.
+
+## Epic 5 principal review — CLOSED, APPROVED (2026-11-29)
+
+Review: .pi/plans/2026-11-29-sikwu-epic5-review-principal.md, range
+30c68ff..059c635. VERDICT: APPROVED, zero BLOCKING. Adjudicated:
+Match state-machine integrity (mask + count pairing airtight on all
+paths, replay_pending set/cleared exactly once, winds_completed
+monotone), the B1/B2 refactor behavior-preservation against the
+diffs, read-only purity incl. the tenpai corrupt-5+-melds path
+(panic-free end to end), determinism (no hash iteration in any new
+path), the error-handling boundary (Match is fail-fast by design —
+the one missing guard was the input contract, N1), the API/doc
+surface, test architecture (AC-8 table non-tautological, the deal
+harness keeps Wall::new honest), and performance (tenpai 34× the
+bounded E2 pipeline, «1 ms). Scope discipline verified: session.rs,
+engine.rs, lib.rs (+3), requirements.md, loop-state docs only — no
+new dependencies.
+
+Five nits, all closed in one polish pass:
+- N1: record now assert-guards the zero-sum input contract (plain
+  assert — the crate's FR-E2 standard for corruption-prone
+  invariants, per the kind_index/false_win_penalty precedent, not
+  the reviewer's debug_assert suggestion which would not fire in
+  release) + a #[should_panic] trip test.
+- N2: winds_completed u8 → u16 (65,535 winds before any wrap
+  concern; the counter can no longer flip game_over back to false
+  in a long session).
+- N3: the garbled assert_invariants doc sentence rewritten.
+- N4: win_validation → tsumo_win_validation (the core hard-codes
+  WinSource::Tsumo; the name now says so, with a doc note that
+  ron-shaped scoring must not route through it; the optional
+  source-parameter unification is NOT done — left to a future
+  task if/when the ron side needs it).
+- N5: the four-meld tenpai edge pinned — a seat with four kong
+  melds + one concealed tile waits exactly on the pair completion
+  (FourKongs, 13 faan); the 2-tile control case (outside the
+  domain) returns empty.
+Bar after polish: 297 + 1 debug/release, clippy 0, fmt, doc 0,
+demo. EPIC 5 CLOSED.
