@@ -842,7 +842,7 @@ impl Engine {
     /// hand (the concealed tiles + `k`, the same melds) is run
     /// through the same E2 pipeline the tsumo command path validates
     /// (shape **and** minimum faan — the shared private
-    /// `win_validation` core). A shape-complete wait worth
+    /// `tsumo_win_validation` core). A shape-complete wait worth
     /// less than `min_fan` is **not** listed: the wait set respects
     /// the house rules.
     ///
@@ -900,7 +900,7 @@ impl Engine {
                 continue;
             };
             if self
-                .win_validation(
+                .tsumo_win_validation(
                     &completed,
                     seat_wind_of(seat),
                     &player.flowers,
@@ -2740,7 +2740,7 @@ impl Engine {
         // when the rule is on (the flag is read from the winner's
         // own melds).
         let broke_menzen = self.concealed_kong_broke_menzen(seat);
-        self.win_validation(
+        self.tsumo_win_validation(
             &completed,
             seat_wind_of(seat),
             &player.flowers,
@@ -2763,7 +2763,12 @@ impl Engine {
     /// ([`total_fan`]), and the same minimum-fan gate (the
     /// post-cap comparison [`meets_minimum`] performs for its other
     /// callers).
-    fn win_validation(
+    ///
+    /// The name is deliberate: the core fixes
+    /// [`WinSource::Tsumo`] — a ron-shaped scoring (no `SelfPick`,
+    /// a discarder) must NOT route through it; the ron-side
+    /// eligibility checks keep their own source-specific pipeline.
+    fn tsumo_win_validation(
         &self,
         completed: &CompletedHand,
         seat_wind: Honor,
@@ -12978,9 +12983,67 @@ mod tests {
         let completed = CompletedHand::new(five, Vec::new()).expect("14 concealed tiles, no melds");
         assert!(
             engine
-                .win_validation(&completed, Honor::South, &[], WinFlags::default(), false)
+                .tsumo_win_validation(&completed, Honor::South, &[], WinFlags::default(), false,)
                 .is_some(),
             "the 2d×5 completion wins at min_fan — only the guard keeps it off the wait list"
         );
+    }
+
+    /// T5.2.1 part 2 (N5): the four-meld edge — a seat with four kong
+    /// melds and one concealed tile (the FourKongs tenpai domain, the
+    /// precondition's `expected = 13 − 3×4 = 1`) waits exactly on the
+    /// pair completion: the single's kind, completing the 13-fan
+    /// Four Kongs special shape. Pins the precondition arithmetic at
+    /// four melds and the `FourKongs` path through the shared core.
+    #[test]
+    fn tenpai_with_four_kong_melds_waits_on_the_pair_completion() {
+        // Any valid engine works — West's dealt hand is overwritten
+        // below (the wall's validity is the harness's job, not the
+        // query's).
+        let mut engine = begin_dealing(
+            &[
+                "1d", "1d", "3d", "3d", "4d", "4d", "5d", "5d", "6d", "6d", "7d", "7d", "8d", "8d",
+            ],
+            &[
+                "2d", "2d", "2d", "2d", "1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+            ],
+            &[
+                "1d", "3d", "4d", "5d", "6d", "7d", "8d", "9d", "1s", "2s", "3s", "4s", "5s",
+            ],
+            &[
+                "2s", "3s", "4s", "5s", "6s", "7s", "8s", "9s", "1m", "2m", "3m", "4m", "5m",
+            ],
+        );
+        // West: four open kong melds + a single 5m (13 − 3×4 = 1
+        // concealed tile — the query's domain at four melds).
+        let five_m: TileKind = "5m".parse().expect("a tile name");
+        let mut player = Player::new(Points::new(0));
+        player.melds = [
+            "1d".parse::<TileKind>().unwrap(),
+            "9d".parse().unwrap(),
+            "E".parse().unwrap(),
+            "S".parse().unwrap(),
+        ]
+        .into_iter()
+        .map(|tile| Meld {
+            kind: MeldKind::Kong { concealed: false },
+            tile,
+            source: None,
+        })
+        .collect();
+        player.hand = hand_of(&["5m"]);
+        engine.state.players[Seat::West.index()] = player.clone();
+
+        // Exactly the pair completion: two 5m make the Four Kongs
+        // (13 faan ≥ min_fan); any other kind leaves a 5m+k two-tile
+        // concealed part — no pair, no standard set — no win.
+        assert_eq!(engine.tenpai(Seat::West), vec![five_m]);
+
+        // The control: the same seat holding TWO concealed tiles
+        // (13 − 3×4 + 1 — outside the query's domain) is not one
+        // tile short of anything → empty.
+        player.hand = hand_of(&["5m", "6m"]);
+        engine.state.players[Seat::West.index()] = player.clone();
+        assert!(engine.tenpai(Seat::West).is_empty());
     }
 }

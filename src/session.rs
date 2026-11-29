@@ -123,8 +123,11 @@ pub struct Match {
     /// completed winds — which is what [`game_over`](Match::game_over)
     /// is keyed on, never a hand count. Private — an implementation
     /// detail of `game_over`; the match keeps counting if the caller
-    /// keeps playing after the game is over.
-    winds_completed: u8,
+    /// keeps playing after the game is over. `u16` so a long-running
+    /// table that never rebuilds the object cannot wrap the counter
+    /// (65,535 completed winds — 16,383 full games — before any
+    /// wrap concern, far outside a reachable session).
+    winds_completed: u16,
 }
 
 impl Match {
@@ -216,6 +219,16 @@ impl Match {
             Outcome::Draw => None,
         };
         if let Some(transfers) = transfers {
+            // The input contract, guarded (the crate's FR-E2 standard
+            // for corruption-prone invariants — a hand-constructed
+            // non-zero-sum outcome must not silently shift the score
+            // sum in release): every outcome's transfers are
+            // zero-sum, so the score sum is preserved exactly.
+            assert_eq!(
+                transfers.iter().map(|p| p.quarter_points()).sum::<i64>(),
+                0,
+                "outcome transfers must be zero-sum"
+            );
             for (score, delta) in self.scores.iter_mut().zip(transfers.iter()) {
                 *score += *delta;
             }
@@ -303,7 +316,7 @@ impl Match {
 
     /// The internal invariants, debug-checked on every transition so a
     /// corrupted public field fails loudly in debug builds (the
-    /// corruption-prone internal paths standard, FR-E2).
+    /// crate's FR-E2 standard for internal invariants).
     fn assert_invariants(&self) {
         debug_assert!(
             is_wind(self.round_wind),
@@ -469,6 +482,18 @@ mod tests {
         assert_eq!(m.dealer, Seat::North);
         m.record(&win(Seat::East, zero_sum(Seat::East)));
         assert_eq!(m.dealer, Seat::East, "wraps back to East");
+    }
+
+    /// N1 trip test: a hand-constructed non-zero-sum outcome must
+    /// fail loudly (the FR-E2 standard for corruption-prone
+    /// invariants — not silently shift the score sum in release).
+    #[test]
+    #[should_panic(expected = "outcome transfers must be zero-sum")]
+    fn record_panics_on_a_non_zero_sum_outcome() {
+        let mut m = fresh();
+        let mut t = zero_sum(Seat::East);
+        t[Seat::East.index()] = Points::new(4); // +1 overall: not zero-sum
+        m.record(&win(Seat::East, t));
     }
 
     #[test]
