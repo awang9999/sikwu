@@ -834,3 +834,33 @@ predicates. 6 new table-driven tests incl. the pure-read state
 check and the full rob-flow per-seat projections. Orchestrator
 verification: full bar green (284 + 1 debug/release, clippy 0, fmt,
 doc 0, demo). Next: B2.
+
+## B2 landed (2026-11-29) — T5.2.1 COMPLETE, EPIC 5 IMPLEMENTATION COMPLETE
+
+Commit 7008cfb (engine.rs only, +597/−8; 293 + 1 tests) +
+1c56af5 (doc fix — tenpai's public doc linked the private
+win_validation; demoted to plain code text; the subagent's "doc 0
+warnings" claim missed it, the orchestrator's doc run caught it).
+tenpai is a pure &self projection: the 13 − 3×melds precondition
+(saturating_sub — a corrupt 5+ meld state lands on the empty path,
+never a panic); 34 kinds in canonical order; the 4-copy guard
+skips kinds with no fifth copy; each candidate runs the SHARED
+win_validation core (extracted from tsumo_validation — the tsumo
+command path, legal_commands, and tenpai now all run the identical
+E2 pipeline); min-fan is part of the wait-set definition; the
+hypothetical completion is a plain tsumo (WinFlags::default) with
+the real state facts (flowers, melds, menzen break, seat/round
+winds) read from the engine. 9 new tests on a crafted-wall deal
+harness: exact two-sided wait, min-fan exclusion (2-fan waits
+omitted under min_fan 3), Thirteen Orphans full 13-way wait, a
+melded three-way wait (3d/6d/9d), the seven-pairs single wait,
+the 14-tile precondition, the 4-copy guard pinned load-bearing
+through the core, read-only + order.
+Two brief-arithmetic corrections by the implementer (both
+engine-verified): the classic seven-pairs tenpai is 6 pairs + 1
+single → exactly ONE wait (the brief's "6 pairs + 3 singles" is
+15 tiles — impossible); the melded sketch hand waits on THREE
+kinds (3d/6d/9d), not two.
+Epic 5 scorecard: A1 30c68ff (274) · A2 b66b88d (278) · B1
+7662174 + 28fa1ea (284) · B2 7008cfb + 1c56af5 (293).
+NEXT: domain review over 30c68ff..1c56af5.
