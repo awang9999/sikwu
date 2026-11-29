@@ -1,4 +1,4 @@
-//! A scripted walkthrough of the sikwu engine (Epic 4).
+//! A scripted walkthrough of the sikwu engine (Epic 5).
 //!
 //! Plays three complete hands on fixed, labeled walls — the same
 //! walls the T3.2.2/T3.2.3 acceptance tests pin — and prints the
@@ -13,6 +13,13 @@
 //! open kong — through the live claims phase, each printing the
 //! observations that prove the claim landed.
 //!
+//! Then the match layer: a six-hand match through `Match` (a dealer
+//! win that stays, a false win whose penalty is recorded and whose
+//! replay re-issues the same hand from the post-penalty scores, and
+//! draws walking the deal around until the wind advances), and the
+//! read-only queries — `tenpai` (the min-fan-respecting wait set)
+//! and `legal_commands` (the per-phase command projection).
+//!
 //! The engine is deterministic: a game is a pure function of the
 //! ruleset, the wall, and the command stream. No RNG, no I/O.
 //!
@@ -22,6 +29,7 @@
 
 use std::fmt::Write as _;
 
+use sikwu::Match;
 use sikwu::command::{Command, KongKind};
 use sikwu::engine::{Engine, HandSetup};
 use sikwu::event::{Event, EventKind};
@@ -855,10 +863,272 @@ fn scenario_open_kong() {
     println!("    {}", phase_str(&engine.observe(Seat::West).phase));
 }
 
+/// Drive a hand to its terminal outcome, discarding each turn and
+/// passing every claim (the match-layer walkthrough's "play it out"
+/// helper — scenario 9 uses it for the drawn hands).
+fn play_out(engine: &mut Engine) -> Outcome {
+    loop {
+        match &engine.state().phase {
+            Phase::InTurn { seat, .. } => {
+                let tile = first_kind(engine, *seat);
+                engine
+                    .apply(Command::Discard { by: *seat, tile })
+                    .expect("a discard is legal in turn");
+            }
+            Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
+                for i in 0..4 {
+                    let seat = Seat::from_index(i).expect("seat index in 0..4");
+                    let _ = engine.apply(Command::Pass { by: seat });
+                }
+            }
+            Phase::Terminal(outcome) => return outcome.clone(),
+            // `Phase` is non-exhaustive; every current variant is
+            // named above (the terminal arm returns), so a wildcard
+            // here is unreachable.
+            _ => unreachable!("every Phase variant is handled above"),
+        }
+    }
+}
+
+/// The scenario-1 wall: East's tsumo win after one no-claim go-round.
+fn tsumo_wall() -> [TileId; 144] {
+    swapped_wall(&[
+        (1, 108),
+        (2, 109),
+        (3, 110),
+        (16, 40),
+        (17, 44),
+        (18, 72),
+        (19, 76),
+        (32, 80),
+        (33, 57),
+        (34, 124),
+        (35, 125),
+        (48, 143),
+        (52, 126),
+    ])
+}
+
+/// The scenario-2 wall: South's below-minimum tsumo (the false win).
+fn false_win_wall() -> [TileId; 144] {
+    swapped_wall(&[
+        (36, 40),
+        (37, 44),
+        (38, 48),
+        (4, 72),
+        (5, 73),
+        (6, 74),
+        (7, 116),
+        (20, 117),
+        (21, 118),
+        (22, 120),
+        (23, 121),
+        (39, 122),
+        (49, 143),
+        (53, 50),
+    ])
+}
+
+/// Scenario 9 — the match layer (Epic 5, FR-M1..M4): six hands of
+/// one "East" game through `Match` — a dealer win (the dealer stays),
+/// a false win (penalty at record, the replay re-issues the same
+/// hand from the post-penalty scores, D9), and four draws walking
+/// the deal around the table until the wind advances.
+fn scenario_match() {
+    section("Scenario 9 — a six-hand match (the Match layer)");
+    // `dealer_stays_on_draw: false` so the deal walks one seat on a
+    // draw — all four seats then deal in the East wind, and the wind
+    // advances on the first South-wind hand (FR-M3).
+    let rules = Ruleset {
+        dealer_stays_on_draw: false,
+        ..Ruleset::default()
+    };
+    let mut match_ = Match::new(rules, Seat::East, Honor::East, [Points::new(0); 4]);
+
+    println!("  The table: dealer East, wind East, flat scores, draws rotate.");
+    println!("  The match issues each hand's setup; the caller (this");
+    println!("  walkthrough) supplies the wall — a game is a pure function of");
+    println!("  rules, walls, and commands (NFR-1).");
+
+    // Hand 1 — East deals, East wins: the dealer stays (連莊).
+    println!();
+    println!("  Hand 1 — wind East, dealer East (the tsumo wall, scenario 1):");
+    let (mut engine, _) =
+        Engine::begin_hand(match_.next_setup(tsumo_wall())).expect("a valid setup");
+    for _ in 0..4 {
+        let (seat, tile, _) = discard_turn(&mut engine);
+        println!("    {seat:?} discards {tile}");
+    }
+    let events = engine
+        .apply(Command::Tsumo { by: Seat::East })
+        .expect("East's tsumo is legal");
+    print_events(&events, "    ");
+    let outcome = match &engine.state().phase {
+        Phase::Terminal(outcome) => outcome.clone(),
+        other => panic!("the tsumo ends the hand (got {other:?})"),
+    };
+    match_.record(&outcome);
+    println!(
+        "    Recorded: East won → the dealer STAYS (連莊). Scores: E {}, S {}, W {}, N {}",
+        pts(match_.scores[0]),
+        pts(match_.scores[1]),
+        pts(match_.scores[2]),
+        pts(match_.scores[3])
+    );
+
+    // Hand 2 — East still deals; South's tsumo is below the minimum:
+    // a false win. The penalty is applied at record; the replay
+    // re-issues the same hand (same wall, same dealer/wind) from the
+    // post-penalty scores (D9).
+    let wall2 = false_win_wall();
+    println!();
+    println!("  Hand 2 — wind East, dealer East (the false-win wall, scenario 2):");
+    let (mut engine, _) = Engine::begin_hand(match_.next_setup(wall2)).expect("a valid setup");
+    let (seat, tile, _) = discard_turn(&mut engine);
+    println!("    {seat:?} discards {tile}");
+    let events = engine
+        .apply(Command::Tsumo { by: Seat::South })
+        .expect("the tsumo command is accepted — it just fails to win");
+    print_events(&events, "    ");
+    let outcome = match &engine.state().phase {
+        Phase::Terminal(outcome) => outcome.clone(),
+        other => panic!("the false tsumo ends the hand (got {other:?})"),
+    };
+    match_.record(&outcome);
+    println!("    Recorded: false win — the penalty is applied, the dealer/wind do NOT move.");
+    println!(
+        "    Scores: E {}, S {}, W {}, N {} (South paid the 13-fan cap three times)",
+        pts(match_.scores[0]),
+        pts(match_.scores[1]),
+        pts(match_.scores[2]),
+        pts(match_.scores[3])
+    );
+
+    // The replay: the same wall, the same dealer and wind, the
+    // post-penalty scores. Played out to the draw.
+    println!();
+    println!("    The replay re-issues the hand (same wall, dealer East, wind East):");
+    let replay = match_.next_setup(wall2);
+    println!(
+        "    Replayed scores: E {}, S {}, W {}, N {} — post-penalty (D9: no rollback)",
+        pts(replay.scores[0]),
+        pts(replay.scores[1]),
+        pts(replay.scores[2]),
+        pts(replay.scores[3])
+    );
+    let (mut engine, _) = Engine::begin_hand(replay).expect("a valid setup");
+    let outcome = play_out(&mut engine);
+    match_.record(&outcome);
+    println!(
+        "    Replay drawn — with draws rotating, the deal passes to {:?}.",
+        match_.dealer
+    );
+
+    // Hands 3–6 — the plain labeled wall, every hand a draw: the deal
+    // walks South → West → North → East, and on the fourth distinct
+    // dealer's completed hand the wind advances to South (FR-M3).
+    let wall_draw = TileId::all();
+    for hand_no in 3..=6 {
+        let setup = match_.next_setup(wall_draw);
+        let (wind, dealer) = (setup.round_wind, setup.dealer);
+        let (mut engine, _) = Engine::begin_hand(setup).expect("a valid setup");
+        let outcome = play_out(&mut engine);
+        match_.record(&outcome);
+        println!(
+            "  Hand {hand_no} — wind {wind:?}, dealer {dealer:?}: drawn — the deal passes to {:?}.",
+            match_.dealer
+        );
+    }
+
+    println!();
+    println!(
+        "  After six hands: wind {:?}, dealer {:?}, scores E {}, S {}, W {}, N {}",
+        match_.round_wind,
+        match_.dealer,
+        pts(match_.scores[0]),
+        pts(match_.scores[1]),
+        pts(match_.scores[2]),
+        pts(match_.scores[3])
+    );
+    println!(
+        "  hands_played() = {} (the false hand and its replay each count),",
+        match_.hands_played()
+    );
+    println!(
+        "  game_over() = {} — a full game is all FOUR winds (one \"one East\"),",
+        match_.game_over()
+    );
+    println!("  so the match keeps working after this East round completes.");
+}
+
+/// Scenario 10 — the read-only queries (Epic 5, FR-C9): `tenpai`
+/// (the min-fan-respecting wait set) and `legal_commands` (the
+/// per-phase command projection) on the false-win wall, where
+/// South's only shape wait scores below the house minimum.
+fn scenario_tenpai() {
+    section("Scenario 10 — the read-only queries (tenpai + legal_commands)");
+    let wall = false_win_wall();
+    let (engine, deal_events) =
+        Engine::begin_hand(setup(Ruleset::default(), Honor::East, wall)).expect("a valid setup");
+    print_events(&deal_events, "  ");
+
+    let south = &engine.state().players[1];
+    println!(
+        "  South's 13-tile deal (one tile short — the query's domain): {}",
+        hand_str(&south.hand)
+    );
+    println!();
+    let waits = engine.tenpai(Seat::South);
+    println!(
+        "  tenpai(South) = {}",
+        if waits.is_empty() {
+            "∅ — no wait listed".to_string()
+        } else {
+            waits
+                .iter()
+                .map(|k| format!("{k}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    );
+    println!("    — shape-wise South waits on the 4s, but that completion scores");
+    println!("    exactly 2 faan (self-drawn + concealed hand — no no-flowers fan:");
+    println!("    South exposed the Bamboo flower in the deal) — below the 3-fan");
+    println!("    minimum — so the min-fan gate excludes it. The wait set respects");
+    println!("    the house rules: a hand that cannot legally win is not tenpai.");
+
+    println!();
+    println!(
+        "  legal_commands(East) on his 14-tile Deal turn: {} commands",
+        engine.legal_commands(Seat::East).len()
+    );
+    println!("    (14 discards + 3 concealed kongs — East's deal holds three");
+    println!("    four-of-a-kinds: 1d, 5d, and 9d — and no winning tsumo).");
+    println!("  legal_commands(South) while South is NOT in turn: 0 commands.");
+
+    // South's turn: East discards, South draws the 4s.
+    let mut engine = engine;
+    let (seat, tile, _) = discard_turn(&mut engine);
+    println!();
+    println!("  {seat:?} discards {tile}; South draws the 4s and now holds 14 tiles:");
+    let cmds = engine.legal_commands(Seat::South);
+    println!(
+        "  legal_commands(South) = {} discards — and NO Tsumo:",
+        cmds.len()
+    );
+    println!("    the query offers Tsumo only when the hand wins at min_fan (the one");
+    println!("    outcome-level exception in the projection). The command itself is");
+    println!("    still ACCEPTED — and adjudicated:");
+    let events = engine
+        .apply(Command::Tsumo { by: Seat::South })
+        .expect("the tsumo command is accepted — it just fails to win");
+    print_events(&events, "  ");
+}
+
 fn main() {
     println!("sikwu — a deterministic HK (Cantonese) mahjong engine");
-    println!("Epic 4: deal, turn loop, tsumo, claims (ron/pung/chow), per-seat observations.");
-    println!("Everything below replays bit-identically on every run.");
+    println!("Epic 5: deal, turn loop, tsumo, claims, kongs, the match layer, and the");
+    println!("read-only queries. Everything below replays bit-identically on every run.");
 
     scenario_tsumo_win();
     scenario_false_win();
@@ -872,8 +1142,11 @@ fn main() {
     scenario_boat_rule();
     scenario_open_kong();
 
+    scenario_match();
+    scenario_tenpai();
+
     section("Explore on your own");
-    println!("  cargo test                        # 255 unit + 1 integration tests");
+    println!("  cargo test                        # 297 unit + 1 integration tests");
     println!("  cargo test claim -- --nocapture   # the ron / pung / chow / kong claim tests");
     println!("  cargo test rob -- --nocapture     # the robbing-the-kong tests");
     println!("  cargo test tsumo -- --nocapture   # the win / false-win acceptance tests");
