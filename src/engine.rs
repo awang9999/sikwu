@@ -60,7 +60,7 @@ use crate::scoring::fans::{
 use crate::scoring::payout::{Points, apply_liability, payout};
 use crate::scoring::penalties::{false_win_penalty, liability};
 use crate::state::{Claims, GameState, Player, RobKong, SeatClaims};
-use crate::tile::{Honor, TileId, TileKind, kind_index};
+use crate::tile::{Flower, Honor, NON_FLOWER_KINDS, TileId, TileKind, kind_at, kind_index};
 use crate::wall::{InvalidWall, Wall, WallExhausted};
 
 /// Head draws consumed by the deal (FR-D1): three four-tile rounds
@@ -810,6 +810,106 @@ impl Engine {
             }
             Phase::Terminal(_) => Vec::new(),
         }
+    }
+
+    /// The tenpai (聴牌) query (FR-C9): the tile kinds that would
+    /// complete `seat`'s hand **at or above the ruleset's minimum
+    /// faan** — the min-fan-respecting wait set. A pure read
+    /// (`&self`): calling this never mutates the engine, and the
+    /// result is a fresh `Vec` on every call.
+    ///
+    /// **The 13-tile precondition.** The query is defined for the
+    /// seat's current state when the concealed hand holds exactly
+    /// `13 − 3×melds` tiles — the seat is one tile short of a
+    /// completed hand (its non-turn state). Any other count returns
+    /// `[]`:
+    ///
+    /// - a `14 − 3×melds` seat (in turn, holding 14) is not one tile
+    ///   short of anything — its waits are "what I would be waiting
+    ///   on after discarding each tile", and clients get those by
+    ///   looping the discards ([`Engine::legal_commands`] lists
+    ///   them) and asking about each discard's 13-tile result;
+    /// - any other count is a corrupt state (the engine's 13/14
+    ///   hand-size invariant is violated).
+    ///
+    /// **The wait set.** For each of the 34 non-flower kinds `k` in
+    /// canonical kind order (deterministic — no hash iteration
+    /// reaches the result; NFR-1), `k` is listed iff drawing it
+    /// completes the hand at or above the minimum: the completed
+    /// hand (the concealed tiles + `k`, the same melds) is run
+    /// through the same E2 pipeline the tsumo command path validates
+    /// (shape **and** minimum faan — the shared
+    /// [`Engine::win_validation`] core). A shape-complete wait worth
+    /// less than `min_fan` is **not** listed: the wait set respects
+    /// the house rules.
+    ///
+    /// **The 4-copy guard.** A kind the seat already holds four of
+    /// is skipped before the pipeline runs: the set contains only
+    /// four copies of a kind, so no fifth copy can ever be drawn —
+    /// the hypothetical completion is impossible regardless of what
+    /// the pipeline would say of it.
+    ///
+    /// **The win-condition inputs.** The hypothetical completion is
+    /// a plain tsumo (the waited tile is an ordinary draw), so the
+    /// win-condition flags are all-false [`WinFlags::default`] — no
+    /// last-catch, heavenly, kong/flower-replacement, or rob
+    /// condition is pending for a non-turn 13-tile seat. The real
+    /// state facts that do apply are read from the engine: the seat's
+    /// exposed flowers (the no-flowers fan), the melds (the
+    /// concealed-hand fan, the concealed-kong menzen break), and the
+    /// seat and round winds.
+    pub fn tenpai(&self, seat: Seat) -> Vec<TileKind> {
+        let player = &self.state.players[seat.index()];
+        // The 13-tile precondition (the query's domain): the
+        // concealed count is exactly 13 − 3×melds — one short of a
+        // completed hand. The meld count is ≤ 4 (a completed hand's
+        // bound, an engine invariant), so the subtraction cannot
+        // underflow; `saturating_sub` keeps a corrupt state
+        // (5+ melds) on the empty-result path instead of panicking.
+        let expected = 13usize.saturating_sub(3 * player.melds.len());
+        if player.hand.len() != expected {
+            return Vec::new();
+        }
+        // The hypothetical completion is a plain tsumo (see the
+        // docs): no win-condition flag is pending for a non-turn
+        // 13-tile seat.
+        let flags = WinFlags::default();
+        // FR-V6 (T4.2.1 part 1): a concealed kong breaks the menzen
+        // when the rule is on (the flag is read from the seat's own
+        // melds — the same facts the real win would see).
+        let broke_menzen = self.concealed_kong_broke_menzen(seat);
+        let mut waits = Vec::new();
+        for kind in (0..NON_FLOWER_KINDS).map(kind_at) {
+            // The 4-copy guard: the seat holds all four copies of
+            // the kind — no fifth copy exists in the set, so it can
+            // never be drawn to complete the hand.
+            if player.hand.get(kind) == 4 {
+                continue;
+            }
+            let mut concealed = player.hand;
+            concealed
+                .add(kind)
+                .expect("a non-flower kind is always accepted");
+            let Ok(completed) = CompletedHand::new(concealed, player.melds.clone()) else {
+                // Unreachable: the 13 − 3×melds precondition makes
+                // concealed + kind exactly the 14 − 3×melds the
+                // completed-hand invariant requires.
+                continue;
+            };
+            if self
+                .win_validation(
+                    &completed,
+                    seat_wind_of(seat),
+                    &player.flowers,
+                    flags,
+                    broke_menzen,
+                )
+                .is_some()
+            {
+                waits.push(kind);
+            }
+        }
+        waits
     }
 
     /// The full authoritative state (server-side only — a client
@@ -2637,27 +2737,58 @@ impl Engine {
         // when the rule is on (the flag is read from the winner's
         // own melds).
         let broke_menzen = self.concealed_kong_broke_menzen(seat);
-        let Some(choice) = best_scoring_shape(
+        self.win_validation(
             &completed,
             seat_wind_of(seat),
-            self.state.round_wind,
             &player.flowers,
-            WinSource::Tsumo,
             flags,
             broke_menzen,
+        )
+    }
+
+    /// The E2 win pipeline (shape + minimum faan) as a pure read over
+    /// a completed hand: the post-cap total of the hand's
+    /// best-scoring winning shape under the given win-condition
+    /// inputs, or `None` when the hand admits no winning shape or its
+    /// best total is below the ruleset's `min_fan`.
+    ///
+    /// The shared core of [`Engine::tsumo_validation`] (an in-turn
+    /// tsumo — the engine's tsumo flags, FR-V3/FR-K2/FR-K6) and
+    /// [`Engine::tenpai`] (a hypothetical plain tsumo on the waited
+    /// tile — all-false flags): the same best-shape selection
+    /// ([`best_scoring_shape`]), the same post-cap total
+    /// ([`total_fan`]), and the same minimum-fan gate (the
+    /// post-cap comparison [`meets_minimum`] performs for its other
+    /// callers).
+    fn win_validation(
+        &self,
+        completed: &CompletedHand,
+        seat_wind: Honor,
+        flowers: &[Flower],
+        flags: WinFlags,
+        concealed_kong_broke_menzen: bool,
+    ) -> Option<(BestShapeChoice, FaanTotal)> {
+        let Some(choice) = best_scoring_shape(
+            completed,
+            seat_wind,
+            self.state.round_wind,
+            flowers,
+            WinSource::Tsumo,
+            flags,
+            concealed_kong_broke_menzen,
         ) else {
             // No winning shape at all (FR-V2).
             return None;
         };
         let ctx = FaanContext {
-            hand: &completed,
+            hand: completed,
             best: choice.as_borrowed(),
-            seat_wind: seat_wind_of(seat),
+            seat_wind,
             round_wind: self.state.round_wind,
-            flowers: &player.flowers,
+            flowers,
             source: WinSource::Tsumo,
             flags,
-            concealed_kong_broke_menzen: broke_menzen,
+            concealed_kong_broke_menzen,
         };
         let total = total_fan(&ctx, self.state.rules.fan_cap);
         // Below the minimum faan (FR-V2) — the same check `fans::
@@ -12373,5 +12504,463 @@ mod tests {
                 "{seat:?}: nothing is legal after the hand ends"
             );
         }
+    }
+
+    // ------------------------------------------------------------------
+    // T5.2.1 part 2 — `tenpai` (FR-C9)
+    // ------------------------------------------------------------------
+
+    /// The head-draw slots that deal into `seat` under the FR-D1
+    /// layout (dealer East — the `labeled_setup` dealer): three
+    /// four-tile packet rounds in seat order, then the five-tile jump
+    /// block (the dealer's 14th tile is its final jump tile).
+    fn deal_slots(seat: Seat) -> Vec<usize> {
+        let offset = seat.index();
+        let mut slots: Vec<usize> = (0..3)
+            .flat_map(|round| {
+                let base = (offset + 4 * round) * 4;
+                base..base + 4
+            })
+            .collect();
+        slots.push(48 + offset);
+        if seat == Seat::East {
+            slots.push(52);
+        }
+        slots
+    }
+
+    /// A valid 144-tile wall dealing the four given hands (East — the
+    /// 14-tile dealer — then South, West, North in seat order) into
+    /// their FR-D1 deal slots: each tile takes the next unused
+    /// canonical ID of its kind, and the remaining 91 tiles fill
+    /// positions 53–143 in ascending ID order. The result is an exact
+    /// permutation (`Wall::new` accepts it), the deal zone (0–52)
+    /// holds no flowers (the flower IDs are 136–143 and sort to the
+    /// end of the dead zone), and the live stream (53–129) is
+    /// flower-free.
+    fn wall_dealing_hands(
+        east: &[&str],
+        south: &[&str],
+        west: &[&str],
+        north: &[&str],
+    ) -> [TileId; 144] {
+        let mut wall = [TileId(0); 144];
+        let mut used = [false; 144];
+        for (seat, names) in [
+            (Seat::East, east),
+            (Seat::South, south),
+            (Seat::West, west),
+            (Seat::North, north),
+        ] {
+            let slots = deal_slots(seat);
+            assert_eq!(slots.len(), names.len(), "one tile per deal slot");
+            for (slot, name) in slots.iter().zip(names) {
+                let kind: TileKind = name
+                    .parse()
+                    .unwrap_or_else(|e| panic!("test tile name {name:?}: {e}"));
+                let base = kind_index(kind) * 4;
+                let id = (0..4)
+                    .find(|i| !used[base + i])
+                    .unwrap_or_else(|| panic!("the test hands need a fifth {name}"));
+                used[base + id] = true;
+                wall[*slot] = TileId(base as u16 + id as u16);
+            }
+        }
+        let mut rest: Vec<TileId> = (0..144u16)
+            .filter(|id| !used[*id as usize])
+            .map(TileId)
+            .collect();
+        assert_eq!(rest.len(), 91, "the 53 deal tiles leave 91 for the wall");
+        rest.sort();
+        wall[53..].copy_from_slice(&rest);
+        wall
+    }
+
+    /// `begin_hand` on the dealing setup, pinning the fixture: the
+    /// four dealt hands match the crafted ones exactly (in seat
+    /// order), no flower is in the deal, and East is in turn on the
+    /// deal (FR-D3) — the non-dealer seats sit at 13 tiles, off turn,
+    /// which is exactly `tenpai`'s domain.
+    fn begin_dealing(east: &[&str], south: &[&str], west: &[&str], north: &[&str]) -> Engine {
+        let mut setup = labeled_setup();
+        setup.wall = wall_dealing_hands(east, south, west, north);
+        let (engine, _) = Engine::begin_hand(setup).expect("the crafted wall is a valid setup");
+        let hands = [hand_of(east), hand_of(south), hand_of(west), hand_of(north)];
+        for (player, hand) in engine.state().players.iter().zip(&hands) {
+            assert_eq!(&player.hand, hand, "the deal places the crafted hand");
+        }
+        assert!(
+            engine.state().players.iter().all(|p| p.flowers.is_empty()),
+            "no flower in the deal"
+        );
+        assert_eq!(
+            engine.state().phase,
+            Phase::InTurn {
+                seat: Seat::East,
+                source: TurnSource::Deal
+            }
+        );
+        engine
+    }
+
+    /// Parsed tile kinds (test expected-value shorthand).
+    fn kinds(names: &[&str]) -> Vec<TileKind> {
+        names
+            .iter()
+            .map(|name| name.parse().expect("a tile name"))
+            .collect()
+    }
+
+    /// T5.2.1 part 2 (1): a plain two-sided wait — South's 13-tile
+    /// hand 123456d 789m 45s 99m waits exactly on the 3s and the 6s
+    /// (completing 345s / 456s). Each completion is [AllChows,
+    /// SelfPick, ConcealedHand, NoFlowers] = 4 faan ≥ the default
+    /// min_fan 3, and no other kind completes the shape — the exact
+    /// wait set, in canonical kind order.
+    #[test]
+    fn tenpai_lists_the_exact_plain_wait_set() {
+        let engine = begin_dealing(
+            &[
+                "1d", "1d", "2d", "2d", "3d", "3d", "4d", "4d", "5d", "5d", "6s", "7s", "8s", "9s",
+            ],
+            &[
+                "1d", "2d", "3d", "4d", "5d", "6d", "7m", "8m", "9m", "4s", "5s", "9m", "9m",
+            ],
+            &[
+                "6d", "7d", "8d", "9d", "1s", "2s", "3s", "4s", "5s", "6s", "7s", "8s", "9s",
+            ],
+            &[
+                "1d", "2d", "3d", "4d", "5d", "6d", "1m", "2m", "3m", "4m", "5m", "6m", "7m",
+            ],
+        );
+        assert_eq!(
+            engine.tenpai(Seat::South),
+            kinds(&["3s", "6s"]),
+            "the exact two-sided wait set"
+        );
+    }
+
+    /// T5.2.1 part 2: `tenpai` is a pure read and deterministic — on
+    /// the plain-wait scenario, two calls are byte-identical, the
+    /// engine state is unchanged, and the result is in canonical kind
+    /// order (NFR-1: no hash iteration reaches the result).
+    #[test]
+    fn tenpai_is_read_only_and_in_canonical_order() {
+        let engine = begin_dealing(
+            &[
+                "1d", "1d", "2d", "2d", "3d", "3d", "4d", "4d", "5d", "5d", "6s", "7s", "8s", "9s",
+            ],
+            &[
+                "1d", "2d", "3d", "4d", "5d", "6d", "7m", "8m", "9m", "4s", "5s", "9m", "9m",
+            ],
+            &[
+                "6d", "7d", "8d", "9d", "1s", "2s", "3s", "4s", "5s", "6s", "7s", "8s", "9s",
+            ],
+            &[
+                "1d", "2d", "3d", "4d", "5d", "6d", "1m", "2m", "3m", "4m", "5m", "6m", "7m",
+            ],
+        );
+        let before = engine.state().clone();
+        let first = engine.tenpai(Seat::South);
+        let second = engine.tenpai(Seat::South);
+        assert_eq!(first, second, "byte-identical on every call");
+        assert_eq!(engine.state(), &before, "no state change");
+        let mut sorted = first.clone();
+        sorted.sort();
+        assert_eq!(first, sorted, "canonical kind order");
+    }
+
+    /// T5.2.1 part 2 (2): the min-fan exclusion (spec-mandated). East
+    /// (holding only West winds and above — first held kind W) is
+    /// driven to discard its W; South pungs it (an off-suit wind —
+    /// neither the seat wind South nor the prevailing wind East) and
+    /// discards its 1m, leaving the open WWW pung + the 10-tile
+    /// concealed part 123456d 78s 99m on a two-sided 6s/9s wait. The
+    /// shape completes, but under the default min_fan = 3 each
+    /// completion is worth exactly 2 faan — [SelfPick, NoFlowers]:
+    /// the open pung kills ConcealedHand, the mixed suits kill
+    /// AllChows and MixedOneSuit, and the WWW pung is neither wind
+    /// nor dragon — below the minimum, so neither kind is listed.
+    #[test]
+    fn tenpai_excludes_shape_complete_waits_below_the_minimum_fan() {
+        let mut engine = begin_dealing(
+            &[
+                "W", "W", "N", "N", "N", "N", "Red", "Red", "Red", "Red", "Green", "Green",
+                "Green", "Green",
+            ],
+            &[
+                "1d", "2d", "3d", "4d", "5d", "6d", "7s", "8s", "9m", "9m", "W", "W", "1m",
+            ],
+            &[
+                "1d", "2d", "4d", "5d", "7d", "8d", "1s", "3s", "5s", "1m", "3m", "5m", "7m",
+            ],
+            &[
+                "2d", "4d", "6d", "8d", "1s", "3s", "5s", "7s", "9s", "2m", "4m", "6m", "8m",
+            ],
+        );
+        let west_w = kinds(&["W"])[0];
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: west_w,
+            })
+            .expect("East discards its first held kind, the W");
+        engine
+            .apply(Command::Pung { by: Seat::South })
+            .expect("South pungs the W");
+        let one_m = kinds(&["1m"])[0];
+        engine
+            .apply(Command::Discard {
+                by: Seat::South,
+                tile: one_m,
+            })
+            .expect("the claim turn may only discard");
+        assert_eq!(
+            engine.state().players[1].hand,
+            hand_of(&["1d", "2d", "3d", "4d", "5d", "6d", "7s", "8s", "9m", "9m"]),
+            "the open WWW pung + the 10-tile concealed part"
+        );
+        assert!(
+            matches!(
+                engine.state().phase,
+                Phase::InTurn {
+                    seat: Seat::West,
+                    ..
+                }
+            ),
+            "West drew after South's discard"
+        );
+        assert!(
+            engine.tenpai(Seat::South).is_empty(),
+            "the 6s/9s waits are shape-complete but worth 2 faan < min_fan 3 — not listed"
+        );
+    }
+
+    /// T5.2.1 part 2 (3): the Thirteen Orphans wait (spec-mandated).
+    /// South holds 11 orphan singles + a pair of Green dragons (12
+    /// distinct orphans, 13 tiles). Exactly one kind completes the
+    /// shape: the missing orphan, the White dragon (Thirteen Orphans,
+    /// 13 faan, listed). The pair kind (Green) does **not** wait: a
+    /// third Green leaves two pairs and no standard shape, and the
+    /// orphans shape needs exactly one pair.
+    #[test]
+    fn tenpai_lists_the_single_missing_orphan_wait() {
+        let engine = begin_dealing(
+            &[
+                "2d", "2d", "3d", "3d", "4d", "4d", "5d", "5d", "6d", "6d", "7d", "7d", "8d", "8d",
+            ],
+            &[
+                "1d", "9d", "1s", "9s", "1m", "9m", "E", "S", "W", "N", "Red", "Green", "Green",
+            ],
+            &[
+                "2d", "3d", "4d", "5d", "6d", "7d", "8d", "1s", "2s", "3s", "4s", "5s", "6s",
+            ],
+            &[
+                "2m", "3m", "4m", "5m", "6m", "7m", "8m", "1s", "2s", "3s", "4s", "5s", "6s",
+            ],
+        );
+        assert_eq!(
+            engine.tenpai(Seat::South),
+            kinds(&["White"]),
+            "only the missing orphan completes Thirteen Orphans (13 faan)"
+        );
+    }
+
+    /// T5.2.1 part 2 (3, the full wait): the 13-tile hand holding all
+    /// 13 orphan kinds once each waits on **every** orphan — each
+    /// completion pairs up its kind for Thirteen Orphans (13 faan).
+    /// The exact set, in canonical kind order.
+    #[test]
+    fn tenpai_lists_every_orphan_for_the_full_orphans_hand() {
+        let engine = begin_dealing(
+            &[
+                "2d", "2d", "3d", "3d", "4d", "4d", "5d", "5d", "6d", "6d", "7d", "7d", "8d", "8d",
+            ],
+            &[
+                "1d", "9d", "1s", "9s", "1m", "9m", "E", "S", "W", "N", "Red", "Green", "White",
+            ],
+            &[
+                "2d", "3d", "4d", "5d", "6d", "7d", "8d", "1s", "2s", "3s", "4s", "5s", "6s",
+            ],
+            &[
+                "2m", "3m", "4m", "5m", "6m", "7m", "8m", "1s", "2s", "3s", "4s", "5s", "6s",
+            ],
+        );
+        assert_eq!(
+            engine.tenpai(Seat::South),
+            kinds(&[
+                "1d", "9d", "1s", "9s", "1m", "9m", "E", "S", "W", "N", "Red", "Green", "White"
+            ]),
+            "all 13 orphans complete the shape"
+        );
+    }
+
+    /// T5.2.1 part 2 (4): a hand with melds — East (holding only East
+    /// winds and above — first held kind E) discards its E; South
+    /// pungs it (the prevailing wind) and discards its 1s, leaving
+    /// the open EEE pung + the 10-tile concealed part 12345678d 99d
+    /// on a 3d/6d/9d wait (completing 123 345 678 / 123 456 678 /
+    /// 123 456 789 + the 99 pair). Each completion is [MixedOneSuit,
+    /// PrevailingWind, SelfPick, NoFlowers] = 6 faan (the open pung
+    /// kills ConcealedHand and AllChows; one suit + the EEE honor
+    /// scores MixedOneSuit; the EEE pung is the prevailing wind) —
+    /// all three waits listed, the exact set of the concealed part.
+    #[test]
+    fn tenpai_lists_the_wait_set_of_the_concealed_part_with_melds() {
+        let mut engine = begin_dealing(
+            &[
+                "E", "E", "S", "S", "S", "S", "W", "W", "W", "W", "N", "N", "N", "N",
+            ],
+            &[
+                "1d", "2d", "3d", "4d", "5d", "6d", "7d", "8d", "9d", "9d", "E", "E", "1s",
+            ],
+            &[
+                "1d", "2d", "4d", "5d", "7d", "8d", "1s", "3s", "5s", "1m", "3m", "5m", "7m",
+            ],
+            &[
+                "2d", "4d", "6d", "8d", "1s", "3s", "5s", "7s", "9s", "2m", "4m", "6m", "8m",
+            ],
+        );
+        let east_w = kinds(&["E"])[0];
+        engine
+            .apply(Command::Discard {
+                by: Seat::East,
+                tile: east_w,
+            })
+            .expect("East discards its first held kind, the E");
+        engine
+            .apply(Command::Pung { by: Seat::South })
+            .expect("South pungs the E");
+        let one_s = kinds(&["1s"])[0];
+        engine
+            .apply(Command::Discard {
+                by: Seat::South,
+                tile: one_s,
+            })
+            .expect("the claim turn may only discard");
+        assert_eq!(
+            engine.state().players[1].hand,
+            hand_of(&["1d", "2d", "3d", "4d", "5d", "6d", "7d", "8d", "9d", "9d"]),
+            "the open EEE pung + the 10-tile concealed part"
+        );
+        assert_eq!(
+            engine.tenpai(Seat::South),
+            kinds(&["3d", "6d", "9d"]),
+            "the concealed part's 3d/6d/9d wait"
+        );
+    }
+
+    /// T5.2.1 part 2 (5): a seven-pairs wait (the default ruleset has
+    /// `seven_pairs` on). The only 13-tile seven-pairs tenpai shape
+    /// is 6 pairs + 1 single (5 pairs + 3 singles plus a single only
+    /// makes 6 pairs + 2 singles — not a win), so the wait set is
+    /// exactly the single's kind. South holds 11d 33d 55d 11s 55s
+    /// 99m + 7m: the 7m completes Seven Pairs (4 faan, inherently
+    /// concealed — no ConcealedHand fan; + SelfPick + NoFlowers =
+    /// 6 ≥ 3), and no other kind completes any shape (the pairs
+    /// admit no standard 4-sets + pair: no three-of-a-kind, and the
+    /// 7m has no chow partner among the pair ranks).
+    #[test]
+    fn tenpai_lists_the_seven_pairs_single_kinds() {
+        let engine = begin_dealing(
+            &[
+                "2d", "2d", "4d", "4d", "6d", "6d", "8d", "8d", "2s", "2s", "4s", "4s", "6s", "6s",
+            ],
+            &[
+                "1d", "1d", "3d", "3d", "5d", "5d", "1s", "1s", "5s", "5s", "9m", "9m", "7m",
+            ],
+            &[
+                "1d", "2d", "4d", "5d", "6d", "7d", "8d", "9d", "1s", "2s", "3s", "4s", "6s",
+            ],
+            &[
+                "3d", "7d", "1s", "7s", "8s", "2m", "3m", "5m", "6m", "8m", "9m", "E", "W",
+            ],
+        );
+        assert_eq!(
+            engine.tenpai(Seat::South),
+            kinds(&["7m"]),
+            "the single's kind completes Seven Pairs — the exact wait set"
+        );
+    }
+
+    /// T5.2.1 part 2 (6): the 14-tile precondition — the dealer's
+    /// opening hand is in turn on the deal (14 tiles), not one tile
+    /// short of a completed hand: `tenpai(East)` is empty (a 14-tile
+    /// seat's waits are "what I would be waiting on after discarding
+    /// each tile" — clients loop the discards). The same scenario's
+    /// off-turn 13-tile South is in the query's domain.
+    #[test]
+    fn tenpai_is_empty_for_an_in_turn_14_tile_seat() {
+        let engine = begin_dealing(
+            &[
+                "1d", "1d", "2d", "2d", "3d", "3d", "4d", "4d", "5d", "5d", "6s", "7s", "8s", "9s",
+            ],
+            &[
+                "1d", "2d", "3d", "4d", "5d", "6d", "7m", "8m", "9m", "4s", "5s", "9m", "9m",
+            ],
+            &[
+                "6d", "7d", "8d", "9d", "1s", "2s", "3s", "4s", "5s", "6s", "7s", "8s", "9s",
+            ],
+            &[
+                "1d", "2d", "3d", "4d", "5d", "6d", "1m", "2m", "3m", "4m", "5m", "6m", "7m",
+            ],
+        );
+        assert!(
+            engine.tenpai(Seat::East).is_empty(),
+            "the in-turn 14-tile seat is not one tile short"
+        );
+        assert!(
+            !engine.tenpai(Seat::South).is_empty(),
+            "the off-turn 13-tile seat is in the domain"
+        );
+    }
+
+    /// T5.2.1 part 2 (7): the 4-copy guard. South holds a
+    /// four-of-a-kind (2d×4 — legal: an undeclared concealed kong) +
+    /// the full 123456789m run. The 2d is skipped by the guard (no
+    /// fifth copy exists to be drawn), and no **other** kind
+    /// completes the shape — the 2d quad can at most form a pung, and
+    /// its fourth copy is a dead tile in any 14-tile decomposition —
+    /// so the wait set is empty. The guard is load-bearing, pinned
+    /// here through the shared pipeline core: the hypothetical 2d×5
+    /// completion (222 pung + 22 pair + 123 456 789) is a standard
+    /// win worth exactly the 3-fan minimum ([SelfPick, ConcealedHand,
+    /// NoFlowers]), so without the guard the 2d would be listed.
+    #[test]
+    fn tenpai_skips_a_kind_the_seat_holds_four_of() {
+        let engine = begin_dealing(
+            &[
+                "1d", "1d", "3d", "3d", "4d", "4d", "5d", "5d", "6d", "6d", "7d", "7d", "8d", "8d",
+            ],
+            &[
+                "2d", "2d", "2d", "2d", "1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
+            ],
+            &[
+                "1d", "3d", "4d", "5d", "6d", "7d", "8d", "9d", "1s", "2s", "3s", "4s", "5s",
+            ],
+            &[
+                "2s", "3s", "4s", "5s", "6s", "7s", "8s", "9s", "1m", "2m", "3m", "4m", "5m",
+            ],
+        );
+        assert!(
+            engine.tenpai(Seat::South).is_empty(),
+            "the 2d quad is guarded; no other kind completes the shape"
+        );
+        // The guard is load-bearing: the hypothetical 2d×5 hand is a
+        // standard win at exactly the 3-fan minimum — the pipeline
+        // core would list it if the guard did not skip it first.
+        let mut five = hand_of(&["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m"]);
+        let two_d = kinds(&["2d"])[0];
+        for _ in 0..5 {
+            five.add(two_d)
+                .expect("a non-flower kind is always accepted");
+        }
+        let completed = CompletedHand::new(five, Vec::new()).expect("14 concealed tiles, no melds");
+        assert!(
+            engine
+                .win_validation(&completed, Honor::South, &[], WinFlags::default(), false)
+                .is_some(),
+            "the 2d×5 completion wins at min_fan — only the guard keeps it off the wait list"
+        );
     }
 }
