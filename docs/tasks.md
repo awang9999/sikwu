@@ -631,6 +631,86 @@ harness runs every fixture present in `testdata/` (skips gracefully
 before T6.1.2 adds game fixtures — the scoring fixtures from E2 must
 already pass through it).
 
+**Status: A1 DONE (770f6c6, 2026-11-25) — serde on the public
+surface. The fixture harness is A2 (T6.1.1 part 2).**
+
+*Changes (A1):*
+- `Cargo.toml`: `serde = { version = "1", features = ["derive"],
+  optional = true }` behind `feature = "serde"` (default on); `serde_json`
+  is a **dev-dependency only** — the library never serializes (JSON
+  happens in tests and clients). NFR-6 allow-list: serde, serde_json
+  (dev).
+- Derives on every listed public wire type — `Command`, `KongKind`,
+  `Event`, `EventKind`, `Observation`, `MeldView`, `ClaimOption`,
+  `RevealedHand`, `WallCounts`, `Outcome`, `Winner`, `TurnSource`,
+  `PhasePublic`, `Ruleset`, `Spicy`, `RonPayer`, `FalseWin`,
+  `LiabilityPattern`, `TileKind`, `Suit`, `Honor`, `Flower`, `Seat`,
+  `Chow`, `MeldKind`, `Meld`, `Points`, `Payout`, `FaanTotal`,
+  `FanName`, `CommandError` — all `cfg_attr(feature = "serde", …)`, so
+  `--no-default-features` builds are unaffected. Naming: snake_case
+  fields/variants, externally tagged enums — the stable names from
+  T6.1.1 onward (a change is a breaking format decision, documented in
+  the module docs of `command.rs` / `event.rs` / `observation.rs` and
+  per type).
+
+*Custom serde decisions (A1):*
+- `TileKind`: the **pinned name string** (`"1d"`, `"W"`, `"Red"`,
+  `"Spring"`, …) via `Display`/`FromStr` — the same names the fixtures
+  and clients use, not a structural encoding. Invalid names are
+  rejected at the boundary.
+- `TileId`: the **canonical `u16` ID** (`0..=143`) — lossless physical
+  identity; a name would not distinguish interchangeable copies.
+  Non-canonical values (`144`, …) are rejected on deserialize.
+- `Points`: an **`f64` point value** via the existing `to_json()`
+  (exact for every `.25` step); deserialization multiplies by 4 and
+  rejects non-quarter-point and out-of-`i64`-quarter-range values —
+  no rounding (money arithmetic).
+- `Chow`: **three tile-name strings**; deserialization requires
+  exactly three parseable names and re-runs `Chow::try_new`, so a chow
+  out of the wire is always a legal chow.
+- `Liability` (`Ruleset::liability`): the set's own serialization — a
+  bare JSON array of snake_case pattern names in sorted order —
+  verified against all seven committed scoring fixtures.
+
+*Tests (A1): `tests/serde_roundtrip.rs` (22 tests, behind the serde
+feature):* round-trips for canonical instances of every wire type
+(including `CommandError`, `PhasePublic`, `Outcome`, and `FanName`
+name pinning); byte-stability snapshots vs `testdata/serde/
+observation.json` + `event.json` (the canonical tsumo hand from the
+demo — East dealer, South round wind, tsumo after four no-claim
+discards — terminal state, observed by non-winner North: winner hands
+revealed, rivers, flowers, wall counts, scores, `seq: 6`); a privacy
+pin — the concealed kong's tile name appears in **no** serialized
+observation of a non-konger seat (its `MeldView.tile` serializes as
+`null`, the name appears nowhere in the JSON). Engine values built
+through the public API only (`begin_hand`/`apply`/`observe`).
+
+*Verification (A1):* `cargo build` ✓; `cargo test` 297 unit + 1 + 22
+integration, all ok ✓; `cargo test --release` same ✓; `cargo clippy
+--all-targets` zero warnings ✓; `cargo fmt --check` clean ✓;
+`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` clean ✓; `cargo run
+--example demo` runs ✓; bonus: `cargo build --no-default-features` and
+clippy on that profile clean ✓. No engine/scoring behavior changed.
+
+*Assumptions (A1):*
+1. `PhasePublic` belongs on the wire-surface list (it is public and
+   carries `Outcome`/`TileId`); it was not in the original task text.
+2. The committed fixture shape for `liability` is a bare JSON array of
+   pattern names — verified against all seven committed scoring
+   fixtures (`["great_dragons","twelve_tile"]`), not an object wrapper.
+3. The canonical snapshot hand is the demo's scenario 1 (East dealer,
+   South round wind, tsumo after four no-claim discards) — the same
+   hand the demo prints and the T3.2.3 acceptance pins.
+4. The snapshots are the terminal observation from non-winner North
+   (exercises the winner reveal, rivers, flowers, wall counts, and
+   scores in one byte-stable file) and the terminal `Event`.
+5. `CommandError` serializes with its `by: Seat` fields (server
+   echoes, per task text).
+
+*Open questions for the orchestrator (A1):* none blocking. If A2's
+fixture harness standardizes output, `testdata/serde/observation.json`
++ `event.json` are the format reference for the stable names.
+
 #### T6.1.2 — End-to-end golden game fixtures (AC-2–AC-8)
 **Scope:** author ≥10 `testdata/game/` fixtures covering, at minimum:
 the no-claim draw (from T3.2.2); the 3-fan tsumo worked example; a ron
