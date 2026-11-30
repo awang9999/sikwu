@@ -1081,3 +1081,71 @@ B1 split (parent at ~140k of the 196k pool — tight margin):
   meta ruleset override) and the false-win + replay two-hand
   fixture (demo scenario 2 wall, AC-7, the first hands[] fixture,
   D9 score progression).
+
+## PAUSED (2026-11-30) — session at the KV pool limit; resume in a fresh orchestrator session
+
+Parent session at ~175k of the 196,352-token pool (~21k margin; a
+turn's delta is ~15k, so this session has ~1 turn of budget left).
+All loop state is in this file + git; a fresh `pi` session in the
+sikwu folder resumes cleanly. Next action: launch **B1a** with the
+brief below (pre-flight: pi --list-models, no external clients,
+fresh llama-server if needed).
+
+### B1a brief (self-contained)
+
+File: tests/fixture_harness.rs — replace the `game_fixtures()`
+tripwire (line ~452: panics if testdata/game/ exists) with the
+game-side driver. The scoring section stays untouched.
+
+Driver:
+1. meta.json → {ruleset (serde into Ruleset, then validate()),
+   round_wind, dealer}. 2. wall.json → [144 tile NAMES]; map to
+   [TileId; 144] by assigning each kind's canonical copies in
+   first-appearance order (document the rule in the harness header).
+   3. Single-hand: commands.json → [Command] (serde). Multi-hand:
+   expected.json {hands: [{commands, events, terminal}, ...]} —
+   per-hand commands embedded (first multi-hand fixture is B1c).
+   4. Drive through Match (uniform single/multi): flat scores at
+   start, Match::new(rules, dealer, round_wind, [0;4]),
+   next_setup(wall), Engine::begin_hand, submit each command,
+   collect events, record the terminal Outcome. 5. expected.json
+   single-hand: {events: [...], terminal: {...}, final_scores:
+   [f64×4]} — events in the A1 stable serde format (reference:
+   testdata/serde/event.json), compared as deserialized values,
+   seq-ordered; on mismatch print the first diverging index,
+   expected vs actual. Multi-hand: {hands: [...], final_scores}.
+   6. Blueprint: the demo's play_out / scenario_match logic
+   (examples/demo.rs) already does wall→engine→events→terminal;
+   adapt it, don't redesign.
+
+Fixture 1: testdata/game/three-fan-tsumo/ — demo scenario 1 wall
+(meta: round_wind South, dealer East, default ruleset), commands =
+the 4 discards + tsumo that the demo drives, expected = the
+engine's actual stream, terminal Win (East, 4 faan:
+seat_wind+red_dragon+self_pick+concealed_hand, 16.0 points,
+transfers [24,-8,-8,-8] — sanity: zero-sum, matches the
+testdata/serde/observation.json snapshot values).
+
+Workflow: generate → review → pin. A throwaway generator (put it in
+/tmp or .pi/, NOT committed) drives the engine and dumps the JSON;
+review the output for rule-correctness (fan list, transfers
+zero-sum, seq ordering) before committing. No src/ or docs/ changes.
+Commit: `test: game-fixture driver + the 3-fan tsumo worked example (Epic 6, T6.1.2 part 1a)`.
+
+### B1b / B1c (after B1a)
+
+B1b: no-claim exhaustion (AC-1) — demo scenario 3 wall, generated
+78-discard + pass command stream, Terminal(Draw) after all live
+tiles consumed; meta default. Commit: `test: the no-claim exhaustion game fixture (AC-1) (Epic 6, T6.1.2 part 1b)`.
+B1c: DiscarderHalf ron (demo scenario 6 wall, meta ruleset
+override ron_payer: discarder_half, exact quarter transfers) +
+false-win replay two-hand (AC-7, first hands[] fixture: hand 1 =
+demo scenario 2 wall → FalseWin penalty; hand 2 = same wall,
+South discards instead → play_out to draw; D9: penalty applied at
+record, replay from post-penalty scores, dealer/wind unchanged by
+the false hand, replay counts as a completed hand). Commit:
+`test: DiscarderHalf ron + false-win replay fixtures (Epic 6, T6.1.2 part 1c)`.
+
+### After B1c: B2 (6 claim/kong fixtures), B3 (16-hand match),
+C1 (determinism + sim), C2 (fuzz), D (docs sweep), then domain +
+principal review over the Epic 6 range (max 2 cycles each).
