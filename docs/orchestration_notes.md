@@ -1050,3 +1050,34 @@ A2 next: the fixture harness (tests/fixture_harness.rs) — loads
 testdata/scoring/<name>/{input,expected}.json via serde_json, runs
 the E2 pipeline, all 7 fixtures must pass, graceful skip for
 testdata/game/ (the game driver lands in B1).
+
+## A2 landed (2026-11-30) — fixture harness (098ff5f) + B1 split into B1a/B1b
+
+Subagent impl-e6-a2, 10m 35s, no overflow. Single file:
+tests/fixture_harness.rs (+461). Orchestrator-verified:
+- Loads every testdata/scoring/<name>/{input,expected}.json through
+  serde_json and re-derives the full pipeline from the JSON (the
+  Rust mirror tests/scoring_fixtures.rs stays — the harness proves
+  the committed JSON is in sync with it). All 7 fixtures pass.
+- Generic `WinSourceJson` ("tsumo" | {"ron": {dealer_in,
+  via_rob_kong}}) and partial `WinFlags` object (missing = false,
+  unknown name = schema error) — the shapes B2's ron fixtures will
+  use are documented in the file header and pinned now.
+- Whole file gated `#![cfg(feature = "serde")]` (its local derives
+  need the optional crate; default-on so the bar runs it).
+- game_fixtures() tripwire: prints a note while testdata/game/ is
+  absent, PANICS if the directory exists before the driver lands —
+  B1 implements the driver in that function.
+- Bar independently green: 297 + 1 + 2 + 22 debug/release, clippy 0,
+  fmt, demo.
+
+B1 split (parent at ~140k of the 196k pool — tight margin):
+- B1a — the game-side driver (meta/wall/commands/expected, single-
+  and multi-hand, Match-driven, serialized-event comparison) + the
+  two simplest fixtures: the 3-fan tsumo worked example (demo
+  scenario 1 wall, AC-2) and the no-claim exhaustion draw (demo
+  scenario 3 wall, AC-1).
+- B1b — the DiscarderHalf ron fixture (demo scenario 6 wall +
+  meta ruleset override) and the false-win + replay two-hand
+  fixture (demo scenario 2 wall, AC-7, the first hands[] fixture,
+  D9 score progression).
