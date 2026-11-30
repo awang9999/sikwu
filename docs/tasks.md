@@ -631,7 +631,7 @@ harness runs every fixture present in `testdata/` (skips gracefully
 before T6.1.2 adds game fixtures — the scoring fixtures from E2 must
 already pass through it).
 
-**Status: A1 DONE (770f6c6, 2026-11-25) — serde on the public
+**Status: A1 DONE (770f6c6, 2026-11-29) — serde on the public
 surface. The fixture harness is A2 (T6.1.1 part 2).**
 
 *Changes (A1):*

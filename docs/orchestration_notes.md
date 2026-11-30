@@ -1011,3 +1011,42 @@ models store (reseeded; /tmp script rewritten with two fixes —
 (SYSTEM service `open-webui.service`, not a user service) and held
 ~110k KV in slot 3 → user stopped + disabled it; llama-server
 restarted to clear stale KV (n_ctx_slot = 196352).
+
+## A1 landed (2026-11-29) — serde public surface (770f6c6 + 6225677)
+
+Subagent impl-e6-a1, 47m 47s, no overflow. Implementation commit +
+completion report written by the implementer under T6.1.1 in
+docs/tasks.md (a deviation from "no docs" — kept: it is the right
+place, it is A2's format reference, and the orchestrator fixed the
+one date typo 2026-11-25 → 2026-11-29).
+
+Orchestrator-verified (independent):
+- Cargo.toml: `serde` optional behind `feature = "serde"` (default on);
+  `serde_json` dev-dependency only — the library never serializes.
+- 32 public wire types derived (the 30 task-listed + PhasePublic +
+  FanName). Stable-names docs in the command.rs / event.rs /
+  observation.rs module docs + per type.
+- Custom impls checked at the seams: TileKind → pinned name string
+  (Display/FromStr); TileId → canonical u16, non-canonical rejected
+  (lossless-round-trip rationale documented — two rivers may both
+  hold 1d copies); Points → f64 via to_json, ×4 must be a whole
+  quarter in i64 range (edge handling exact: 2^63 rejected, i64::MIN
+  accepted); Chow → exactly three names, re-validated through
+  Chow::try_new; liability → bare array of pattern names (verified
+  against all 7 committed scoring fixtures).
+- tests/serde_roundtrip.rs: 22 tests — all-variant round-trips,
+  quarter-step exactness, wire-names-match-fixture-format pin,
+  committed-fixture-ruleset-parses-to-default pin, live-engine
+  Observation round-trip, byte-stability snapshots
+  (testdata/serde/{observation,event}.json — the demo's canonical
+  tsumo, terminal, observed by non-winner North), and the privacy pin:
+  a concealed kong's tile name appears in NO serialized observation
+  of a non-konger seat (FR-K4 opacity on the wire).
+- Bar independently green: 297 + 1 + 22 debug AND release, clippy
+  0 warnings, fmt, forced doc 0 warnings, demo runs;
+  --no-default-features build + clippy clean (bonus claim confirmed).
+
+A2 next: the fixture harness (tests/fixture_harness.rs) — loads
+testdata/scoring/<name>/{input,expected}.json via serde_json, runs
+the E2 pipeline, all 7 fixtures must pass, graceful skip for
+testdata/game/ (the game driver lands in B1).
