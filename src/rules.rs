@@ -9,12 +9,22 @@
 //! The [`Default`] impl is the most common home-table Cantonese rules;
 //! it matches the FR-R1 table field by field (see the per-field
 //! comments and `tests::default_matches_fr_r1_table`).
+//!
+//! Wire format (NFR-4, T6.1.1): [`Ruleset`] and the value enums
+//! serialize with serde — fields as-is (snake_case), enum variants
+//! as their snake_case names (`"full"`, `"discarder_half"`,
+//! `"great_dragons"`, …). These are the **stable wire names from
+//! T6.1.1 onward** — a change is a breaking format change, not a
+//! compatible update (the committed `testdata/scoring/` fixtures use
+//! exactly these names).
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 /// The spicy table that converts total faan to points (FR-S4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Spicy {
     /// Full spicy: `2^fan` for every fan (0→1, 3→8, 13→8192).
     Full,
@@ -26,6 +36,8 @@ pub enum Spicy {
 
 /// Who pays on a ron (FR-S5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum RonPayer {
     /// The discarder pays the full amount (全銃). The FR-S5 default.
     DiscarderAll,
@@ -37,6 +49,8 @@ pub enum RonPayer {
 
 /// The false-win (詐糊) penalty (FR-N1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum FalseWin {
     /// The offender pays the cap amount to **each** of the other three
     /// players (−3×cap total). The FR-N1 default.
@@ -55,6 +69,8 @@ pub enum FalseWin {
 
 /// A liability (包牌) pattern (FR-N2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum LiabilityPattern {
     /// Great dragons (大三元): the discarder of the tile that completed
     /// the winner's last-completed dragon pung pays the full self-drawn
@@ -77,10 +93,20 @@ pub enum LiabilityPattern {
 
 /// The set of liability patterns the table plays; see
 /// [`Ruleset::liability`].
+///
+/// Wire shape (NFR-4, T6.1.1): a JSON array of snake_case pattern
+/// names in sorted (wire) order — the set's own serialization (the
+/// committed fixture shape). Stable from T6.1.1 onward (a change is
+/// a breaking format change).
 pub type Liability = BTreeSet<LiabilityPattern>;
 
 /// Every house rule of the table, in one struct (FR-R1).
+///
+/// Wire format (NFR-4, T6.1.1): the fields as-is (snake_case); the
+/// enum fields carry their snake_case variant names (module docs).
+/// Stable from T6.1.1 onward (a change is a breaking format change).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ruleset {
     /// Minimum faan for a win (起糊): a hand below this cannot win
     /// (FR-V2). 0 admits chicken hands. Default 3 (FR-R1).
@@ -117,6 +143,11 @@ pub struct Ruleset {
     /// Which liability (包牌) patterns the table plays (FR-N2).
     /// Default: great dragons + twelve-tile; the home extensions are
     /// off (FR-R1, A4).
+    ///
+    /// Wire shape (NFR-4, T6.1.1): the set as a JSON array of
+    /// snake_case pattern names (the committed fixture shape, e.g.
+    /// `["great_dragons","twelve_tile"]`) — the `BTreeSet`'s own
+    /// serialization, so the set's sorted order is the wire order.
     pub liability: Liability,
     /// Size of the dead wall in tiles (FR-W3). Default: 14 for a
     /// 144-tile wall (FR-R1, A2).

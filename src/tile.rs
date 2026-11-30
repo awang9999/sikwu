@@ -13,12 +13,15 @@
 //! pinned by `tests::canonical_tile_id_order_is_pinned`; changing it is
 //! a breaking format decision.
 //!
-//! Names (used by the [`std::fmt::Display`] impl, [`str::parse`], and fixtures):
+//! Names (used by the [`std::fmt::Display`] impl, [`str::parse`], the
+//! fixtures, and — from T6.1.1 (NFR-4) — the serde wire format of
+//! [`TileKind`]):
 //! suits `1d`–`9d` (dots), `1s`–`9s` (bamboo), `1m`–`9m` (characters);
 //! winds `E`, `S`, `W`, `N`; dragons `Red`, `Green`, `White`; flowers
 //! `Spring`, `Summer`, `Autumn`, `Winter`, `Plum`, `Orchid`,
 //! `Chrysanthemum`, `Bamboo`. Case is significant: `s` (bamboo) ≠ `S`
-//! (south wind).
+//! (south wind). The names are the stable wire names: a change is a
+//! breaking format decision.
 
 use std::fmt;
 use std::str::FromStr;
@@ -26,8 +29,12 @@ use std::str::FromStr;
 /// A suited tile's suit.
 ///
 /// The derived order (Dots < Bamboo < Characters) matches the
-/// canonical kind order (see [`TileKind`]).
+/// canonical kind order (see [`TileKind`]). Wire names (NFR-4,
+/// T6.1.1): `"dots"`, `"bamboo"`, `"characters"` — stable from
+/// T6.1.1 onward (a change is a breaking format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Suit {
     /// Dots (circles) — tile names `1d`–`9d`.
     Dots,
@@ -40,8 +47,12 @@ pub enum Suit {
 /// An honor tile kind: a wind or a dragon. Four copies of each.
 ///
 /// The derived order (East, South, West, North, Red, Green, White)
-/// matches the canonical kind order (see [`TileKind`]).
+/// matches the canonical kind order (see [`TileKind`]). Wire names
+/// (NFR-4, T6.1.1): `"east"`…`"white"` (snake_case variant names) —
+/// stable from T6.1.1 onward (a change is a breaking format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Honor {
     /// East wind — name `E`.
     East,
@@ -63,8 +74,12 @@ pub enum Honor {
 /// never enter a concealed hand (see `hand` module).
 ///
 /// The derived order (Spring…Bamboo) matches the canonical kind order
-/// (see [`TileKind`]).
+/// (see [`TileKind`]). Wire names (NFR-4, T6.1.1): `"spring"`…
+/// `"bamboo"` (snake_case variant names) — stable from T6.1.1 onward
+/// (a change is a breaking format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Flower {
     /// Spring — name `Spring`.
     Spring,
@@ -96,6 +111,14 @@ pub enum Flower {
 /// characters; E, S, W, N, Red, Green, White; Spring…Bamboo). The
 /// engine's boat-rule bookkeeping (`BTreeSet<TileKind>`, Epic 3) relies
 /// on it being total and deterministic.
+///
+/// Wire format (NFR-4, T6.1.1): the **pinned name string** — the same
+/// names as [`std::fmt::Display`], [`str::parse`], and the fixtures
+/// (`"1d"`, `"W"`, `"Red"`, `"Spring"`, …). A structural encoding
+/// (variant + fields) would be shorter but is not the stable,
+/// documented name that fixtures and clients use, so the name string
+/// is the wire format (see the serde impls below). Stable from T6.1.1
+/// onward (a change is a breaking format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TileKind {
     /// A suited tile: suit + rank 1–9. Four copies.
@@ -113,6 +136,15 @@ pub enum TileKind {
 /// `wall` module) rejects them, and [`TileId::kind`] panics on them —
 /// the invariant is upheld at the construction boundary, not re-checked
 /// per access.
+///
+/// Wire format (NFR-4, T6.1.1): the canonical ID number (`u16`,
+/// 0–143). Rationale — **lossless round-trip**: two rivers may both
+/// hold `1d` copies, and a name-only serialization cannot recover
+/// which physical copy was where. [`TileKind`] carries the human
+/// name; [`TileId`] carries the stable identity. IDs outside 0–143
+/// are rejected at deserialization (the same boundary rule as the
+/// `wall` module and [`TileId::kind`]). Stable from T6.1.1 onward (a
+/// change is a breaking format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileId(pub u16);
 
@@ -337,6 +369,50 @@ impl fmt::Display for TileKind {
                 f.write_str(name)
             }
         }
+    }
+}
+
+// Serde (NFR-4, T6.1.1): the pinned name string is the wire format —
+// the same names as Display / FromStr / the fixtures (Conventions in
+// docs/tasks.md). `FromStr` is the single parsing point, so the
+// deserialization boundary carries the same validation (and the same
+// error text) as `name.parse::<TileKind>()`.
+#[cfg(feature = "serde")]
+impl serde::Serialize for TileKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for TileKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        name.parse::<TileKind>().map_err(serde::de::Error::custom)
+    }
+}
+
+// Serde (NFR-4, T6.1.1): the canonical ID number (see the struct
+// docs for the lossless-round-trip rationale). Non-canonical IDs are
+// rejected here rather than stored: `TileId` values only ever come
+// from the canonical order in a validated game.
+#[cfg(feature = "serde")]
+impl serde::Serialize for TileId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for TileId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = u16::deserialize(deserializer)?;
+        if id > 143 {
+            return Err(serde::de::Error::custom(format!(
+                "TileId {id} is not a canonical ID (0..144)"
+            )));
+        }
+        Ok(TileId(id))
     }
 }
 

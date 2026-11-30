@@ -18,10 +18,19 @@
 use std::fmt;
 
 use crate::hand::Seat;
+#[cfg(feature = "serde")]
+use crate::tile::Honor;
 use crate::tile::TileKind;
 
 /// A chow (順子): three ascending tiles of one suit, validated at
 /// construction by [`Chow::try_new`].
+///
+/// Wire format (NFR-4, T6.1.1): the three tile names in ascending
+/// order (`["1d","2d","3d"]`). Deserialization re-runs
+/// [`Chow::try_new`], so a deserialized chow is always a legal chow
+/// (a non-consecutive or mixed-suit triple is rejected at the
+/// boundary). Stable from T6.1.1 onward (a change is a breaking
+/// format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Chow([TileKind; 3]);
 
@@ -93,8 +102,64 @@ impl Chow {
     }
 }
 
+// Serde (NFR-4, T6.1.1): the three tile-name strings, ascending (the
+// chow's own order) — see the struct docs. Deserialization is exact
+// (exactly three names, each parseable, and the triple must pass
+// `Chow::try_new`): a chow out of the wire is always a legal chow.
+#[cfg(feature = "serde")]
+impl serde::Serialize for Chow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple as _;
+        let mut seq = serializer.serialize_tuple(3)?;
+        for tile in self.0 {
+            seq.serialize_element(&tile.to_string())?;
+        }
+        seq.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Chow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ThreeNames;
+        impl<'de> serde::de::Visitor<'de> for ThreeNames {
+            type Value = Chow;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a chow as three ascending same-suit tile names")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Chow, A::Error> {
+                let mut tiles = [TileKind::Honor(Honor::East); 3];
+                for tile in &mut tiles {
+                    let name = seq.next_element::<String>()?.ok_or_else(|| {
+                        serde::de::Error::custom("a chow is exactly three tile names")
+                    })?;
+                    *tile = name.parse().map_err(serde::de::Error::custom)?;
+                }
+                if seq.next_element::<String>()?.is_some() {
+                    return Err(serde::de::Error::custom(
+                        "a chow is exactly three tile names",
+                    ));
+                }
+                // Re-validate through the same constructor the crate
+                // uses: a deserialized chow is always a legal chow.
+                Chow::try_new(tiles).map_err(serde::de::Error::custom)
+            }
+        }
+        deserializer.deserialize_seq(ThreeNames)
+    }
+}
+
 /// The shape of an exposed meld.
+///
+/// Wire names (NFR-4, T6.1.1): `"chow"` (with its three tiles),
+/// `"pung"`, `"kong"` (with its `concealed` flag) — externally
+/// tagged, snake_case, stable from T6.1.1 onward (a change is a
+/// breaking format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum MeldKind {
     /// A chow: three ascending tiles of one suit, validated by
     /// [`Chow::try_new`].
@@ -133,7 +198,12 @@ pub enum MeldKind {
 /// Provenance plus completion order (see the module docs) is what
 /// liability (FR-N2) and the concealed-hand checks need: the engine
 /// keeps each player's melds in a `Vec<Meld>` ordered by completion.
+///
+/// Wire format (NFR-4, T6.1.1): the fields as-is (`kind`, `tile`,
+/// `source`) — stable from T6.1.1 onward (a change is a breaking
+/// format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Meld {
     /// The shape of the meld.
     pub kind: MeldKind,

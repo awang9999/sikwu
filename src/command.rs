@@ -3,9 +3,17 @@
 //! [`Command`] is the **complete** surface, defined in full here at
 //! T3.2.1 (Conventions, staging note in `docs/tasks.md`): every command
 //! the client can ever send, with no additions expected in later
-//! passes. Serde derives land with the rest of the public surface at
-//! T6.1.1 (NFR-4); the canonical serde names are snake_case and
-//! stable from that point on (task-level assumption 10).
+//! passes.
+//!
+//! **Serde (NFR-4, T6.1.1) — stable wire names.** [`Command`] and
+//! [`KongKind`] serialize as externally tagged objects: each variant
+//! under its snake_case variant name (`"discard"`, `"tsumo"`,
+//! `"kong"`, …) with its fields as-is (snake_case: `by`, `tile`,
+//! `kind`, `run`). Tile kinds ride their pinned name strings (the
+//! `tile` module). **These names are stable from T6.1.1 onward: a
+//! change to them is a breaking format change, not a compatible
+//! update.** (Task-level assumption 10, Conventions in
+//! `docs/tasks.md`.)
 //!
 //! Commands carry `by` because a real server multiplexes several
 //! connections per table; the engine is connection-agnostic and
@@ -25,7 +33,12 @@ use crate::hand::Seat;
 use crate::tile::TileKind;
 
 /// The shape of a kong declaration (FR-C3).
+///
+/// Wire names (NFR-4, T6.1.1): `"concealed"`, `"added"`, `"open"` —
+/// stable from T6.1.1 onward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum KongKind {
     /// Four of a kind in the declarant's concealed hand (FR-C3): the
     /// meld is face-down to the other three (FR-K4).
@@ -44,7 +57,12 @@ pub enum KongKind {
 /// The legality of each command in each phase is the engine's job
 /// (architecture §8 table); see the module docs for the Epic 3/4
 /// staging of the handlers.
+///
+/// Wire format (NFR-4, T6.1.1): externally tagged, snake_case variant
+/// names, fields as-is — stable from T6.1.1 onward (module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Command {
     /// Discard `tile` from the concealed hand (FR-C1). Legal in-turn
     /// for the in-turn seat; the tile must be in the seat's hand.

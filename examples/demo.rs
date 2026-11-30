@@ -1146,7 +1146,7 @@ fn main() {
     scenario_tenpai();
 
     section("Explore on your own");
-    println!("  cargo test                        # 297 unit + 1 integration tests");
+    println!("  cargo test                        # 297 unit + 23 integration tests");
     println!("  cargo test claim -- --nocapture   # the ron / pung / chow / kong claim tests");
     println!("  cargo test rob -- --nocapture     # the robbing-the-kong tests");
     println!("  cargo test tsumo -- --nocapture   # the win / false-win acceptance tests");

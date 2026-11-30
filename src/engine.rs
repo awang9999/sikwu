@@ -154,10 +154,16 @@ pub enum InvalidSetup {
 /// `BoatRuleBlocked` are constructed by the claims and kong/rob paths
 /// (T4.1.1, T4.2.1); `BelowMinimumFaan` is reserved — a below-minimum
 /// ron fails the eligibility check and is rejected `ClaimUnavailable`,
-/// so no path constructs it today. Serde for the server echo lands at
-/// T6.1.1.
+/// so no path constructs it today.
+///
+/// Wire format (NFR-4, T6.1.1, server echo): externally tagged,
+/// snake_case variant names (`"wrong_phase"`, `"not_your_turn"`, …),
+/// fields as-is — stable from T6.1.1 onward (a change is a breaking
+/// format change).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum CommandError {
     /// The command is not legal in the current phase (FR-E1): a claim
     /// command with no claims phase open, a `Tsumo` with no win path,

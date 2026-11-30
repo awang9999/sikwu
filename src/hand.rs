@@ -28,7 +28,13 @@ use crate::tile::{TileKind, kind_at, kind_index};
 /// South = 1, West = 2, North = 3. Seat order is counter-clockwise
 /// play order; the seat winds are the [`Honor`](crate::tile::Honor)
 /// wind of the same name.
+///
+/// Wire names (NFR-4, T6.1.1): `"east"`, `"south"`, `"west"`,
+/// `"north"` (snake_case variant names) — stable from T6.1.1 onward
+/// (a change is a breaking format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Seat {
     /// East — player index 0.
     East,

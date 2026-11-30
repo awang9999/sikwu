@@ -229,7 +229,16 @@ pub struct FaanContext<'a> {
 /// (T2.2.2), and the win-condition fans (T2.2.3). The
 /// [`fmt::Display`] strings are the canonical fixture names —
 /// snake_case, stable from here on (Conventions, `docs/tasks.md`).
+///
+/// Wire format (NFR-4, T6.1.1): the snake_case variant name — the
+/// same string as the [`fmt::Display`] fixture name (`"all_chows"`,
+/// `"great_dragons"`, …), so the fan list in a serialized
+/// [`FaanTotal`] (or the `items` of a [`crate::phase::Winner`])
+/// matches the `testdata/` fixture names exactly. Stable from T6.1.1
+/// onward (a change is a breaking format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum FanName {
     /// 平胡 — all four sets are chows (1 faan).
     AllChows,
@@ -1362,7 +1371,12 @@ pub fn collect_fans(ctx: &FaanContext) -> Vec<(FanName, u8)> {
 
 /// The result of [`total_fan`]: the fan breakdown and the total
 /// before and after the fan cap (FR-S3).
+///
+/// Wire format (NFR-4, T6.1.1): the fields as-is (`items`, `raw`,
+/// `total`, `capped`); each item is a two-element array
+/// `[<fan name>, <faan>]` — stable from T6.1.1 onward.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FaanTotal {
     /// The fans that score (after the FR-S2 exclusions and the
     /// limit-hand formula), in table order.

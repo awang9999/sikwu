@@ -42,7 +42,12 @@ use crate::tile::{TileId, TileKind};
 /// The source is what the turn loop and the win-condition flags read:
 /// "after a draw" legality (FR-C2, FR-C8), the win-on-kong fan
 /// (FR-K2), and the last-tile detection (FR-K6) all key off it.
+///
+/// Wire names (NFR-4, T6.1.1): `"deal"`, `"head"`, `"tail"`,
+/// `"claim"` — stable from T6.1.1 onward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum TurnSource {
     /// The dealer's initial 14 tiles after the deal (FR-D3). Not a
     /// draw — the deal is the 53 head draws plus the flower passes,
@@ -60,7 +65,11 @@ pub enum TurnSource {
 }
 
 /// One winner's result in an [`Outcome::Win`] (FR-V5).
+///
+/// Wire format (NFR-4, T6.1.1): the fields as-is (`winner`, `items`,
+/// `total`, `points`) — stable from T6.1.1 onward.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Winner {
     /// The winning seat.
     pub winner: Seat,
@@ -78,7 +87,13 @@ pub struct Winner {
 /// exhaustion/last-discard transition (T3.2.2), [`Outcome::Win`] and
 /// [`Outcome::FalseWin`] by the tsumo path (T3.2.3) and the ron path
 /// (T4.1.1). Defined now so [`Phase::Terminal`] is complete.
+///
+/// Wire format (NFR-4, T6.1.1): externally tagged, snake_case variant
+/// names (`"win"`, `"false_win"`, `"draw"`), fields as-is — stable
+/// from T6.1.1 onward.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Outcome {
     /// A win (FR-V5): each winner's faan breakdown, total, and points
     /// value, and the per-seat point transfers (quarter points,
@@ -185,8 +200,14 @@ pub enum Phase {
 /// T4.2.1 part 2), `None` for a concealed kong (FR-K4/§11: the
 /// konged kind is private to the konger until the terminal reveal). This type is what
 /// [`Engine::observe`](crate::engine::Engine::observe) exposes.
+///
+/// Wire format (NFR-4, T6.1.1): externally tagged, snake_case variant
+/// names (`"in_turn"`, `"claims_open"`, `"rob_kong_claims"`,
+/// `"terminal"`), fields as-is — stable from T6.1.1 onward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum PhasePublic {
     /// `seat` is in turn, entered via `source` (see [`TurnSource`]).
     InTurn {

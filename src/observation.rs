@@ -26,7 +26,19 @@
 //!   shapes land with T4.2.1, pungs and chows with the claims path,
 //!   T4.1.1).
 //!
-//! Serde derives land at T6.1.1 (NFR-4).
+//! **Serde (NFR-4, T6.1.1) — stable wire names.** [`Observation`] and
+//! its component types (`MeldView`, `RevealedHand`, `WallCounts`,
+//! `ClaimOption`) serialize with serde: struct fields as-is
+//! (snake_case), enums externally tagged with snake_case variant
+//! names. Tiles ride their canonical IDs ([`TileId`]); tile kinds
+//! their pinned name strings. The privacy rules above are part of the
+//! wire format: a concealed kong's `MeldView.tile` serializes as
+//! `null` for the non-owner, and no private tile name may ever
+//! appear in a serialized observation (pinned by
+//! `tests/serde_roundtrip.rs`). **These names are stable from T6.1.1
+//! onward: a change to them is a breaking format change, not a
+//! compatible update.** (Task-level assumption 10, Conventions in
+//! `docs/tasks.md`.)
 
 use crate::hand::{Hand, Seat};
 use crate::meld::Meld;
@@ -40,7 +52,12 @@ use crate::tile::{Flower, TileId, TileKind, kind_index};
 /// is eligible — one entry per available claim, in the order win,
 /// kong, pung, chow runs (ascending), pass (the FR-P2 priority
 /// order). Drives the client's claim buttons.
+///
+/// Wire format (NFR-4, T6.1.1): externally tagged, snake_case variant
+/// names — stable from T6.1.1 onward (module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum ClaimOption {
     /// Claim a chow with this specific three-tile run (FR-C4).
     Chow {
@@ -58,7 +75,13 @@ pub enum ClaimOption {
 }
 
 /// One exposed meld as a seat sees it (FR-B1, §11).
+///
+/// Wire format (NFR-4, T6.1.1): the fields as-is (`by`, `kind`,
+/// `tile`, `source`); a concealed kong's `tile` serializes as
+/// `null` for the non-owner (module docs) — stable from T6.1.1
+/// onward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MeldView {
     /// The seat that owns the meld.
     pub by: Seat,
@@ -77,7 +100,11 @@ pub struct MeldView {
 /// A winner's full hand as revealed at the terminal (FR-V5, §11):
 /// the concealed hand (with the winning tile in it) and the exposed
 /// melds.
+///
+/// Wire format (NFR-4, T6.1.1): the fields as-is (`winner`, `hand`,
+/// `melds`) — stable from T6.1.1 onward.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RevealedHand {
     /// The seat that won.
     pub winner: Seat,
@@ -90,7 +117,11 @@ pub struct RevealedHand {
 
 /// The wall counts a client may see (FR-B1: "wall counts"). The
 /// undrawn tiles themselves are private.
+///
+/// Wire format (NFR-4, T6.1.1): the fields as-is — stable from
+/// T6.1.1 onward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WallCounts {
     /// Undrawn tiles remaining in the live zone.
     pub live_remaining: usize,
@@ -102,7 +133,11 @@ pub struct WallCounts {
 ///
 /// Built only by [`Engine::observe`](crate::engine::Engine::observe).
 /// Contains no other seat's concealed tile kind (module docs).
+///
+/// Wire format (NFR-4, T6.1.1): the fields as-is (snake_case) —
+/// stable from T6.1.1 onward (module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Observation {
     /// The seat this observation is for.
     pub seat: Seat,

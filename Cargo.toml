@@ -9,3 +9,16 @@ repository = "https://github.com/awang9999/sikwu"
 
 [dependencies]
 thiserror = "2"
+# NFR-4 (T6.1.1): the public wire types serialize behind the `serde`
+# feature (default on). The crate itself never serializes — JSON
+# (de)serialization happens in the tests and in clients.
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+# Test-only: the round-trip / byte-stability pins and the fixture
+# harness (A2) serialize to JSON; the library never does.
+serde_json = "1"
+
+[features]
+default = ["serde"]
+serde = ["dep:serde"]

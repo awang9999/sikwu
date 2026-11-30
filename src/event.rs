@@ -21,9 +21,15 @@
 //! carries the tile: an added kong is face-up (the fourth tile joins
 //! an exposed pung), so the konged kind is public information.
 //!
-//! Serde derives land at T6.1.1; the canonical serde names are
-//! snake_case and stable from that point on (task-level assumption
-//! 10).
+//! **Serde (NFR-4, T6.1.1) — stable wire names.** [`Event`] and
+//! [`EventKind`] serialize as externally tagged objects: each variant
+//! under its snake_case variant name (`"hand_started"`, `"discard"`,
+//! `"terminal"`, …) with its fields as-is (snake_case). Tile kinds
+//! ride their pinned name strings (the `tile` module), tiles their
+//! canonical IDs. **These names are stable from T6.1.1 onward: a
+//! change to them is a breaking format change, not a compatible
+//! update.** (Task-level assumption 10, Conventions in
+//! `docs/tasks.md`.)
 
 use crate::hand::Seat;
 use crate::phase::Outcome;
@@ -34,7 +40,11 @@ use crate::tile::{Flower, TileKind};
 ///
 /// `seq` is the post-increment counter of the emitting step: the deal
 /// (step 1) emits seq 1, the first applied command seq 2, and so on.
+///
+/// Wire format (NFR-4, T6.1.1): `{"seq": <u64>, "kind": <event kind>}`
+/// — stable from T6.1.1 onward (module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Event {
     /// The monotonic step number this event belongs to (FR-B4).
     pub seq: u64,
@@ -53,8 +63,13 @@ pub struct Event {
 /// (T4.2.1 part 3) has its own event ([`EventKind::RobKongWin`]) —
 /// one per winner, D8 — riding the same step as the
 /// [`EventKind::Terminal`] win it precedes.
+///
+/// Wire format (NFR-4, T6.1.1): externally tagged, snake_case variant
+/// names, fields as-is — stable from T6.1.1 onward (module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum EventKind {
     /// A hand started: the deal (including the flower passes) is
     /// complete and the dealer is in turn (FR-D3).

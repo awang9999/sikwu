@@ -24,8 +24,13 @@ use super::fans::WinSource;
 /// split can require (the DiscarderHalf quarter split), so every exact
 /// payout is representable without rounding.
 ///
-/// No serde derives (NFR-4 lands at T6.1.1); [`Points::to_json`] is
-/// the documented conversion for fixture/event output.
+/// Wire format (NFR-4, T6.1.1): the point value as an `f64` —
+/// [`Points::to_json`], exact for every `.25` step — and
+/// deserialization from the same representation: the value must be a
+/// multiple of a quarter point (and within the `i64` quarter range),
+/// otherwise it is rejected; no rounding is ever performed
+/// (Conventions, money arithmetic). Stable from T6.1.1 onward (a
+/// change is a breaking format change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Points(i64);
 
@@ -43,9 +48,45 @@ impl Points {
 
     /// The value in points as an `f64` — exact for every `.25` step
     /// (a power-of-two division of an exactly-representable integer).
-    /// The documented conversion for JSON output (no serde, T6.1.1).
+    /// The documented conversion for JSON output (NFR-4, T6.1.1).
     pub fn to_json(self) -> f64 {
         self.0 as f64 / 4.0
+    }
+}
+
+// Serde (NFR-4, T6.1.1): the point value as an f64, via the
+// documented `to_json` conversion (exact at .25 steps).
+#[cfg(feature = "serde")]
+impl serde::Serialize for Points {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.to_json())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Points {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let points = f64::deserialize(deserializer)?;
+        // Back to quarter points: ×4 is a power-of-two scaling, so no
+        // rounding is introduced. The result must be a whole number
+        // of quarter points inside the i64 range — anything else is
+        // rejected (no rounding is ever performed; Conventions, money
+        // arithmetic). `i64::MAX as f64` rounds to exactly 2^63, so
+        // `quarters >= i64::MAX as f64` rejects 2^63 itself (one
+        // above i64::MAX); `i64::MIN as f64` is exactly -2^63, so
+        // `quarters < i64::MIN as f64` rejects everything below
+        // i64::MIN.
+        let quarters = points * 4.0;
+        if !quarters.is_finite()
+            || quarters.fract() != 0.0
+            || quarters < i64::MIN as f64
+            || quarters >= i64::MAX as f64
+        {
+            return Err(serde::de::Error::custom(format!(
+                "points value {points} is not an exact quarter-point value"
+            )));
+        }
+        Ok(Points(quarters as i64))
     }
 }
 
@@ -88,7 +129,12 @@ pub fn spicy_points(fan: u8, spicy: Spicy) -> i32 {
 }
 
 /// The money movement of a win (FR-S4, FR-S5).
+///
+/// Wire format (NFR-4, T6.1.1): the fields as-is (`points`,
+/// `transfers`); every entry is a `Points` value (an `f64` point
+/// value, struct docs) — stable from T6.1.1 onward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Payout {
     /// The hand's point value (FR-S4) in quarter-point units:
     /// `spicy_table[total_fan] × (base_points_3_fan / 8)`. On a ron
