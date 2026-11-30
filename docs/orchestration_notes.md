@@ -964,3 +964,50 @@ Module doc updated (Epic 5, the two new sections); footer test
 count 255 → 297. Bar: 297 + 1 debug/release, clippy 0, fmt, doc 0.
 EPIC 5 COMPLETE — implementation, domain review (approved),
 principal review (approved, nits closed), demo.
+
+## Epic 6 starting (2026-11-29) — split into A1/A2/B1/B2/B3/C1/C2/D
+
+User-approved split of Epic 6 (protocol & hardening) into small
+self-contained chunks, same pattern as Epics 4/5:
+
+- A1 — Serde public surface (T6.1.1 part 1): `serde` feature (default
+  on) + serde_json (dev-dep, tests only — the crate itself never
+  serializes); derives/custom impls on the public wire types; stable
+  names documented; round-trip tests; byte-stability snapshot.
+- A2 — Fixture harness (T6.1.1 part 2): `tests/fixture_harness.rs`
+  loads `testdata/scoring/<name>/*.json` via serde_json and runs the
+  E2 pipeline; all 7 existing scoring fixtures must pass through it;
+  graceful skip for `testdata/game/` (lands in B1).
+- B1 — Game fixtures 1 (T6.1.2 part 1): no-claim exhaustion (AC-1),
+  3-fan tsumo worked example (AC-2), DiscarderHalf ron (exact quarter
+  split), false-win + replay two-hand (AC-7). Walls + command streams
+  converted from existing demo/test scenarios.
+- B2 — Game fixtures 2 (T6.1.2 part 2): 一炮多響, 截糊, robbed
+  added-kong, great dragons (cap 13 + cap 10 variants), full-flush
+  twelve-tile liability, second-flower-pass deal.
+- B3 — Full 16-hand match fixture (T6.1.2 part 3): multi-hand
+  `hands: []` format driven through `Match` — dealer stays/rotates,
+  wind advance, exact final scores.
+- C1 — Determinism + sim (T6.2.1 part 1): three golden fixtures
+  re-run in fresh engines, serialized event streams compared
+  byte-for-byte; `examples/sim.rs` — 1000 seeded random games
+  (legal-command AI), invariant checks, zero panics.
+- C2 — Fuzz (T6.2.1 part 2): `tests/fuzz_seeded.rs` (10k iterations,
+  no nightly: random wall, 80% legal / 20% garbage commands, assert
+  no panic, `Err` ⇒ state unchanged, invariants held) + cargo-fuzz
+  target (dev-only, run ≥1 min, record it).
+- D — Final sweep (T6.2.2): crate-level mini-game doctest, README
+  quickstart, FR-E2 invariant audit (trip test per convention
+  invariant), final lint pinning.
+
+Order: A1 → A2 → B1 → B2 → B3 → C1 → C2 → D, then domain review
+(fixture correctness vs the rules) → principal review (engineering),
+max 2 cycles each. T4.4.1 (kong provenance) stays registered
+housekeeping, not part of Epic 6.
+
+Ops notes (this restart cycle): machine reboot re-poisoned the
+models store (reseeded; /tmp script rewritten with two fixes —
+`await store.read`, publish `persist` guard); Open WebUI auto-started
+(SYSTEM service `open-webui.service`, not a user service) and held
+~110k KV in slot 3 → user stopped + disabled it; llama-server
+restarted to clear stale KV (n_ctx_slot = 196352).
