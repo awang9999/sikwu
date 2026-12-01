@@ -1,0 +1,448 @@
+{
+  "events": [
+    {
+      "kind": {
+        "hand_started": {
+          "dealer": "east",
+          "round_wind": "east"
+        }
+      },
+      "seq": 1
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "2m"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "1m"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "2m"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "2d"
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "chow": {
+          "by": "east",
+          "from": "north",
+          "run": [
+            "2d",
+            "3d",
+            "4d"
+          ]
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "3m"
+        }
+      },
+      "seq": 6
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 6
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "7m"
+        }
+      },
+      "seq": 7
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 7
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "5m"
+        }
+      },
+      "seq": 8
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 8
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "5d"
+        }
+      },
+      "seq": 9
+    },
+    {
+      "kind": {
+        "chow": {
+          "by": "east",
+          "from": "north",
+          "run": [
+            "4d",
+            "5d",
+            "6d"
+          ]
+        }
+      },
+      "seq": 9
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "6m"
+        }
+      },
+      "seq": 10
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 10
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "1s"
+        }
+      },
+      "seq": 11
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 11
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "8m"
+        }
+      },
+      "seq": 12
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 12
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "7d"
+        }
+      },
+      "seq": 13
+    },
+    {
+      "kind": {
+        "chow": {
+          "by": "east",
+          "from": "north",
+          "run": [
+            "7d",
+            "8d",
+            "9d"
+          ]
+        }
+      },
+      "seq": 13
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "9m"
+        }
+      },
+      "seq": 14
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 14
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "4s"
+        }
+      },
+      "seq": 15
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 15
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "2s"
+        }
+      },
+      "seq": 16
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 16
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "3d"
+        }
+      },
+      "seq": 17
+    },
+    {
+      "kind": {
+        "pung": {
+          "by": "east",
+          "from": "north",
+          "tile": "3d"
+        }
+      },
+      "seq": 17
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "1d"
+        }
+      },
+      "seq": 18
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 18
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "4m"
+        }
+      },
+      "seq": 19
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 19
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "5s"
+        }
+      },
+      "seq": 20
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 20
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "1m"
+        }
+      },
+      "seq": 21
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 21
+    },
+    {
+      "kind": {
+        "terminal": {
+          "outcome": {
+            "win": {
+              "transfers": [
+                768.0,
+                0.0,
+                0.0,
+                -768.0
+              ],
+              "winners": [
+                {
+                  "items": [
+                    [
+                      "full_flush",
+                      7
+                    ],
+                    [
+                      "no_flowers",
+                      1
+                    ],
+                    [
+                      "self_pick",
+                      1
+                    ]
+                  ],
+                  "points": 512.0,
+                  "total": 9,
+                  "winner": "east"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "seq": 22
+    }
+  ],
+  "final_scores": [
+    768.0,
+    0.0,
+    0.0,
+    -768.0
+  ],
+  "terminal": {
+    "win": {
+      "transfers": [
+        768.0,
+        0.0,
+        0.0,
+        -768.0
+      ],
+      "winners": [
+        {
+          "items": [
+            [
+              "full_flush",
+              7
+            ],
+            [
+              "no_flowers",
+              1
+            ],
+            [
+              "self_pick",
+              1
+            ]
+          ],
+          "points": 512.0,
+          "total": 9,
+          "winner": "east"
+        }
+      ]
+    }
+  }
+}

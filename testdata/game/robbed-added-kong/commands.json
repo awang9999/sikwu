@@ -1,0 +1,54 @@
+[
+  {
+    "discard": {
+      "by": "east",
+      "tile": "5d"
+    }
+  },
+  {
+    "pung": {
+      "by": "south"
+    }
+  },
+  {
+    "pass": {
+      "by": "west"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "1s"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "5s"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "3d"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "8d"
+    }
+  },
+  {
+    "kong": {
+      "by": "south",
+      "kind": "added",
+      "tile": "5d"
+    }
+  },
+  {
+    "win": {
+      "by": "west"
+    }
+  }
+]

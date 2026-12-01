@@ -1,0 +1,13 @@
+[
+  {
+    "discard": {
+      "by": "east",
+      "tile": "1d"
+    }
+  },
+  {
+    "win": {
+      "by": "south"
+    }
+  }
+]

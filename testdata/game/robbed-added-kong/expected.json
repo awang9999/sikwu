@@ -1,0 +1,210 @@
+{
+  "events": [
+    {
+      "kind": {
+        "hand_started": {
+          "dealer": "east",
+          "round_wind": "east"
+        }
+      },
+      "seq": 1
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "5d"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "pung": {
+          "by": "south",
+          "from": "east",
+          "tile": "5d"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "1s"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "5s"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "3d"
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "8d"
+        }
+      },
+      "seq": 6
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 6
+    },
+    {
+      "kind": {
+        "added_kong": {
+          "by": "south",
+          "tile": "5d"
+        }
+      },
+      "seq": 7
+    },
+    {
+      "kind": {
+        "rob_kong_win": {
+          "konger": "south",
+          "tile": "5d",
+          "winner": "west"
+        }
+      },
+      "seq": 7
+    },
+    {
+      "kind": {
+        "terminal": {
+          "outcome": {
+            "win": {
+              "transfers": [
+                0.0,
+                -32.0,
+                32.0,
+                0.0
+              ],
+              "winners": [
+                {
+                  "items": [
+                    [
+                      "prevailing_wind",
+                      1
+                    ],
+                    [
+                      "red_dragon",
+                      1
+                    ],
+                    [
+                      "no_flowers",
+                      1
+                    ],
+                    [
+                      "concealed_hand",
+                      1
+                    ],
+                    [
+                      "rob_the_kong",
+                      1
+                    ]
+                  ],
+                  "points": 32.0,
+                  "total": 5,
+                  "winner": "west"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "seq": 7
+    }
+  ],
+  "final_scores": [
+    0.0,
+    -32.0,
+    32.0,
+    0.0
+  ],
+  "terminal": {
+    "win": {
+      "transfers": [
+        0.0,
+        -32.0,
+        32.0,
+        0.0
+      ],
+      "winners": [
+        {
+          "items": [
+            [
+              "prevailing_wind",
+              1
+            ],
+            [
+              "red_dragon",
+              1
+            ],
+            [
+              "no_flowers",
+              1
+            ],
+            [
+              "concealed_hand",
+              1
+            ],
+            [
+              "rob_the_kong",
+              1
+            ]
+          ],
+          "points": 32.0,
+          "total": 5,
+          "winner": "west"
+        }
+      ]
+    }
+  }
+}

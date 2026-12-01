@@ -53,7 +53,11 @@
 //!   so the driver assigns canonical copies in first-appearance
 //!   order (the first `3d` in the wall is the smallest canonical
 //!   `3d` ID; a fifth copy is a fixture error).
-//! - `commands.json` — the command stream (serde `Command` names),
+//! - `commands.json` — the command stream. Each entry is a serde
+//!   `Command` object; an entry may carry an `expected_error` field
+//!   pinning the `CommandError` variant (snake_case) the engine must
+//!   reject it with (the rejection emits no events and changes no
+//!   state).
 //!   single-hand only; a multi-hand fixture embeds its per-hand
 //!   command streams in `expected.json`'s `hands`.
 //! - `expected.json` — single-hand: `{events, terminal,
@@ -76,7 +80,7 @@ use std::str::FromStr;
 use serde::Deserialize;
 use sikwu::Match;
 use sikwu::command::Command;
-use sikwu::engine::Engine;
+use sikwu::engine::{CommandError, Engine};
 use sikwu::event::{Event, EventKind};
 use sikwu::hand::{Hand, Seat};
 use sikwu::meld::{Chow, Meld, MeldKind};
@@ -286,6 +290,35 @@ fn flowers_of(fixture: &str, names: &[String]) -> Vec<Flower> {
         .collect()
 }
 
+/// One `commands.json` entry: a [`Command`], optionally with an
+/// `expected_error` pinning the [`CommandError`] variant (the
+/// snake_case variant name) the engine must reject it with.
+#[derive(Debug, Clone, Deserialize)]
+struct CommandEntry {
+    /// The command (serde `Command` names; the `expected_error`
+    /// key is not part of it).
+    #[serde(flatten)]
+    command: Command,
+    /// The pinned rejection variant, or `None` (the command must be
+    /// accepted). A rejection emits no events and changes no state.
+    expected_error: Option<String>,
+}
+
+/// The snake_case name of a [`CommandError`] variant (for the
+/// `expected_error` pin).
+fn error_name(err: &CommandError) -> &str {
+    match err {
+        CommandError::WrongPhase { .. } => "wrong_phase",
+        CommandError::NotYourTurn { .. } => "not_your_turn",
+        CommandError::InvalidTile { .. } => "invalid_tile",
+        CommandError::ClaimUnavailable { .. } => "claim_unavailable",
+        CommandError::BelowMinimumFaan { .. } => "below_minimum_faan",
+        CommandError::BoatRuleBlocked { .. } => "boat_rule_blocked",
+        CommandError::HandNotComplete { .. } => "hand_not_complete",
+        _ => panic!("{err:?} has no snake_case pin name"),
+    }
+}
+
 /// A fixture meld entry to a [`Meld`] — a chow's run is rebuilt
 /// around its middle tile (exactly as the Rust mirror does).
 fn meld_of(fixture: &str, entry: &FixtureMeld) -> Meld {
@@ -491,8 +524,8 @@ struct GameMeta {
 /// command stream, its full event stream, and its terminal outcome.
 #[derive(Deserialize)]
 struct GameHand {
-    /// The hand's command stream (serde `Command` names).
-    commands: Vec<Command>,
+    /// The hand's command stream (see `CommandEntry`).
+    commands: Vec<CommandEntry>,
     /// The hand's full event stream (deal through terminal).
     events: Vec<Event>,
     /// The hand's terminal outcome.
@@ -623,7 +656,7 @@ fn run_game_fixture(fixture: &str, dir: &Path) {
         "{fixture}: expected.json is single-hand (events + terminal) or multi-hand (hands), exactly one form",
     );
     let walls = walls_of(fixture, dir);
-    let hands: Vec<Vec<Command>> = match &expected.hands {
+    let hands: Vec<Vec<CommandEntry>> = match &expected.hands {
         Some(hands) => {
             assert_eq!(hands.len(), walls.len(), "{fixture}: one wall per hand");
             hands.iter().map(|hand| hand.commands.clone()).collect()
@@ -645,12 +678,29 @@ fn run_game_fixture(fixture: &str, dir: &Path) {
         let setup = match_.next_setup(wall_of(&label, wall));
         let (mut engine, mut events) =
             Engine::begin_hand(setup).unwrap_or_else(|e| panic!("{label}: {e}"));
-        for command in commands {
-            events.extend(
-                engine
-                    .apply(command)
-                    .unwrap_or_else(|e| panic!("{label}: command {command:?} rejected: {e}")),
-            );
+        for entry in commands {
+            match entry.expected_error {
+                Some(expected_error) => {
+                    let err = match engine.apply(entry.command) {
+                        Ok(_) => panic!(
+                            "{label}: command {:?} was accepted, but the fixture pins the rejection {expected_error:?}",
+                            entry.command
+                        ),
+                        Err(err) => err,
+                    };
+                    assert_eq!(
+                        error_name(&err),
+                        expected_error,
+                        "{label}: command {:?} rejected {err:?}, but the fixture pins {expected_error:?}",
+                        entry.command,
+                    );
+                }
+                None => {
+                    events.extend(engine.apply(entry.command).unwrap_or_else(|e| {
+                        panic!("{label}: command {:?} rejected: {e}", entry.command)
+                    }));
+                }
+            }
         }
         let terminal = match events.last().map(|event| &event.kind) {
             Some(EventKind::Terminal { outcome }) => outcome,

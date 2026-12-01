@@ -1,0 +1,94 @@
+[
+  {
+    "discard": {
+      "by": "east",
+      "tile": "E"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "Red"
+    }
+  },
+  {
+    "pung": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "S"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "Green"
+    }
+  },
+  {
+    "pung": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "W"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "3d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "6s"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "White"
+    }
+  },
+  {
+    "pung": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "3m"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "9d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "6s"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "6s"
+    }
+  },
+  {
+    "tsumo": {
+      "by": "east"
+    }
+  }
+]

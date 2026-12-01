@@ -1,0 +1,298 @@
+{
+  "events": [
+    {
+      "kind": {
+        "hand_started": {
+          "dealer": "east",
+          "round_wind": "east"
+        }
+      },
+      "seq": 1
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "E"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "Red"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "pung": {
+          "by": "east",
+          "from": "south",
+          "tile": "Red"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "S"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "Green"
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "pung": {
+          "by": "east",
+          "from": "south",
+          "tile": "Green"
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "W"
+        }
+      },
+      "seq": 6
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 6
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "3d"
+        }
+      },
+      "seq": 7
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 7
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "6s"
+        }
+      },
+      "seq": 8
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 8
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "White"
+        }
+      },
+      "seq": 9
+    },
+    {
+      "kind": {
+        "pung": {
+          "by": "east",
+          "from": "north",
+          "tile": "White"
+        }
+      },
+      "seq": 9
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "3m"
+        }
+      },
+      "seq": 10
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 10
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "9d"
+        }
+      },
+      "seq": 11
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 11
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "6s"
+        }
+      },
+      "seq": 12
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 12
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "6s"
+        }
+      },
+      "seq": 13
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 13
+    },
+    {
+      "kind": {
+        "terminal": {
+          "outcome": {
+            "win": {
+              "transfers": [
+                1536.0,
+                0.0,
+                0.0,
+                -1536.0
+              ],
+              "winners": [
+                {
+                  "items": [
+                    [
+                      "great_dragons",
+                      8
+                    ],
+                    [
+                      "no_flowers",
+                      1
+                    ],
+                    [
+                      "self_pick",
+                      1
+                    ]
+                  ],
+                  "points": 1024.0,
+                  "total": 10,
+                  "winner": "east"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "seq": 14
+    }
+  ],
+  "final_scores": [
+    1536.0,
+    0.0,
+    0.0,
+    -1536.0
+  ],
+  "terminal": {
+    "win": {
+      "transfers": [
+        1536.0,
+        0.0,
+        0.0,
+        -1536.0
+      ],
+      "winners": [
+        {
+          "items": [
+            [
+              "great_dragons",
+              8
+            ],
+            [
+              "no_flowers",
+              1
+            ],
+            [
+              "self_pick",
+              1
+            ]
+          ],
+          "points": 1024.0,
+          "total": 10,
+          "winner": "east"
+        }
+      ]
+    }
+  }
+}
