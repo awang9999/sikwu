@@ -1188,3 +1188,65 @@ principal review over the Epic 6 range (max 2 cycles each).
 Next: **B2** — the six claim/kong fixtures (一炮多響, 截糊, robbed
 added-kong, great-dragons cap variants, full-flush twelve-tile
 liability, second-flower-pass deal).
+
+## 2026-12-01 — B2 landed (4bd4341): six claim/kong/flower game fixtures
+
+**T6.1.2 part 2 complete.** Six new game fixtures in `testdata/game/`,
+each re-derived through the engine at test time by the harness
+(committed JSON is the data of record). Generator was a throwaway
+`examples/gen_b2.rs`, deleted before commit; one throwaway
+`examples/debug_boat.rs` also deleted.
+
+### Fixtures
+
+| Fixture | Pin | Terminal |
+|---|---|---|
+| `multi-winner-ron` | 一炮多響: South + West both ron East's 1d (each 13 faan: Earthly 13 + ConcealedHand 1) | Win, transfers `[−65536, 32768, 32768, 0]` (quarter units, zero-sum) |
+| `boat-rule` | 截糊: South passes the first 1d; West discards the second 1d; South's repeat `Win` **pinned to `boat_rule_blocked`** (no events, no state change); hand plays out | Draw, 122 commands, 157 events |
+| `robbed-added-kong` | 抢杠: West robs South's added 5d kong; kong never forms; West wins alone (5 faan: PrevailingWind, RedDragon, NoFlowers, ConcealedHand, RobTheKong); konger pays | Win, transfers `[0, −128, 128, 0]` |
+| `great-dragons-liability` | 大三元 tsumo (10-fan limit: GreatDragons 8 + NoFlowers + SelfPick); third-dragon discarder North pays the whole tsumo split (FR-N2) | Win, transfers `[6144, 0, 0, −6144]` |
+| `twelve-tile-liability` | full-flush tsumo (9 faan: FullFlush 7 + NoFlowers + SelfPick) from four EXPOSED melds — all three chows claimed from North's discards (FR-P4: chow claimant is the next seat); fourth-meld discarder (North, the pung's 3d) pays the whole tsumo split (FR-N2) | Win, transfers `[3072, 0, 0, −3072]` |
+| `second-flower-pass` | the deal's second round-robin flower pass: East `[Spring, Winter]`, West `[Autumn, Plum]` — pass 1 before pass 2 per seat (events emitted per seat in seat order) | Draw, 134 commands, 161 events |
+
+### Driver extension
+
+`tests/fixture_harness.rs` now supports an optional `expected_error`
+field on `commands.json` entries (a `CommandEntry` = flattened
+`Command` + `expected_error: Option<String>`). The pin names the
+snake_case `CommandError` variant the engine MUST reject with; the
+driver asserts the exact variant, and the rejection emits no events
+and changes no state. `error_name()` has a wildcard panic arm
+(`CommandError` is `#[non_exhaustive]`).
+
+### Generation notes (for the record)
+
+- The boat-rule wall is the engine's own `RON_FIXTURE` swaps +
+  `(3, 9)`; an early draft used a placeholder swap list and failed
+  `invalid_tile` (East held no 1d) — caught by a throwaway debug
+  example before any fixture was committed.
+- The twelve-tile wall is an explicit 144-position plan: East's deal
+  is the final-shape tiles + four character duds; North's deal
+  carries the four dot feed tiles it discards onto East's claims.
+  Every non-claim discard was hand-audited: no seat can pung/kong/
+  chow/ron it. East's final claim turn discards a 1d (breaking the
+  pair) and re-forms it with the 1d tsumo draw.
+- Flower deal events are emitted per seat in seat order (each seat's
+  flowers in exposure order), not in global exposure order — the
+  second-flower-pass assertion pins that documented form.
+
+### Bar (independently re-run by the orchestrator)
+
+- `cargo build` — clean
+- `cargo test` / `cargo test --release`: 322 passed, 0 failed (debug
+  and release) — the count is unchanged from B1: the new fixtures
+  are data, covered by the existing `game_fixtures` test
+- `cargo clippy --all-targets`: 0 warnings
+- `cargo fmt --check`: clean
+- `cargo doc --no-deps`: 0 warnings
+- `cargo run --example demo`: runs
+
+### Next
+
+B3 — full 16-hand match fixture (T6.1.2 part 3): multi-hand
+`hands: []` format driven through `Match`, covering dealer
+rotation, wind advance, false-win replay, and termination.
