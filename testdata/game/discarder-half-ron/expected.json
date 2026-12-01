@@ -1,0 +1,89 @@
+{
+  "events": [
+    {
+      "kind": {
+        "hand_started": {
+          "dealer": "east",
+          "round_wind": "east"
+        }
+      },
+      "seq": 1
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "1d"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "terminal": {
+          "outcome": {
+            "win": {
+              "transfers": [
+                -4096.0,
+                8192.0,
+                -2048.0,
+                -2048.0
+              ],
+              "winners": [
+                {
+                  "items": [
+                    [
+                      "earthly",
+                      13
+                    ],
+                    [
+                      "concealed_hand",
+                      1
+                    ]
+                  ],
+                  "points": 8192.0,
+                  "total": 13,
+                  "winner": "south"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "seq": 2
+    }
+  ],
+  "final_scores": [
+    -4096.0,
+    8192.0,
+    -2048.0,
+    -2048.0
+  ],
+  "terminal": {
+    "win": {
+      "transfers": [
+        -4096.0,
+        8192.0,
+        -2048.0,
+        -2048.0
+      ],
+      "winners": [
+        {
+          "items": [
+            [
+              "earthly",
+              13
+            ],
+            [
+              "concealed_hand",
+              1
+            ]
+          ],
+          "points": 8192.0,
+          "total": 13,
+          "winner": "south"
+        }
+      ]
+    }
+  }
+}
