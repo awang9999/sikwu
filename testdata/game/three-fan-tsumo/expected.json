@@ -1,0 +1,173 @@
+{
+  "events": [
+    {
+      "kind": {
+        "hand_started": {
+          "dealer": "east",
+          "round_wind": "south"
+        }
+      },
+      "seq": 1
+    },
+    {
+      "kind": {
+        "flower_exposed": {
+          "by": "east",
+          "flower": "bamboo"
+        }
+      },
+      "seq": 1
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "1d"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "2d"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "3d"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "4d"
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "terminal": {
+          "outcome": {
+            "win": {
+              "transfers": [
+                24.0,
+                -8.0,
+                -8.0,
+                -8.0
+              ],
+              "winners": [
+                {
+                  "items": [
+                    [
+                      "seat_wind",
+                      1
+                    ],
+                    [
+                      "red_dragon",
+                      1
+                    ],
+                    [
+                      "self_pick",
+                      1
+                    ],
+                    [
+                      "concealed_hand",
+                      1
+                    ]
+                  ],
+                  "points": 16.0,
+                  "total": 4,
+                  "winner": "east"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "seq": 6
+    }
+  ],
+  "final_scores": [
+    24.0,
+    -8.0,
+    -8.0,
+    -8.0
+  ],
+  "terminal": {
+    "win": {
+      "transfers": [
+        24.0,
+        -8.0,
+        -8.0,
+        -8.0
+      ],
+      "winners": [
+        {
+          "items": [
+            [
+              "seat_wind",
+              1
+            ],
+            [
+              "red_dragon",
+              1
+            ],
+            [
+              "self_pick",
+              1
+            ],
+            [
+              "concealed_hand",
+              1
+            ]
+          ],
+          "points": 16.0,
+          "total": 4,
+          "winner": "east"
+        }
+      ]
+    }
+  }
+}

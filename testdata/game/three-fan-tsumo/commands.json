@@ -1,0 +1,36 @@
+[
+  {
+    "discard": {
+      "by": "east",
+      "tile": "1d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "2d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "3d"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "4d"
+    }
+  },
+  {
+    "tsumo": {
+      "by": "east"
+    }
+  }
+]

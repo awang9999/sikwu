@@ -41,9 +41,31 @@
 //! serde); `ruleset` deserializes straight into `Ruleset` (A1 made it
 //! derivable) and is passed through `validate()`.
 //!
-//! The `testdata/game/` section (meta/wall/commands/expected, driven
-//! by the engine) lands in B1 — this harness only reports its state
-//! until then.
+//! `testdata/game/<name>/` — game fixtures (T6.1.2): a full hand or
+//! match replayed through the engine and asserted byte-for-value.
+//! - `meta.json` — `{ruleset, round_wind, dealer}` (the ruleset is
+//!   serde-derived and validated; winds and the dealer use the
+//!   fixture short names `"E"`/`"S"`/`"W"`/`"N"`).
+//! - `wall.json` — 144 tile **names** (pinned `TileKind` names). A
+//!   single-hand fixture is a flat array; a multi-hand fixture is an
+//!   array of one 144-name wall per hand. The fixture names kinds,
+//!   not copies — the four copies of a kind are interchangeable,
+//!   so the driver assigns canonical copies in first-appearance
+//!   order (the first `3d` in the wall is the smallest canonical
+//!   `3d` ID; a fifth copy is a fixture error).
+//! - `commands.json` — the command stream (serde `Command` names),
+//!   single-hand only; a multi-hand fixture embeds its per-hand
+//!   command streams in `expected.json`'s `hands`.
+//! - `expected.json` — single-hand: `{events, terminal,
+//!   final_scores}`; multi-hand: `{hands: [{commands, events,
+//!   terminal}, ...], final_scores}`. `events` is the full stream
+//!   (deal through terminal) in the stable serde event form, compared
+//!   as values in order; `final_scores` is the cumulative per-seat
+//!   score (points) after the last hand from a flat table — the
+//!   driver accumulates exactly the match layer's amounts (the
+//!   terminal's `transfers` or `penalty` per hand; a draw moves
+//!   nothing). The game is driven through `Match` so the score
+//!   progression is the match layer's, not the driver's.
 
 #![cfg(feature = "serde")]
 
@@ -52,8 +74,13 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use serde::Deserialize;
+use sikwu::Match;
+use sikwu::command::Command;
+use sikwu::engine::Engine;
+use sikwu::event::{Event, EventKind};
 use sikwu::hand::{Hand, Seat};
 use sikwu::meld::{Chow, Meld, MeldKind};
+use sikwu::phase::Outcome;
 use sikwu::rules::Ruleset;
 use sikwu::scoring::CompletedHand;
 use sikwu::scoring::fans::{
@@ -61,6 +88,7 @@ use sikwu::scoring::fans::{
 };
 use sikwu::scoring::payout::{Points, apply_liability, payout};
 use sikwu::scoring::penalties::liability;
+use sikwu::tile::TileId;
 use sikwu::tile::{Flower, Honor, TileKind};
 
 // -------------------------------------------------------------------
@@ -444,18 +472,251 @@ fn scoring_fixtures_load_and_match_the_public_api() {
     }
 }
 
-/// The game-side section (B1, T6.1.2): it will load
-/// `testdata/game/<name>/` (meta/wall/commands/expected) and replay
-/// the commands through the engine. Until the driver lands this
-/// harness only reports the section's state.
+// -------------------------------------------------------------------
+// testdata/game/<name>/ — the game fixtures (T6.1.2)
+// -------------------------------------------------------------------
+
+/// `meta.json`: the table rules, the prevailing wind, and the dealer.
+#[derive(Deserialize)]
+struct GameMeta {
+    /// The table rules (serde-derived `Ruleset`).
+    ruleset: Ruleset,
+    /// The prevailing (round) wind (fixture short name).
+    round_wind: String,
+    /// The dealer (fixture short name).
+    dealer: String,
+}
+
+/// One `hands[]` entry of a multi-hand `expected.json`: the hand's
+/// command stream, its full event stream, and its terminal outcome.
+#[derive(Deserialize)]
+struct GameHand {
+    /// The hand's command stream (serde `Command` names).
+    commands: Vec<Command>,
+    /// The hand's full event stream (deal through terminal).
+    events: Vec<Event>,
+    /// The hand's terminal outcome.
+    terminal: Outcome,
+}
+
+/// `expected.json`: single-hand (`events` + `terminal`, the command
+/// stream is the separate `commands.json`), or multi-hand (`hands`).
+/// `final_scores` is the cumulative per-seat score (points) after
+/// the last hand, from a flat table.
+#[derive(Deserialize)]
+struct GameExpected {
+    /// Single-hand: the full event stream (deal through terminal).
+    events: Option<Vec<Event>>,
+    /// Single-hand: the terminal outcome.
+    terminal: Option<Outcome>,
+    /// The cumulative per-seat score (points) after the last hand.
+    final_scores: [Points; 4],
+    /// Multi-hand: the per-hand streams (one entry per hand).
+    hands: Option<Vec<GameHand>>,
+}
+
+/// `wall.json` to one wall per hand: a flat `[name × 144]` is a
+/// single hand; an array of arrays is one 144-name wall per hand.
+fn walls_of(fixture: &str, dir: &Path) -> Vec<Vec<String>> {
+    let path = dir.join("wall.json");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{fixture}: cannot read wall.json: {e}"));
+    let raw: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{fixture}: invalid wall.json: {e}"));
+    let entries = raw
+        .as_array()
+        .unwrap_or_else(|| panic!("{fixture}: wall.json is an array"));
+    let names_of = |entry: &serde_json::Value, where_: &str| {
+        entry
+            .as_array()
+            .unwrap_or_else(|| panic!("{fixture}: {where_} is an array of names"))
+            .iter()
+            .map(|name| {
+                name.as_str()
+                    .unwrap_or_else(|| {
+                        panic!("{fixture}: a wall entry is a tile name (got {name:?})")
+                    })
+                    .to_string()
+            })
+            .collect()
+    };
+    if entries.first().is_some_and(serde_json::Value::is_array) {
+        entries
+            .iter()
+            .map(|wall| names_of(wall, "a multi-hand wall"))
+            .collect()
+    } else {
+        vec![names_of(&raw, "the single-hand wall")]
+    }
+}
+
+/// One wall of 144 tile names to canonical [`TileId`]s (see the
+/// module docs for the copy-assignment rule).
+fn wall_of(fixture: &str, names: &[String]) -> [TileId; 144] {
+    assert_eq!(names.len(), 144, "{fixture}: wall.json is 144 names");
+    let all = TileId::all();
+    let mut free = [true; 144];
+    names
+        .iter()
+        .enumerate()
+        .map(|(pos, name)| {
+            let kind = TileKind::from_str(name).unwrap_or_else(|e| {
+                panic!("{fixture}: invalid tile name {name:?} in wall.json (position {pos}): {e}")
+            });
+            let id = all
+                .iter()
+                .enumerate()
+                .find(|(i, tile)| free[*i] && tile.kind() == kind)
+                .map(|(i, _)| i)
+                .unwrap_or_else(|| {
+                    panic!("{fixture}: a fifth copy of {name:?} in wall.json (position {pos})")
+                });
+            free[id] = false;
+            all[id]
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("144 names, 144 IDs")
+}
+
+/// Assert two event streams are identical; on a mismatch name the
+/// first diverging index with both sides' events (the stable wire
+/// form, pretty-printed).
+fn assert_events(label: &str, expected: &[Event], actual: &[Event]) {
+    if expected != actual {
+        let first = expected
+            .iter()
+            .zip(actual)
+            .position(|(e, a)| e != a)
+            .unwrap_or_else(|| expected.len().min(actual.len()));
+        let one = |event: Option<&Event>| {
+            event
+                .map(|e| serde_json::to_string_pretty(e).expect("an event serializes"))
+                .unwrap_or_else(|| "<absent>".to_string())
+        };
+        panic!(
+            "{label}: event stream diverges at index {first} (lengths: expected {} vs actual {})\nexpected:\n{}\nactual:\n{}",
+            expected.len(),
+            actual.len(),
+            one(expected.get(first)),
+            one(actual.get(first)),
+        );
+    }
+}
+
+/// Run one `testdata/game/<name>/` fixture: replay the command
+/// stream(s) through the engine — via `Match`, so the score
+/// progression is the match layer's — and assert the full event
+/// stream, the terminal outcome, and the final scores exactly.
+fn run_game_fixture(fixture: &str, dir: &Path) {
+    let meta: GameMeta = load(fixture, dir, "meta.json");
+    let rules = meta.ruleset;
+    rules
+        .validate()
+        .unwrap_or_else(|e| panic!("{fixture}: invalid ruleset: {e}"));
+    let round_wind = wind_of(fixture, &meta.round_wind);
+    let dealer = seat_of(fixture, &meta.dealer);
+    let expected: GameExpected = load(fixture, dir, "expected.json");
+
+    assert!(
+        expected.hands.is_some() != expected.events.is_some(),
+        "{fixture}: expected.json is single-hand (events + terminal) or multi-hand (hands), exactly one form",
+    );
+    let walls = walls_of(fixture, dir);
+    let hands: Vec<Vec<Command>> = match &expected.hands {
+        Some(hands) => {
+            assert_eq!(hands.len(), walls.len(), "{fixture}: one wall per hand");
+            hands.iter().map(|hand| hand.commands.clone()).collect()
+        }
+        None => {
+            assert_eq!(
+                walls.len(),
+                1,
+                "{fixture}: a single-hand fixture has one wall"
+            );
+            vec![load(fixture, dir, "commands.json")]
+        }
+    };
+
+    let mut match_ = Match::new(rules, dealer, round_wind, [Points::new(0); 4]);
+    let mut final_scores = [Points::new(0); 4];
+    for (hand, (wall, commands)) in walls.iter().zip(hands).enumerate() {
+        let label = format!("{fixture}/hand {hand}");
+        let setup = match_.next_setup(wall_of(&label, wall));
+        let (mut engine, mut events) =
+            Engine::begin_hand(setup).unwrap_or_else(|e| panic!("{label}: {e}"));
+        for command in commands {
+            events.extend(
+                engine
+                    .apply(command)
+                    .unwrap_or_else(|e| panic!("{label}: command {command:?} rejected: {e}")),
+            );
+        }
+        let terminal = match events.last().map(|event| &event.kind) {
+            Some(EventKind::Terminal { outcome }) => outcome,
+            _ => panic!("{label}: the command stream does not end in a terminal event"),
+        };
+
+        let (expected_events, expected_terminal) = match &expected.hands {
+            Some(hands) => (&hands[hand].events, &hands[hand].terminal),
+            None => (
+                expected
+                    .events
+                    .as_ref()
+                    .expect("a single-hand fixture has events"),
+                expected
+                    .terminal
+                    .as_ref()
+                    .expect("a single-hand fixture has a terminal"),
+            ),
+        };
+        assert_events(&label, expected_events, &events);
+        assert_eq!(
+            terminal, expected_terminal,
+            "{label}: terminal outcome — expected {expected_terminal:?}, got {terminal:?}",
+        );
+
+        // The match layer applies exactly the terminal's transfers
+        // (a win) or penalty (a false win); the driver accumulates
+        // the same amounts for the final-score check (a draw moves
+        // nothing). `record` then books the hand (dealer/wind per
+        // FR-M2/FR-M3).
+        let delta = match terminal {
+            Outcome::Win { transfers, .. } => *transfers,
+            Outcome::FalseWin { penalty, .. } => *penalty,
+            Outcome::Draw => [Points::new(0); 4],
+        };
+        for (seat, amount) in delta.iter().enumerate() {
+            final_scores[seat] += *amount;
+        }
+        match_.record(terminal);
+    }
+    assert_eq!(
+        final_scores,
+        expected.final_scores,
+        "{fixture}: final scores — expected {:?}, got {:?}",
+        expected.final_scores.map(Points::to_json),
+        final_scores.map(Points::to_json),
+    );
+}
+
+/// Every `testdata/game/<name>/` fixture replays through the engine
+/// via `Match` and matches its committed event stream, terminal
+/// outcome, and final scores exactly (NFR-4, T6.1.2). While the
+/// section is absent this reports it and passes.
 #[test]
 fn game_fixtures() {
     let root = Path::new("testdata/game");
     if !root.is_dir() {
-        eprintln!(
-            "game fixtures: testdata/game/ is absent — the game-side driver lands in B1; nothing to run"
-        );
+        eprintln!("game fixtures: testdata/game/ is absent — nothing to run");
         return;
     }
-    panic!("testdata/game/ exists but the game-side driver is not implemented yet (B1)");
+    for dir in fixture_dirs(root) {
+        let fixture = dir
+            .file_name()
+            .expect("a fixture directory has a name")
+            .to_string_lossy()
+            .into_owned();
+        run_game_fixture(&fixture, &dir);
+    }
 }
