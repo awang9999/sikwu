@@ -1,0 +1,630 @@
+[
+  {
+    "discard": {
+      "by": "east",
+      "tile": "1d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "2d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "3d"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "4d"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "1d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "2d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "3d"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "4d"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "1d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "2d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "3d"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "4d"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "1d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "2d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "3d"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "4d"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "5d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "6d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "7d"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "8d"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "5d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "6d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "7d"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "8d"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "5d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "6d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "7d"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "8d"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "5d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "6d"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "7d"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "8d"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "9d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "1s"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "2s"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "3s"
+    }
+  },
+  {
+    "pass": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "9d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "1s"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "2s"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "3s"
+    }
+  },
+  {
+    "pass": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "9d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "1s"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "2s"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "3s"
+    }
+  },
+  {
+    "pass": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "9d"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "1s"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "2s"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "3s"
+    }
+  },
+  {
+    "pass": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "4s"
+    }
+  },
+  {
+    "pass": {
+      "by": "south"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "4s"
+    }
+  },
+  {
+    "pass": {
+      "by": "west"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "4s"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "4s"
+    }
+  },
+  {
+    "pass": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "5s"
+    }
+  },
+  {
+    "pass": {
+      "by": "south"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "5s"
+    }
+  },
+  {
+    "pass": {
+      "by": "west"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "5s"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "5s"
+    }
+  },
+  {
+    "pass": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "6s"
+    }
+  },
+  {
+    "pass": {
+      "by": "south"
+    }
+  },
+  {
+    "pass": {
+      "by": "west"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "6s"
+    }
+  },
+  {
+    "pass": {
+      "by": "west"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "6s"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "6s"
+    }
+  },
+  {
+    "pass": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "7s"
+    }
+  },
+  {
+    "pass": {
+      "by": "south"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "7s"
+    }
+  },
+  {
+    "pass": {
+      "by": "west"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "7s"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "7s"
+    }
+  },
+  {
+    "pass": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "8s"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "8s"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "8s"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "8s"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "9s"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "9s"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "9s"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "9s"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "1m"
+    }
+  },
+  {
+    "pass": {
+      "by": "south"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "1m"
+    }
+  },
+  {
+    "pass": {
+      "by": "west"
+    }
+  },
+  {
+    "discard": {
+      "by": "west",
+      "tile": "1m"
+    }
+  },
+  {
+    "pass": {
+      "by": "north"
+    }
+  },
+  {
+    "discard": {
+      "by": "north",
+      "tile": "1m"
+    }
+  },
+  {
+    "pass": {
+      "by": "east"
+    }
+  },
+  {
+    "discard": {
+      "by": "east",
+      "tile": "2m"
+    }
+  },
+  {
+    "pass": {
+      "by": "south"
+    }
+  },
+  {
+    "discard": {
+      "by": "south",
+      "tile": "2m"
+    }
+  },
+  {
+    "pass": {
+      "by": "west"
+    }
+  }
+]

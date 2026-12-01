@@ -1,0 +1,1346 @@
+{
+  "events": [
+    {
+      "kind": {
+        "hand_started": {
+          "dealer": "east",
+          "round_wind": "east"
+        }
+      },
+      "seq": 1
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "1d"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 2
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "2d"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 3
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "3d"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 4
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "4d"
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 5
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "1d"
+        }
+      },
+      "seq": 6
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 6
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "2d"
+        }
+      },
+      "seq": 7
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 7
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "3d"
+        }
+      },
+      "seq": 8
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 8
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "4d"
+        }
+      },
+      "seq": 9
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 9
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "1d"
+        }
+      },
+      "seq": 10
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 10
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "2d"
+        }
+      },
+      "seq": 11
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 11
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "3d"
+        }
+      },
+      "seq": 12
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 12
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "4d"
+        }
+      },
+      "seq": 13
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 13
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "1d"
+        }
+      },
+      "seq": 14
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 14
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "2d"
+        }
+      },
+      "seq": 15
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 15
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "3d"
+        }
+      },
+      "seq": 16
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 16
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "4d"
+        }
+      },
+      "seq": 17
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 17
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "5d"
+        }
+      },
+      "seq": 18
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 18
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "6d"
+        }
+      },
+      "seq": 19
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 19
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "7d"
+        }
+      },
+      "seq": 20
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 20
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "8d"
+        }
+      },
+      "seq": 21
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 21
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "5d"
+        }
+      },
+      "seq": 22
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 22
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "6d"
+        }
+      },
+      "seq": 23
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 23
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "7d"
+        }
+      },
+      "seq": 24
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 24
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "8d"
+        }
+      },
+      "seq": 25
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 25
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "5d"
+        }
+      },
+      "seq": 26
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 26
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "6d"
+        }
+      },
+      "seq": 27
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 27
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "7d"
+        }
+      },
+      "seq": 28
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 28
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "8d"
+        }
+      },
+      "seq": 29
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 29
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "5d"
+        }
+      },
+      "seq": 30
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 30
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "6d"
+        }
+      },
+      "seq": 31
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 31
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "7d"
+        }
+      },
+      "seq": 32
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 32
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "8d"
+        }
+      },
+      "seq": 33
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 33
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "9d"
+        }
+      },
+      "seq": 34
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 34
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "1s"
+        }
+      },
+      "seq": 35
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 35
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "2s"
+        }
+      },
+      "seq": 36
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 36
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "3s"
+        }
+      },
+      "seq": 37
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 37
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "9d"
+        }
+      },
+      "seq": 38
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 38
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "1s"
+        }
+      },
+      "seq": 39
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 39
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "2s"
+        }
+      },
+      "seq": 40
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 40
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "3s"
+        }
+      },
+      "seq": 41
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 41
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "9d"
+        }
+      },
+      "seq": 42
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 42
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "1s"
+        }
+      },
+      "seq": 43
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 43
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "2s"
+        }
+      },
+      "seq": 44
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 44
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "3s"
+        }
+      },
+      "seq": 45
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 45
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "9d"
+        }
+      },
+      "seq": 46
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 46
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "1s"
+        }
+      },
+      "seq": 47
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 47
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "2s"
+        }
+      },
+      "seq": 48
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 48
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "3s"
+        }
+      },
+      "seq": 49
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 49
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "4s"
+        }
+      },
+      "seq": 50
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 50
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "4s"
+        }
+      },
+      "seq": 51
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 51
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "4s"
+        }
+      },
+      "seq": 52
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 52
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "4s"
+        }
+      },
+      "seq": 53
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 53
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "5s"
+        }
+      },
+      "seq": 54
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 54
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "5s"
+        }
+      },
+      "seq": 55
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 55
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "5s"
+        }
+      },
+      "seq": 56
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 56
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "5s"
+        }
+      },
+      "seq": 57
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 57
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "6s"
+        }
+      },
+      "seq": 58
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 58
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "6s"
+        }
+      },
+      "seq": 59
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 59
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "6s"
+        }
+      },
+      "seq": 60
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 60
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "6s"
+        }
+      },
+      "seq": 61
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 61
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "7s"
+        }
+      },
+      "seq": 62
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 62
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "7s"
+        }
+      },
+      "seq": 63
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 63
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "7s"
+        }
+      },
+      "seq": 64
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 64
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "7s"
+        }
+      },
+      "seq": 65
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 65
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "8s"
+        }
+      },
+      "seq": 66
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 66
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "8s"
+        }
+      },
+      "seq": 67
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 67
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "8s"
+        }
+      },
+      "seq": 68
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 68
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "8s"
+        }
+      },
+      "seq": 69
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 69
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "9s"
+        }
+      },
+      "seq": 70
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 70
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "9s"
+        }
+      },
+      "seq": 71
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 71
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "9s"
+        }
+      },
+      "seq": 72
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 72
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "9s"
+        }
+      },
+      "seq": 73
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 73
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "1m"
+        }
+      },
+      "seq": 74
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 74
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "1m"
+        }
+      },
+      "seq": 75
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "west"
+        }
+      },
+      "seq": 75
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "west",
+          "tile": "1m"
+        }
+      },
+      "seq": 76
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "north"
+        }
+      },
+      "seq": 76
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "north",
+          "tile": "1m"
+        }
+      },
+      "seq": 77
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "east"
+        }
+      },
+      "seq": 77
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "east",
+          "tile": "2m"
+        }
+      },
+      "seq": 78
+    },
+    {
+      "kind": {
+        "drew": {
+          "by": "south"
+        }
+      },
+      "seq": 78
+    },
+    {
+      "kind": {
+        "discard": {
+          "by": "south",
+          "tile": "2m"
+        }
+      },
+      "seq": 79
+    },
+    {
+      "kind": {
+        "terminal": {
+          "outcome": "draw"
+        }
+      },
+      "seq": 79
+    }
+  ],
+  "final_scores": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "terminal": "draw"
+}
