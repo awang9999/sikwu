@@ -1149,3 +1149,42 @@ the false hand, replay counts as a completed hand). Commit:
 ### After B1c: B2 (6 claim/kong fixtures), B3 (16-hand match),
 C1 (determinism + sim), C2 (fuzz), D (docs sweep), then domain +
 principal review over the Epic 6 range (max 2 cycles each).
+
+## B1 COMPLETE (2026-11-30) — game-fixture driver + 4 fixtures landed
+
+- **B1a** `d2b5745` — game-fixture driver in `tests/fixture_harness.rs`
+  (replaces the tripwire) + `testdata/game/three-fan-tsumo/`.
+  Driver: `meta.json` (ruleset / round wind / dealer, short names),
+  `wall.json` (144 tile names; multi-hand = array of 144-name walls),
+  single-hand `commands.json`, `expected.json` single
+  `{events, terminal, final_scores}` or multi
+  `{hands: [{commands, events, terminal}], final_scores}`. Expected
+  events compared as deserialized values in seq order (first
+  divergence printed); wall IDs assigned canonically in
+  first-appearance order (documented in the harness header); driving
+  goes through `Match` (flat scores at start, `record` per terminal,
+  D9). Fixture 1 = demo scenario 1: 4 faan (seat_wind, red_dragon,
+  self_pick, concealed_hand), 16 points, transfers [24, −8, −8, −8].
+- **B1b** `ba0784b` — `testdata/game/no-claim-exhaustion/` (AC-1):
+  plain labeled wall (all 8 flowers in the dead zone), East round
+  wind. 78 discards, 32 real claim passes, 157 events (seq 1→79),
+  terminal Draw, flat final scores.
+- **B1c** `9c95d0f` — `testdata/game/discarder-half-ron/` (demo
+  scenario-6 wall, `ron_payer: discarder_half`): South's ron on
+  East's FIRST discard is an **earthly** (13-fan limit, the demo's
+  own readout: "earthly 13, concealed_hand 1" — 8192 points),
+  transfers [−4096, +8192, −2048, −2048]. `testdata/game/false-win-
+  replay/` = the first MULTI-HAND fixture (AC-7, D9): hand 1 = demo
+  scenario 2 false win (penalty [8192, −24576, 8192, 8192] =
+  PayCapToAll at cap 13), hand 2 = same wall replayed and drawn;
+  final scores pin the post-penalty start.
+- Fixture workflow (reusable for B2/B3): throwaway generator in
+  `examples/` (deleted before commit) drives the engine, asserts the
+  rule-level expectations (terminal shape, fan list, transfers,
+  zero-sum) before dumping the JSON; then the full bar.
+- Bar green after each part (297 + 1 + 2 + 22 debug and release,
+  clippy 0, fmt, doc 0, demo). Tree clean at `9c95d0f`.
+
+Next: **B2** — the six claim/kong fixtures (一炮多響, 截糊, robbed
+added-kong, great-dragons cap variants, full-flush twelve-tile
+liability, second-flower-pass deal).
