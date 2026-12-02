@@ -43,6 +43,15 @@
 //! every pass with a pending flower exposes at least one — so the loop
 //! is bounded by 8 and the boundary invariant is asserted.
 //!
+//! The `FlowerExposed` events emitted at deal time follow the per-seat
+//! grouping — each seat's exposures in exposure order (first pass
+//! before second-pass replacements), seat by seat in seat order — a
+//! deliberate output-ordering choice (T6.1.2 domain review): the pass
+//! interleaving above is the deal's logic, and the actual tail
+//! replacement draws follow it exactly; the event stream is output,
+//! not replay input (NFR-2), so the per-seat grouping never changes
+//! a hand.
+//!
 //! ## Preconditions
 //!
 //! `deal` has no error path: the engine (`begin_hand`) enforces the

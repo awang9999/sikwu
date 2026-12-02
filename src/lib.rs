@@ -9,7 +9,7 @@
 //!
 //! ## A mini-game, end to end
 //!
-//! The committed fixture `testdata/game/three-fan-tsumo/` replayed
+//! The committed fixture `testdata/game/four-fan-tsumo/` replayed
 //! through the public API only (NFR-8). The doctest reads the
 //! fixture's JSON with `serde_json` (a dev-dependency, which doctests
 //! see), assigns the 144 wall names canonical copies in
@@ -51,7 +51,7 @@
 //! }
 //!
 //! fn main() {
-//!     let dir = "testdata/game/three-fan-tsumo";
+//!     let dir = "testdata/game/four-fan-tsumo";
 //!     let read = |file: &str| std::fs::read_to_string(format!("{dir}/{file}")).expect("the fixture is committed");
 //!     let meta: Meta = serde_json::from_str(&read("meta.json")).expect("meta.json");
 //!     let names: Vec<String> = serde_json::from_str(&read("wall.json")).expect("wall.json");

@@ -115,11 +115,14 @@ IDs are stable; tasks and tests reference them.
 - **FR-C8.** A player may not declare a kong on the same turn they
   chowed or punged; a kong must follow their own draw.
 - **FR-C9.** Read-only queries (no state change):
-  - `legal_commands(seat) -> Vec<Command>` — every command the seat
-    may send that the dispatcher would accept (drives client UIs);
-    `Tsumo` is offered only when the hand wins at `min_fan` (a false
-    tsumo is a `FalseWin` outcome on the command path, not excluded
-    from the projection).
+  - `legal_commands(seat) -> Vec<Command>` — the commands the
+    dispatcher would accept from that seat in the current phase,
+    projected for client UI enablement. The one documented exception:
+    `Tsumo` is offered only when the hand wins at `min_fan` —
+    declaring it on a sub-minimum hand (a false tsumo) is still
+    *accepted* by `apply` and yields a `FalseWin` outcome, not a
+    rejection. Every command the projection offers is accepted (it is
+    a projection for UI enablement, not a gate).
   - `tenpai(seat) -> Vec<TileKind>` — the tile kinds that would complete
     the seat's hand at or above the minimum fan.
 

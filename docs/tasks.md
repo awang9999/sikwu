@@ -713,7 +713,8 @@ fixture harness standardizes output, `testdata/serde/observation.json`
 
 #### T6.1.2 — End-to-end golden game fixtures (AC-2–AC-8)
 **Scope:** author ≥10 `testdata/game/` fixtures covering, at minimum:
-the no-claim draw (from T3.2.2); the 3-fan tsumo worked example; a ron
+the no-claim draw (from T3.2.2); the 4-fan tsumo worked example
+(`four-fan-tsumo` — a min-3 hand that scores 4); a ron
 under `DiscarderHalf` (exact quarter split); a 一炮多響 game; a 截糊
 game; a robbed added-kong game; a false-win + replay two-hand game
 (demonstrating `Match` replay with the same wall); a full 16-hand match

@@ -662,12 +662,12 @@ impl Engine {
     /// The commands `seat` may legally issue in the current phase
     /// (FR-C9, T5.2.1 part 1) — a read-only projection of
     /// [`Engine::apply`]'s dispatch, for UI enablement: every
-    /// command the seat may issue that the dispatcher would accept
-    /// into a transition. [`Command::Tsumo`] is the one
-    /// outcome-level exception — it is offered only when the hand
-    /// wins at `min_fan`, since a false tsumo is adjudicated as a
-    /// [`Outcome::FalseWin`] by the command path, not excluded
-    /// from it. It agrees with the
+    /// command the projection offers is accepted by the dispatcher.
+    /// [`Command::Tsumo`] is the one outcome-level exception — it is
+    /// offered only when the hand wins at `min_fan`; declaring it on
+    /// a sub-minimum hand (a false tsumo) is still *accepted* by the
+    /// command path and adjudicated as an [`Outcome::FalseWin`]
+    /// outcome, never a rejection. It agrees with the
     /// per-seat claim projection the engine already publishes in
     /// [`Observation::my_claims`] (which carries the seat's
     /// available claims in a claims phase and its available rob

@@ -1,6 +1,6 @@
 //! Determinism pins (Epic 6, T6.2.1 part 1 — NFR-1 / AC-9).
 //!
-//! Re-runs three golden game fixtures — `three-fan-tsumo`,
+//! Re-runs three golden game fixtures — `four-fan-tsumo`,
 //! `no-claim-exhaustion`, `full-game-match` — through a fresh
 //! `Match` and a fresh engine per hand, **twice per fixture**, and
 //! asserts:
@@ -44,7 +44,7 @@ use sikwu::scoring::payout::Points;
 use sikwu::tile::{Honor, TileId, TileKind};
 
 /// The three golden fixtures re-run for determinism (AC-9).
-const FIXTURES: [&str; 3] = ["three-fan-tsumo", "no-claim-exhaustion", "full-game-match"];
+const FIXTURES: [&str; 3] = ["four-fan-tsumo", "no-claim-exhaustion", "full-game-match"];
 
 // -------------------------------------------------------------------
 // Fixture loading — the same format as `tests/fixture_harness.rs`
