@@ -209,6 +209,16 @@ struct Repl {
     last_wall: [TileId; 144],
     /// The hand number being played (1-based).
     hand_no: u64,
+    /// The human's concealed hand (tile IDs) before the last applied
+    /// step — the baseline the drawn-tile diff is computed against.
+    /// (The public `Drew` event is tile-less by design, §11 privacy;
+    /// the drawer learns the tile from its own observation.)
+    prev_hand: Vec<TileId>,
+    /// The tile the last applied step added to the human's hand — a
+    /// head/tail draw, a flower replacement, or a kong replacement.
+    /// Shown set apart from the sorted hand while the human holds the
+    /// turn; `None` until the first such step of a hand.
+    last_drawn: Option<TileKind>,
 }
 
 impl Repl {
@@ -255,7 +265,25 @@ impl Repl {
             obs.wall.live_remaining,
             obs.wall.dead_remaining
         );
-        println!("  your hand ({}): {}", obs.hand.len(), tiles_str(&obs.hand));
+        // The drawn tile is shown set apart from the sorted hand —
+        // the way a physical table shows it (the fresh tile sits at
+        // the end). It is the multiset difference from the step
+        // before; while the human holds the turn, a step adds at most
+        // one tile to their hand (a draw, a flower replacement, a kong
+        // replacement), so the annotation is exact.
+        if let Some(drawn) = self.drawn_tile(engine) {
+            let mut base = obs.hand.clone();
+            if let Some(pos) = base.iter().position(|id| id.kind() == drawn) {
+                base.remove(pos);
+            }
+            println!(
+                "  your hand ({}): {}  |  {drawn} (just drew)",
+                obs.hand.len(),
+                tiles_str(&base)
+            );
+        } else {
+            println!("  your hand ({}): {}", obs.hand.len(), tiles_str(&obs.hand));
+        }
         let yours: Vec<&MeldView> = obs.melds.iter().filter(|m| m.by == viewer).collect();
         if !yours.is_empty() {
             println!(
@@ -393,14 +421,61 @@ impl Repl {
     /// The human's seat answered: apply the command (a legal command
     /// is always accepted — F1; a free-form slip surfaces the
     /// engine's own rejection message).
-    fn apply_human(&self, engine: &mut Engine, cmd: Command, seat: Seat) {
+    fn apply_human(&mut self, engine: &mut Engine, cmd: Command, seat: Seat) {
         // The feed line is computed BEFORE the apply (a claim's
         // context tile is gone once the phase advances).
         let feed = cmd_feed(&cmd, engine, seat);
+        self.snapshot_human(engine);
         match engine.apply(cmd) {
-            Ok(_) => println!("  you: {feed}"),
+            Ok(_) => {
+                println!("  you: {feed}");
+                self.note_drawn(engine);
+            }
             Err(e) => println!("  (the engine declined: {e})"),
         }
+    }
+
+    /// The human's concealed hand before a step is applied (the
+    /// baseline for the drawn-tile annotation). A no-op in `--auto`
+    /// mode (no human seat).
+    fn snapshot_human(&mut self, engine: &Engine) {
+        if let Some(seat) = self.human {
+            self.prev_hand = engine.observe(seat).hand.clone();
+        }
+    }
+
+    /// After a step: if it added exactly one tile kind to the human's
+    /// hand, that is the tile the next render shows set apart. A step
+    /// adds at most one kind to a single seat's hand (a head/tail
+    /// draw, a flower replacement, a kong replacement — or nothing on
+    /// a claim turn, where the claimed tile goes to the face-up meld
+    /// instead), so a multi-kind remainder means the baseline is stale
+    /// and no annotation is recorded.
+    fn note_drawn(&mut self, engine: &Engine) {
+        let Some(seat) = self.human else {
+            return;
+        };
+        let hand = engine.observe(seat).hand;
+        let mut rest = self.prev_hand.clone();
+        let mut added = Vec::new();
+        for id in &hand {
+            match rest.iter().position(|p| p.kind() == id.kind()) {
+                Some(pos) => {
+                    rest.remove(pos);
+                }
+                None => added.push(*id),
+            }
+        }
+        self.last_drawn = (added.len() == 1).then(|| added[0].kind());
+    }
+
+    /// The tile to show set apart on the next render — only while the
+    /// human holds the turn (a stale draw from an earlier turn must
+    /// not be re-announced).
+    fn drawn_tile(&self, engine: &Engine) -> Option<TileKind> {
+        let human = self.human?;
+        let in_turn = matches!(&engine.state().phase, Phase::InTurn { seat, .. } if *seat == human);
+        self.last_drawn.filter(|_| in_turn)
     }
 
     /// An AI seat answered: apply (an `Err` on a legal command is an
@@ -413,9 +488,11 @@ impl Repl {
         // context tile (the current discard) is gone by the time the
         // phase has advanced.
         let feed = cmd_feed(&cmd, engine, seat);
+        self.snapshot_human(engine);
         let step = engine.apply(cmd).unwrap_or_else(|e| {
             panic!("F1 violation — {seat:?}'s legal command {cmd:?} was rejected: {e}")
         });
+        self.note_drawn(engine);
         if !is_pass {
             println!("  {seat:?}: {feed}");
         }
@@ -440,13 +517,18 @@ impl Repl {
             match &engine.state().phase {
                 Phase::InTurn { seat, source } => {
                     let note = match source {
-                        sikwu::phase::TurnSource::Claim => "a claimed turn is discard-only",
-                        _ => "discard one of your 14 tiles",
+                        sikwu::phase::TurnSource::Claim => {
+                            "a claimed turn is discard-only".to_owned()
+                        }
+                        _ => format!(
+                            "discard one of your {} tiles",
+                            engine.observe(*seat).hand.len()
+                        ),
                     };
                     if Some(*seat) == self.human {
                         self.render_board(engine);
                         self.render_phase(engine);
-                        let Some(cmd) = self.prompt_move(engine, *seat, note) else {
+                        let Some(cmd) = self.prompt_move(engine, *seat, &note) else {
                             println!("\n(end of input — leaving the table)");
                             std::process::exit(0);
                         };
@@ -627,6 +709,10 @@ impl Repl {
             let wind = setup.round_wind;
             let (mut engine, deal) = Engine::begin_hand(setup)
                 .unwrap_or_else(|e| panic!("the match's setup must always be valid: {e}"));
+            // A fresh hand: no tile has been drawn yet, and the
+            // previous hand's baseline is gone.
+            self.prev_hand.clear();
+            self.last_drawn = None;
             println!(
                 "\n══ hand {} — dealer {dealer:?}, round wind {wind:?} ══",
                 self.hand_no
@@ -847,6 +933,8 @@ fn main() {
         match_,
         last_wall: TileId::all(),
         hand_no: 0,
+        prev_hand: Vec::new(),
+        last_drawn: None,
     };
 
     println!();
