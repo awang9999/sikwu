@@ -1250,3 +1250,87 @@ and changes no state. `error_name()` has a wildcard panic arm
 B3 — full 16-hand match fixture (T6.1.2 part 3): multi-hand
 `hands: []` format driven through `Match`, covering dealer
 rotation, wind advance, false-win replay, and termination.
+
+## 2026-12-01 — B3 landed (b0aec20): the full-game match fixture
+
+**T6.1.2 part 3 complete** — the last T6.1.2 fixture. New fixture
+`testdata/game/full-game-match/`: a complete one-East match (4 winds,
+`game_over()` at the end) driven through `Match` via the multi-hand
+harness format. Pins FR-M1/M2/M3 across real engine-driven hands.
+
+### The double-wind stop-and-report (resolved: re-pin approved)
+
+The brief's fixed design predicted hand 1 = 4 faan (`seat_wind`,
+`red_dragon`, `self_pick`, `concealed_hand`), transfers
+`[24,-8,-8,-8]`, final `[124,-58,17,-83]` — it assumed "none of the 4
+fans depend on round wind." That was true for those 4, but it missed
+that `prevailing_wind` is a NEW round-wind-dependent fan the match
+context activates: the single-hand fixture's meta is `round_wind "S"`,
+but match hand 1 is East round **and** East dealer, so East's
+concealed East pung is BOTH seat and prevailing wind. The documented
+double-wind rule (T2.2.2, assumption A8 — fans.rs: "a wind that is
+also the prevailing wind scores this and `PrevailingWind`, two
+1-fan entries") adds a 5th fan. The subagent STOPPED per the brief's
+clause and reported the empirical deviation (not inferred).
+
+Orchestrator verified the rule in `src/scoring/fans.rs` (recorded
+decision, `FanName::SeatWind` doc) and the math (5 faan = 32 pts,
+tsumo split `[48,-16,-16,-16]`, zero-sum), then APPROVED the re-pin
+(option a): hand 1 terminal = 5-fan win, items
+`[seat_wind, prevailing_wind, red_dragon, self_pick,
+concealed_hand]`, points 32, transfers `[48,-16,-16,-16]`;
+`final_scores [148,-66,9,-91]`. The fixture now also pins the
+double-wind rule (A8) in match context — a stronger pin than
+designed.
+
+### Fixture content (17 hands)
+
+- `meta.json`: three-fan-tsumo's ruleset with exactly one change,
+  `dealer_stays_on_draw: false` (draws rotate the dealer; the dealer
+  still stays when it wins). `initial_scores [100,-50,25,-75]`.
+- Hand 1: three-fan-tsumo wall + its 6-command stream → East tsumo,
+  dealer STAYS (連莊), 5 faan.
+- Hands 2..17: plain `TileId::all()` wall + play_out (discard first
+  kind, pass all claims) → exhaustion Draw each (110 cmds / 157
+  events).
+- Dealer/wind table (per-hand pins, all asserted):
+  East wind (5): H1 E/E win(stay) → H2 E/E draw → H3 S/E → H4 W/E →
+  H5 N/E [4th distinct dealer → advance]; South (4): H6..H9 E/S/W/N;
+  West (4): H10..H13; North (4): H14..H17 [advance; winds_completed=4
+  → game_over].
+- `final_scores [148,-66,9,-91]`, `game_over true`. Independently
+  checked: seq monotone in all 17 hands, transfers zero-sum,
+  final = initial + transfers.
+
+### Harness extension (tests/fixture_harness.rs, default-preserving)
+
+Three OPTIONAL fields (existing 10 game + 7 scoring fixtures stay
+byte-identical and passing): `GameMeta.initial_scores
+Option<[Points;4]>` (flat zeros when absent); `GameHand.dealer/wind
+Option<String>` (asserted against `next_setup`'s result);
+`GameExpected.game_over Option<bool>` (asserted after the last hand).
+Module docs updated.
+
+### Bar (independently re-run by the orchestrator)
+
+`cargo build`; `cargo test` / `--release`: 322 passed, 0 failed;
+`clippy --all-targets`: 0 warnings; `fmt --check`: clean; `doc
+--no-deps`: 0 warnings; `run --example demo`: runs; `game_fixtures`
+green. Throwaway generator deleted; docs/ untouched.
+
+### Note: the subagent's first run died on a machine restart
+
+The initial B3 launch was killed by a machine restart (exit 1, no
+session file — the "poisoned store" lookalike; distinguish by
+`uptime` + the post-boot llama-server load line in the journal). The
+repo was clean (nothing committed), so the orchestrator reseeded the
+models store, confirmed a fresh 204,288-token pool with no external
+clients, and relaunched the same brief. The relaunched run completed.
+
+### Next
+
+C1 — Determinism + sim (T6.2.1 part 1): re-run 3 golden fixtures in
+fresh engines and compare serialized event streams byte-for-byte, plus
+`examples/sim.rs` (1000 seeded random games, invariant checks —
+manual/NFR-5, not CI). C2 is fuzz (T6.2.1 part 2); D is the final
+docs/sweep (T6.2.2); then domain + principal review over Epic 6.
