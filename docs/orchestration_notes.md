@@ -1520,3 +1520,67 @@ alone under its no-src-changes constraint.
 
 Epic 6 review: domain expert over the full range, then principal.
 Max 2 cycles each.
+
+## 2026-12-02 — Epic 6 domain review: APPROVED (3 nitpicks, closed)
+
+Subagent `review-e6-domain` (first launch) overflowed at 10m41s —
+root cause: it read whole fixture JSONs inline (no reading discipline),
+not a capacity problem (parent ~104k of the 195,584 pool). No partial
+verdict file left. Machine had restarted in the interim (model store
+re-poisoned; reseeded via /tmp/reseed-llama-store.mjs against the 1.7.0
+dist).
+
+Relaunched as `review-e6-domain-r2` with a strict surgical brief
+(jq-only fixture extraction, no full diff, ~50k-token budget).
+Completed in 25m17s. Verdict file:
+.pi/plans/2026-12-02-sikwu-epic6-review-domain.md
+
+**VERDICT: APPROVED** — no BLOCKING findings.
+
+Adjudicated clean:
+- All 11 game fixtures rule-correct (terminals, fans, points,
+  transfers, liable seats in both liability fixtures, 17-hand
+  dealer/wind bookkeeping vs FR-M1/M2/M3, D9 false-win replay,
+  A8 double-wind as two 1-fan entries). Cross-checked against the
+  engine's own unit-test pins. No Epic 1–5 re-litigation warranted.
+- serde wire format: f64 Points exact for every reachable stake
+  (worst case ≈ 2.6×10¹³ quarter-points ≪ 2⁵³); TileId canonical
+  u16 lossless + non-canonical rejection; no name collisions.
+- Wire privacy: serialized Observations leak nothing (concealed-kong
+  kind, other hands pre-terminal, concealed-rob tile pre-win);
+  ConcealedKong event is tile-less.
+- sim/fuzz randomization: all randomized rulesets valid;
+  legal-command-random AI fair; F1 contract holds (10k fuzz + 1000
+  sim green).
+- doctest + the two new FR-E2 trip tests correct.
+
+Three NITPICKS — all closed in one polish pass (commit above):
+- N1: fixture `three-fan-tsumo` is a 4-faan hand → renamed to
+  `four-fan-tsumo` (git mv; refs updated in src/lib.rs doctest,
+  tests/determinism.rs, docs/tasks.md scope line). The SCORING
+  fixture testdata/scoring/three-fan-tsumo/ is a genuine 3-fan
+  all-chows hand and keeps its name.
+- N2: second-flower-pass flower events are grouped per-seat, not
+  FR-D2 pass-interleaved — option (b) applied: src/deal.rs module
+  docs now state the per-seat grouping is a deliberate
+  output-ordering choice (the tail draws follow FR-D2 exactly; the
+  stream is output, not replay input, NFR-2).
+- N3: FR-C9 Tsumo-projection wording self-contradictory → tightened
+  in docs/requirements.md (offered only when the hand wins at
+  min_fan; a false tsumo is still accepted and yields a FalseWin
+  outcome, never a rejection; projection ≠ gate). The same
+  ambiguous "not excluded from it" phrasing in the engine
+  legal_commands doc was corrected to match.
+
+Reviewer note (brief quality, no action needed): my brief had two
+unit slips (wrote quarter-points as points for multi-winner 32768
+and twelve-tile 2048) — the reviewer adjudicated against the
+fixtures and the fixtures were right. Lesson: briefs citing fixture
+values should use points from expected.json, not quarter-points.
+
+Bar after polish: 327 tests debug AND release; clippy 0; doc 0;
+fmt clean; demo runs.
+
+### Next
+
+Principal review over the full Epic 6 range 59c3b4b..HEAD.
