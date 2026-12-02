@@ -1584,3 +1584,81 @@ fmt clean; demo runs.
 ### Next
 
 Principal review over the full Epic 6 range 59c3b4b..HEAD.
+
+## 2026-12-02 — Epic 6 principal review closed; EPIC 6 COMPLETE
+
+### Principal review verdict: **APPROVED** (0 blocking, 5 nitpicks)
+- Subagent `review-e6-principal`, scope `59c3b4b..HEAD` (the full Epic 6
+  range including both nit-closure commits), output:
+  `.pi/plans/2026-12-02-sikwu-epic6-review-principal.md`.
+- Independently re-verified the full bar (debug + release), the fuzz
+  twin's summary internal consistency (171,109 state-unchanged checks
+  = exactly the garbage-rejection total; the three zero-hit error
+  variants all accounted for: `BelowMinimumFaan` reserved by design,
+  `HandNotComplete` corrupt-state guard, `BoatRuleBlocked` pinned by
+  the boat-rule fixture), sim stdout byte-identity across same-seed
+  runs, and the recorded 373 pedantic count.
+- Adjudicated sound: the serde custom impls (boundary validation, no
+  silent data loss, round-trip exact for every reachable stake), the
+  harness architecture (driver duplication in determinism.rs
+  acceptable — separate test crates, documented), the fuzz twin's
+  coverage (garbage generator covers all 7 Command variants; the
+  snapshot check on garbage-only steps is complete because a
+  legal-step Err panics via F1), the determinism pins, the sim, the
+  trip tests, the traceability table, and the lint pin.
+
+### Nitpicks N1–N5 closed (commit `0c7f380`)
+- **N1** — harness structs silently ignored unknown JSON keys (a typo
+  in an optional pin like `expected_error`/`dealer`/`game_over`
+  silently disabled the pin; the `Flags` doc "an unknown name is a
+  schema error" was false): `#[serde(deny_unknown_fields)]` on all
+  harness-owned structs in both test files; the determinism driver's
+  subset structs declare the full key set (unused fields) so typos
+  are still rejected. Verified: serde 1.0.229 supports
+  deny_unknown_fields + `#[serde(flatten)]` (scratch-crate test);
+  all 11 game + 7 scoring fixtures parse; a deliberate unknown field
+  is now a schema error.
+- **N2** — the `expected_error` arm now snapshots the four seats'
+  public `Observation` before the apply and asserts equality after
+  the Err ("a rejection changes no state" directly pinned, mirroring
+  the fuzz twin's snapshot checks).
+- **N3** — the harness no longer shadow-accumulates final scores;
+  `run_game_fixture` asserts `Match.scores` (public field, the match
+  layer's own bookkeeping) against the committed values — strictly
+  stronger and ~15 lines of driver state deleted.
+- **N4** — `fuzz/README.md` states what a libFuzzer run adds
+  (sanitizer instrumentation the stable twin cannot provide) and what
+  it does not (directed coverage-guided mutation: the 8-byte seed
+  mapping makes seed mutations uncorrelated; decode commands from the
+  input bytes instead if ever wanted).
+- **N5** — the crate docs note that the mini-game doctest requires
+  the default `serde` feature (`--no-default-features --doc` cannot
+  compile it; the library itself still builds and passes without
+  serde — verified).
+- Bar after the polish: 299 unit + 32 integration/serde/doc tests
+  green debug AND release, clippy 0 warnings, fmt clean, doc 0
+  warnings, demo + sim run, `--no-default-features --lib --tests`
+  green.
+
+### Recorded follow-up (non-blocking, environment-constrained)
+- **T6.3.1** (new, registered): the `cargo fuzz run fuzz_commands`
+  ≥1-minute run — T6.2.1's last acceptance item — needs a nightly
+  toolchain + cargo-fuzz, which this environment (Arch rust 1.99
+  stable, no rustup) cannot install. The seeded twin
+  (`tests/fuzz_seeded.rs`, 10k games) is the executable CI gate and
+  is green; the libFuzzer target is committed and `cargo check`s on
+  stable. When a nightly toolchain is available:
+  `cargo +nightly fuzz run fuzz_commands` for ≥1 minute, confirm zero
+  findings, then record the run (date, duration, sanitizers, corpus
+  size) in `fuzz/README.md` replacing "Status: pending" and in the
+  T6.2.1 completion notes. If it finds anything: fix both copies of
+  the step loop (fuzz target + seeded twin are mirrored by design).
+
+### Epic 6 status: **COMPLETE**
+All eight chunks landed and verified (A1 `770f6c6`, A2 `098ff5f`,
+B1a `d2b5745`, B1b `ba0784b`, B1c `9c95d0f`, B2 `9160b6a`, B3
+`7a410d3`, C1 `562a2e8`, C2 `12e1b64`, D `0616430`), both reviews
+APPROVED (domain after 3 nitpicks, principal after 5), all eight
+nitpicks closed (`ea74c39`, `0c7f380`). Remaining open work in the
+project: T4.4.1 (optional per-kind kong-provenance housekeeping) and
+T6.3.1 (nightly-only fuzz run) — both non-blocking.
