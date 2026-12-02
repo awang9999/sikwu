@@ -32,6 +32,18 @@ share test code), 10,000 seeded games, run by plain `cargo test` on
 stable. It is part of the verification bar (`just check`); a green
 run is the executable AC-9 gate.
 
+## What a libFuzzer run adds (and what it does not)
+
+This target is a **sanitizer-instrumented random campaign** (ASan/
+UBSan/MSan — instrumentation the stable seeded twin cannot provide),
+with a different seed distribution than the fixed 10k twin. It is
+**not** a directed, coverage-guided explorer: the game is seeded from
+the input's first 8 bytes alone, and a one-byte seed mutation
+produces an unrelated game (the SplitMix64 avalanche), so libFuzzer
+cannot steer mutation toward an interesting path — bytes past the
+eighth are ignored. If directed mutation is ever wanted, decode the
+command stream from the input bytes instead of an RNG.
+
 ## Running (nightly + cargo-fuzz)
 
 ```sh

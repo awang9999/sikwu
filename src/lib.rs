@@ -12,7 +12,11 @@
 //! The committed fixture `testdata/game/four-fan-tsumo/` replayed
 //! through the public API only (NFR-8). The doctest reads the
 //! fixture's JSON with `serde_json` (a dev-dependency, which doctests
-//! see), assigns the 144 wall names canonical copies in
+//! see) and deserializes the serde-derived wire types, so it requires
+//! the default `serde` feature (`cargo test --doc` with the default
+//! features; `--no-default-features --doc` cannot compile it — the
+//! *library* itself still builds and passes without serde). It
+//! assigns the 144 wall names canonical copies in
 //! first-appearance order (the fixture names kinds, not physical
 //! copies — the same rule `tests/fixture_harness.rs` applies), and
 //! drives the command stream to its terminal outcome: East tsumos

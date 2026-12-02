@@ -92,6 +92,7 @@ use sikwu::engine::{CommandError, Engine};
 use sikwu::event::{Event, EventKind};
 use sikwu::hand::{Hand, Seat};
 use sikwu::meld::{Chow, Meld, MeldKind};
+use sikwu::observation::Observation;
 use sikwu::phase::Outcome;
 use sikwu::rules::Ruleset;
 use sikwu::scoring::CompletedHand;
@@ -110,6 +111,7 @@ use sikwu::tile::{Flower, Honor, TileKind};
 /// `input.json`: the completed hand, the win context, and the table
 /// rules.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// `concealed`: the winner's concealed tiles (pinned names).
     concealed: Vec<TileKind>,
@@ -126,6 +128,7 @@ struct Input {
 /// of the set. `source` is the fixture short seat name of the
 /// discarder (`null` for self-declared melds).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FixtureMeld {
     kind: String,
     tile: TileKind,
@@ -136,6 +139,7 @@ struct FixtureMeld {
 /// types (the engine builds them), so this file owns their JSON shapes
 /// (see the module docs).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Win {
     /// `"tsumo"`, or `{"ron": {"dealer_in": <seat>, "via_rob_kong":
     /// bool}}`.
@@ -156,7 +160,7 @@ struct Win {
 
 /// The JSON form of [`WinSource`] (externally tagged, snake_case).
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum WinSourceJson {
     /// `"tsumo"` — self-draw.
     Tsumo,
@@ -166,6 +170,7 @@ enum WinSourceJson {
 
 /// The `ron` payload of [`WinSourceJson`].
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Ron {
     /// The discarder (fixture short seat name).
     dealer_in: String,
@@ -176,6 +181,7 @@ struct Ron {
 /// The JSON form of [`WinFlags`]: every field optional (missing =
 /// `false`); an unknown name is a schema error.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Flags {
     last_tile: Option<bool>,
     on_kong_replacement: Option<bool>,
@@ -208,6 +214,7 @@ impl Flags {
 /// `expected.json`: the scoring outcomes the §9 pipeline must
 /// reproduce exactly.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Expected {
     /// `fans`: the fan list (name, faan) in `FAN_TABLE` order.
     fans: Vec<FanEntry>,
@@ -222,6 +229,7 @@ struct Expected {
 
 /// One `fans[]` entry — the fan's stable name and its faan value.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FanEntry {
     name: FanName,
     faan: u8,
@@ -302,6 +310,7 @@ fn flowers_of(fixture: &str, names: &[String]) -> Vec<Flower> {
 /// `expected_error` pinning the [`CommandError`] variant (the
 /// snake_case variant name) the engine must reject it with.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CommandEntry {
     /// The command (serde `Command` names; the `expected_error`
     /// key is not part of it).
@@ -520,6 +529,7 @@ fn scoring_fixtures_load_and_match_the_public_api() {
 /// `meta.json`: the table rules, the prevailing wind, the dealer,
 /// and the optional entering scores.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GameMeta {
     /// The table rules (serde-derived `Ruleset`).
     ruleset: Ruleset,
@@ -536,6 +546,7 @@ struct GameMeta {
 /// command stream, its full event stream, its terminal outcome, and
 /// optional pins on the setup the match issues for the hand.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GameHand {
     /// The hand's command stream (see `CommandEntry`).
     commands: Vec<CommandEntry>,
@@ -556,6 +567,7 @@ struct GameHand {
 /// `final_scores` is the cumulative per-seat score (points) after
 /// the last hand, from a flat table.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GameExpected {
     /// Single-hand: the full event stream (deal through terminal).
     events: Option<Vec<Event>>,
@@ -695,7 +707,6 @@ fn run_game_fixture(fixture: &str, dir: &Path) {
 
     let initial_scores = meta.initial_scores.unwrap_or([Points::new(0); 4]);
     let mut match_ = Match::new(rules, dealer, round_wind, initial_scores);
-    let mut final_scores = initial_scores;
     let hand_entries = expected.hands.as_deref();
     for (hand, (wall, commands)) in walls.iter().zip(hands).enumerate() {
         let label = format!("{fixture}/hand {hand}");
@@ -726,6 +737,17 @@ fn run_game_fixture(fixture: &str, dir: &Path) {
         for entry in commands {
             match entry.expected_error {
                 Some(expected_error) => {
+                    // A rejection must change no state: snapshot the
+                    // four seats' public observations before the
+                    // apply and assert equality after the Err (the
+                    // fuzz twin pins the same property over 170k
+                    // rejected steps).
+                    let before: [Observation; 4] = [
+                        engine.observe(Seat::East),
+                        engine.observe(Seat::South),
+                        engine.observe(Seat::West),
+                        engine.observe(Seat::North),
+                    ];
                     let err = match engine.apply(entry.command) {
                         Ok(_) => panic!(
                             "{label}: command {:?} was accepted, but the fixture pins the rejection {expected_error:?}",
@@ -737,6 +759,17 @@ fn run_game_fixture(fixture: &str, dir: &Path) {
                         error_name(&err),
                         expected_error,
                         "{label}: command {:?} rejected {err:?}, but the fixture pins {expected_error:?}",
+                        entry.command,
+                    );
+                    let after: [Observation; 4] = [
+                        engine.observe(Seat::East),
+                        engine.observe(Seat::South),
+                        engine.observe(Seat::West),
+                        engine.observe(Seat::North),
+                    ];
+                    assert_eq!(
+                        before, after,
+                        "{label}: the rejected command {:?} changed observable state",
                         entry.command,
                     );
                 }
@@ -772,26 +805,18 @@ fn run_game_fixture(fixture: &str, dir: &Path) {
         );
 
         // The match layer applies exactly the terminal's transfers
-        // (a win) or penalty (a false win); the driver accumulates
-        // the same amounts for the final-score check (a draw moves
-        // nothing). `record` then books the hand (dealer/wind per
-        // FR-M2/FR-M3).
-        let delta = match terminal {
-            Outcome::Win { transfers, .. } => *transfers,
-            Outcome::FalseWin { penalty, .. } => *penalty,
-            Outcome::Draw => [Points::new(0); 4],
-        };
-        for (seat, amount) in delta.iter().enumerate() {
-            final_scores[seat] += *amount;
-        }
+        // (a win) or penalty (a false win) and books the hand
+        // (dealer/wind per FR-M2/FR-M3); the final-score check
+        // below reads the match layer's own `scores` — no shadow
+        // accumulation in the driver.
         match_.record(terminal);
     }
     assert_eq!(
-        final_scores,
+        match_.scores,
         expected.final_scores,
-        "{fixture}: final scores — expected {:?}, got {:?}",
+        "{fixture}: final scores (the match layer's own bookkeeping) — expected {:?}, got {:?}",
         expected.final_scores.map(Points::to_json),
-        final_scores.map(Points::to_json),
+        match_.scores.map(Points::to_json),
     );
     if let Some(game_over) = expected.game_over {
         assert_eq!(

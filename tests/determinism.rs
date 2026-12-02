@@ -55,6 +55,7 @@ const FIXTURES: [&str; 3] = ["four-fan-tsumo", "no-claim-exhaustion", "full-game
 /// harness (`initial_scores` is the entering per-seat score in
 /// points; a flat table of zeros when absent).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GameMeta {
     /// The table rules (serde-derived `Ruleset`, validated).
     ruleset: Ruleset,
@@ -71,6 +72,7 @@ struct GameMeta {
 /// carrying an `expected_error` pin. The three determinism fixtures
 /// carry none (asserted in [`commands_of`]).
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CommandEntry {
     /// The command (serde `Command` names; the `expected_error` key
     /// is not part of it).
@@ -84,18 +86,51 @@ struct CommandEntry {
 /// command stream (the driver only reads the commands — the events
 /// and terminal pins stay with the harness).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct HandStream {
     /// The hand's command stream (see `CommandEntry`).
     commands: Vec<CommandEntry>,
+    /// The dealer pin (fixture short name) — declared so
+    /// `deny_unknown_fields` accepts the multi-hand format; the
+    /// harness owns the assertion, this driver ignores it.
+    #[allow(dead_code)]
+    dealer: Option<String>,
+    /// The prevailing-wind pin (fixture short name) — declared for
+    /// the same reason; the harness owns the assertion.
+    #[allow(dead_code)]
+    wind: Option<String>,
+    /// The hand's full event stream — declared for the same reason;
+    /// the harness owns the assertion.
+    #[allow(dead_code)]
+    events: Vec<Event>,
+    /// The hand's terminal outcome — declared for the same reason;
+    /// the harness owns the assertion.
+    #[allow(dead_code)]
+    terminal: Outcome,
 }
 
 /// `expected.json` (the subset this driver reads): the multi-hand
 /// form. A single-hand fixture has no `hands` and its command stream
-/// is the separate `commands.json`.
+/// is the separate `commands.json`. The remaining fields are declared
+/// (unused) so `deny_unknown_fields` still rejects a typo anywhere in
+/// the file — the harness is the authority on those pins.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GameExpected {
     /// Multi-hand: the per-hand command streams (one entry per hand).
     hands: Option<Vec<HandStream>>,
+    /// Single-hand: the full event stream (the harness owns this pin).
+    #[allow(dead_code)]
+    events: Option<Vec<Event>>,
+    /// Single-hand: the terminal outcome (the harness owns this pin).
+    #[allow(dead_code)]
+    terminal: Option<Outcome>,
+    /// The cumulative per-seat score (the harness owns this pin).
+    #[allow(dead_code)]
+    final_scores: [Points; 4],
+    /// The match's termination state (the harness owns this pin).
+    #[allow(dead_code)]
+    game_over: Option<bool>,
 }
 
 /// A loaded fixture: everything one run needs.
