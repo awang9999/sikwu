@@ -1662,3 +1662,37 @@ APPROVED (domain after 3 nitpicks, principal after 5), all eight
 nitpicks closed (`ea74c39`, `0c7f380`). Remaining open work in the
 project: T4.4.1 (optional per-kind kong-provenance housekeeping) and
 T6.3.1 (nightly-only fuzz run) — both non-blocking.
+
+## 2026-12-02 — REPL example landed (user request, outside the epic loop)
+
+Direct user request: an interactive terminal interface where the user
+plays one seat against three legal-command-random AIs, with board +
+hand rendered each turn and the engine's `legal_commands` API driving
+the move list.
+
+- New file: `examples/repl.rs` (no `src/` changes — a pure client of
+  the public API).
+- Modes:
+  - interactive (default): you + three AIs, per-move prompts with a
+    numbered legal-move list and free-form input (`d 5m`, `tsumo`,
+    `win`, `pung`, `chow 6d 7d 8d`, `kong c|a|o <tile>`, `pass`,
+    `board`, `help`, `q`).
+  - `--auto`: four AIs, a full match, deterministic per seed.
+  - `--seat E|S|W|N` (or e/south/west/north/1-4), `--seed <u64>`
+    (default 0xC0FFEE, the sim's default).
+- The match runs with `dealer_stays_on_draw: false` — the setting the
+  demo's match scenario and the full-game fixture pin — because with
+  the FR-R1 default (`true`) a match against random AIs (which draw
+  most hands) keeps the dealer and runs thousands of hands (verified:
+  9503 hands, all four winds, correct FR-M2/FR-M3 bookkeeping
+  throughout). `--stay` restores the FR-R1 default.
+- Verified:
+  - `--auto` plays a full 16-hand match; dealer/wind progression is
+    textbook (E→S→W→N per wind, wind advances after the 4th distinct
+    dealer).
+  - same seed → byte-identical match; different seeds differ.
+  - scripted interactive session: board rendering, numbered moves,
+    chow-claim offer, discard-only claimed turn, between-hands prompt,
+    mid-hand quit — all correct.
+  - full bar: 327 tests debug + release, clippy 0, fmt clean, doc 0.
+- README quickstart + "where to look" updated.
