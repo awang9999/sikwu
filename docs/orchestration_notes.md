@@ -1696,3 +1696,20 @@ the move list.
     mid-hand quit — all correct.
   - full bar: 327 tests debug + release, clippy 0, fmt clean, doc 0.
 - README quickstart + "where to look" updated.
+
+## 2026-12-02 — REPL UI polish (user feedback on the new example)
+
+Two fixes to `examples/repl.rs` from playing it:
+1. The in-turn note said "discard one of your 14 tiles" even when
+   melds had reduced the hand — it now uses the real count from the
+   observation ("discard one of your 8 tiles" with two melds).
+2. The freshly drawn tile is now shown set apart from the sorted
+   hand — `your hand (11): 4d 9d 1s ... S W  |  8d (just drew)` — the
+   way a physical table shows it. The public `Drew` event is
+   tile-less by design (§11 privacy), so the REPL diffs the human's
+   own observation across each applied step: a step adds at most one
+   tile kind to one seat's hand (head/tail draw, flower replacement,
+   kong replacement), and on a claim turn it adds none (the claimed
+   tile goes to the face-up meld, which is already shown). The
+   annotation renders only while the human holds the turn and resets
+   at each hand boundary.
