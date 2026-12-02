@@ -1,0 +1,30 @@
+{
+  "dealer": "E",
+  "initial_scores": [
+    100.0,
+    -50.0,
+    25.0,
+    -75.0
+  ],
+  "round_wind": "E",
+  "ruleset": {
+    "base_points_3_fan": 8,
+    "boat_rule": true,
+    "claim_dealers_first_discard": true,
+    "concealed_kong_breaks_concealed_hand": false,
+    "dead_wall": 14,
+    "dealer_stays_on_draw": false,
+    "false_win_penalty": "pay_cap_to_all",
+    "fan_cap": 13,
+    "liability": [
+      "great_dragons",
+      "twelve_tile"
+    ],
+    "min_fan": 3,
+    "multiple_winners": true,
+    "orphans_may_rob_concealed_kong": true,
+    "ron_payer": "discarder_all",
+    "seven_pairs": true,
+    "spicy": "full"
+  }
+}

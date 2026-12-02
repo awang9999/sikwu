@@ -43,9 +43,11 @@
 //!
 //! `testdata/game/<name>/` — game fixtures (T6.1.2): a full hand or
 //! match replayed through the engine and asserted byte-for-value.
-//! - `meta.json` — `{ruleset, round_wind, dealer}` (the ruleset is
-//!   serde-derived and validated; winds and the dealer use the
-//!   fixture short names `"E"`/`"S"`/`"W"`/`"N"`).
+//! - `meta.json` — `{ruleset, round_wind, dealer}`, plus an optional
+//!   `initial_scores` (the entering per-seat scores in points, a
+//!   flat table of zeros when absent) used as the match's starting
+//!   scores. (The ruleset is serde-derived and validated; winds and
+//!   the dealer use the fixture short names `"E"`/`"S"`/`"W"`/`"N"`.)
 //! - `wall.json` — 144 tile **names** (pinned `TileKind` names). A
 //!   single-hand fixture is a flat array; a multi-hand fixture is an
 //!   array of one 144-name wall per hand. The fixture names kinds,
@@ -62,8 +64,14 @@
 //!   command streams in `expected.json`'s `hands`.
 //! - `expected.json` — single-hand: `{events, terminal,
 //!   final_scores}`; multi-hand: `{hands: [{commands, events,
-//!   terminal}, ...], final_scores}`. `events` is the full stream
-//!   (deal through terminal) in the stable serde event form, compared
+//!   terminal, ...}, ...], final_scores}`. Each multi-hand entry may
+//!   pin the setup the match issues for the hand — `dealer` and
+//!   `wind` (fixture short names, asserted against
+//!   `Match::next_setup`'s result) — and a multi-hand fixture may
+//!   carry a top-level `game_over` (bool) pinning the match's
+//!   termination state after the last hand (FR-M3). `events` is the
+//!   full stream (deal through terminal) in the stable serde event
+//!   form, compared
 //!   as values in order; `final_scores` is the cumulative per-seat
 //!   score (points) after the last hand from a flat table — the
 //!   driver accumulates exactly the match layer's amounts (the
@@ -509,7 +517,8 @@ fn scoring_fixtures_load_and_match_the_public_api() {
 // testdata/game/<name>/ — the game fixtures (T6.1.2)
 // -------------------------------------------------------------------
 
-/// `meta.json`: the table rules, the prevailing wind, and the dealer.
+/// `meta.json`: the table rules, the prevailing wind, the dealer,
+/// and the optional entering scores.
 #[derive(Deserialize)]
 struct GameMeta {
     /// The table rules (serde-derived `Ruleset`).
@@ -518,10 +527,14 @@ struct GameMeta {
     round_wind: String,
     /// The dealer (fixture short name).
     dealer: String,
+    /// The entering per-seat scores (points, index 0 = East).
+    /// Optional — a flat table of zeros when absent.
+    initial_scores: Option<[Points; 4]>,
 }
 
 /// One `hands[]` entry of a multi-hand `expected.json`: the hand's
-/// command stream, its full event stream, and its terminal outcome.
+/// command stream, its full event stream, its terminal outcome, and
+/// optional pins on the setup the match issues for the hand.
 #[derive(Deserialize)]
 struct GameHand {
     /// The hand's command stream (see `CommandEntry`).
@@ -530,6 +543,12 @@ struct GameHand {
     events: Vec<Event>,
     /// The hand's terminal outcome.
     terminal: Outcome,
+    /// The dealer pin (fixture short name), asserted against the
+    /// setup `next_setup` issues. Absent = no pin.
+    dealer: Option<String>,
+    /// The prevailing-wind pin (fixture short name), asserted
+    /// against the setup `next_setup` issues. Absent = no pin.
+    wind: Option<String>,
 }
 
 /// `expected.json`: single-hand (`events` + `terminal`, the command
@@ -546,6 +565,9 @@ struct GameExpected {
     final_scores: [Points; 4],
     /// Multi-hand: the per-hand streams (one entry per hand).
     hands: Option<Vec<GameHand>>,
+    /// The match's termination state after the last hand (FR-M3,
+    /// `Match::game_over`). Absent = no pin.
+    game_over: Option<bool>,
 }
 
 /// `wall.json` to one wall per hand: a flat `[name × 144]` is a
@@ -671,11 +693,34 @@ fn run_game_fixture(fixture: &str, dir: &Path) {
         }
     };
 
-    let mut match_ = Match::new(rules, dealer, round_wind, [Points::new(0); 4]);
-    let mut final_scores = [Points::new(0); 4];
+    let initial_scores = meta.initial_scores.unwrap_or([Points::new(0); 4]);
+    let mut match_ = Match::new(rules, dealer, round_wind, initial_scores);
+    let mut final_scores = initial_scores;
+    let hand_entries = expected.hands.as_deref();
     for (hand, (wall, commands)) in walls.iter().zip(hands).enumerate() {
         let label = format!("{fixture}/hand {hand}");
         let setup = match_.next_setup(wall_of(&label, wall));
+        // Optional per-hand pins (multi-hand fixtures): the setup
+        // `next_setup` issues must match the pinned dealer and wind
+        // (FR-M2/FR-M3 bookkeeping, hand by hand).
+        if let Some(entry) = hand_entries.map(|entries| &entries[hand]) {
+            if let Some(name) = &entry.dealer {
+                assert_eq!(
+                    setup.dealer,
+                    seat_of(&label, name),
+                    "{label}: dealer pin — expected {name:?}, got {:?}",
+                    setup.dealer
+                );
+            }
+            if let Some(name) = &entry.wind {
+                assert_eq!(
+                    setup.round_wind,
+                    wind_of(&label, name),
+                    "{label}: wind pin — expected {name:?}, got {:?}",
+                    setup.round_wind
+                );
+            }
+        }
         let (mut engine, mut events) =
             Engine::begin_hand(setup).unwrap_or_else(|e| panic!("{label}: {e}"));
         for entry in commands {
@@ -748,6 +793,14 @@ fn run_game_fixture(fixture: &str, dir: &Path) {
         expected.final_scores.map(Points::to_json),
         final_scores.map(Points::to_json),
     );
+    if let Some(game_over) = expected.game_over {
+        assert_eq!(
+            match_.game_over(),
+            game_over,
+            "{fixture}: game_over (FR-M3) — expected {game_over}, got {}",
+            match_.game_over()
+        );
+    }
 }
 
 /// Every `testdata/game/<name>/` fixture replays through the engine
