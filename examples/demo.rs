@@ -1146,10 +1146,14 @@ fn main() {
     scenario_tenpai();
 
     section("Explore on your own");
-    println!("  cargo test                        # 297 unit + 23 integration tests");
+    println!("  cargo test                        # 299 unit + 27 integration + 1 doc test");
     println!("  cargo test claim -- --nocapture   # the ron / pung / chow / kong claim tests");
     println!("  cargo test rob -- --nocapture     # the robbing-the-kong tests");
     println!("  cargo test tsumo -- --nocapture   # the win / false-win acceptance tests");
     println!("  cargo test flower -- --nocapture  # the flower-pass tests");
+    println!("  cargo test tenpai -- --nocapture  # the tenpai / legal_commands query tests");
+    println!("  cargo test --test fixture_harness # the golden JSON fixtures (scoring + game)");
+    println!("  cargo test --test determinism     # the byte-identical event-stream pins (NFR-1)");
+    println!("  cargo run --example sim           # 1000 random games, legal-command AI (NFR-5)");
     println!("  cargo run --example demo          # this walkthrough");
 }
