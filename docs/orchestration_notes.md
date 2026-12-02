@@ -1462,3 +1462,61 @@ fmt clean; demo runs; fuzz/ `cargo check` clean.
 
 D — final docs/sweep (T6.2.2), then domain + principal review over
 Epic 6.
+
+## 2026-12-02 — D landed (4ad465b): final docs/sweep — EPIC 6 IMPLEMENTATION COMPLETE
+
+**T6.2.2 complete.** 5 files (+241/−20): README.md, docs/project_context.md,
+docs/requirements.md, src/lib.rs (crate doc + doctest), src/state.rs
+(2 new trip tests + module-doc list entry). No behavior changes.
+
+### Invariant audit (FR-E2) — two gaps found, closed
+
+The Conventions invariants all mapped to pre-existing trip tests
+(conservation, hand size, wall pointers, phase/draw, draw/turn, claims,
+rob-kong). The audit found TWO flag invariants with no trip test;
+added (trip + healthy-direction each):
+- `last_discard_flag_trips_with_a_live_wall` (FR-K6; healthy direction
+  is the real AC-1 exhaustion state, 77 draws consumed)
+- `first_dealer_discard_flag_trips_with_an_empty_dealer_river`
+  (FR-V4; healthy direction is the actual post-discard state)
+
+### Pedantic decision (recorded in project_context.md, FINAL)
+
+`cargo clippy --all-targets -- -W clippy::pedantic` → **373 warnings**
+(matching the orchestrator's pre-measurement). Decision: **not
+applied** — not zero-cost (116 missing-backticks, 46
+assert-is_empty, 37 must_use, doc Errors/Panics sections, infallible
+casts; some touch the frozen review-approved public API). Lint bar
+stays pinned: warn(missing_docs, all, perf, style, correctness) +
+deny(unsafe_code), marked FINAL (T6.2.2).
+
+### Crate-doc mini-game doctest
+
+`src/lib.rs` now walks the committed `testdata/game/three-fan-tsumo/`
+fixture end-to-end through the public API (serde_json reads the JSON,
+first-appearance copy-assignment builds the wall, begin_hand + the
+command stream, asserts the East 4-fan tsumo and [24, -8, -8, -8]
+transfers). 66-line code block. `cargo test --doc` green.
+
+### Traceability + README
+
+§8 gained the missing NFR-5 (E6/T6.2.1 sim), NFR-7 (E3 observe +
+E4 claim/kong observations + E6/T6.1.1 wire privacy pin), NFR-8
+(final form E6/T6.2.2) rows; NFR-6 row updated to reflect the final
+pin. README rewritten (34 lines): overview, quickstart, pointers to
+docs/sim/fuzz/fixtures.
+
+### Bar (independently re-run)
+
+327 tests debug AND release (299 unit + 27 integration + 1 doctest);
+doctest green; clippy 0; forced doc 0; fmt clean; demo runs.
+
+Orchestrator follow-up: refreshed the demo "Explore on your own"
+footer (stale 297/23 counts → 299/27/1 + pointers to tenpai,
+fixture_harness, determinism, sim) — the subagent correctly left it
+alone under its no-src-changes constraint.
+
+### Next
+
+Epic 6 review: domain expert over the full range, then principal.
+Max 2 cycles each.
