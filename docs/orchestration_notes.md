@@ -1334,3 +1334,54 @@ fresh engines and compare serialized event streams byte-for-byte, plus
 `examples/sim.rs` (1000 seeded random games, invariant checks —
 manual/NFR-5, not CI). C2 is fuzz (T6.2.1 part 2); D is the final
 docs/sweep (T6.2.2); then domain + principal review over Epic 6.
+
+## 2026-12-02 — C1 landed (bdeb893): determinism pins + seeded sim
+
+**T6.2.1 part 1 complete.** Two new files (710 insertions), no
+src/docs/justfile changes, no new dependencies.
+
+### tests/determinism.rs (NFR-1 / AC-9)
+
+A compact driver for the harness's game-fixture format (fresh
+`Match` + fresh `Engine` per run; asserts no `expected_error` entry —
+none of the three fixtures has one). One `#[test]` re-runs
+three-fan-tsumo, no-claim-exhaustion, and full-game-match twice each
+and asserts the `serde_json::to_vec` event streams are
+**byte-identical**, plus per-hand terminal and final-score agreement:
+
+```
+three-fan-tsumo:       1 hand(s),   11 events,     746 bytes — byte-identical; terminals [win]
+no-claim-exhaustion:   1 hand(s),  157 events,    7710 bytes — byte-identical; terminals [draw]
+full-game-match:      17 hand(s), 2523 events, 124122 bytes — byte-identical; terminals [win, draw×16]
+```
+
+(full-game-match final scores match its committed expected.json.)
+
+### examples/sim.rs (manual NFR-5, not in the CI bar)
+
+1000 seeded random games: inline SplitMix64 (seed = optional CLI u64,
+default 0xC0FFEE), Fisher–Yates walls, random dealer/wind, random
+ruleset booleans + ron_payer (stake/cap/spicy/penalty at defaults;
+`validate()` asserted), legal-command-random AI. Every apply must be
+Ok (F1 contract — an Err panics "F1 violation"); per-step
+terminal-phase check; zero-sum transfer checks at Win (and FalseWin)
+terminals; FR-E2 invariants fire automatically in debug builds.
+Default seed: 1000/1000 draws, 178,108 events, 98,150 commands,
+checksum 0x2b7bc — **byte-identical stdout across repeated runs**;
+seed 1 → 1 win, seed 2 → 3 wins (the Win path is exercised). Release:
+0.1s for 1000 games (debug ~1.1s).
+
+### Bar (independently re-run)
+
+323 tests debug AND release (was 322 + the new determinism test);
+clippy 0; doc 0; fmt clean; demo runs; determinism test green; sim
+same-seed re-run diff clean.
+
+### Next
+
+C2 — fuzz (T6.2.1 part 2): `fuzz/fuzz_targets/fuzz_commands.rs`
+(cargo-fuzz, dev-only) + the seeded twin `tests/fuzz_seeded.rs`
+(10k iterations, no nightly): random wall, ≤500 steps, per step a
+random seat + command — 80% from `legal_commands`, 20% random
+garbage — assert no panic, `Err` ⇒ state unchanged (snapshot),
+`Ok` ⇒ debug invariants held.
