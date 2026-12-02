@@ -7,12 +7,13 @@ project and the domain; open items are marked **DECISION**.
 
 - An open-source **Mahjong engine**, implemented in **Rust**.
 - MIT-licensed. Copyright (c) 2026 Alexander Wang.
-- **Current state: pre-implementation.** The repo holds the initial commit
-  only (README, LICENSE, Cargo-style `.gitignore`). No code, no crate yet.
-  Design documents: [`docs/architecture.md`](architecture.md) (high-level
+- **Current state: Epic 6 (final) complete.** All six epics are
+  implemented and the verification bar is green end to end. Design
+  documents: [`docs/architecture.md`](architecture.md) (high-level
   design), [`docs/requirements.md`](requirements.md) (FR-*/NFR-* with
-  acceptance criteria AC-1–AC-10), [`docs/tasks.md`](tasks.md) (epics →
-  stories → tasks, ready for the agentic loop).
+  acceptance criteria AC-1–AC-10 and the §8 traceability table),
+  [`docs/tasks.md`](tasks.md) (epics → stories → tasks, with per-task
+  status notes).
 
 ## Toolchain
 
@@ -20,9 +21,16 @@ project and the domain; open items are marked **DECISION**.
 - Verification bar (every task): `cargo build`, `cargo test`,
   `cargo clippy --all-targets` (zero warnings), `cargo fmt --check`, and
   `cargo doc --no-deps` clean.
-- Lint strictness — pinned in `src/lib.rs` (T0.1.1):
-  `#![warn(missing_docs, clippy::all, clippy::perf, clippy::style,
-  clippy::correctness)]` plus `#![deny(unsafe_code)]`.
+- Lint strictness — **FINAL (T6.2.2)**: exactly what `src/lib.rs`
+  carries — `#![warn(missing_docs, clippy::all, clippy::perf,
+  clippy::style, clippy::correctness)]` plus `#![deny(unsafe_code)]`.
+  **Pedantic decision (recorded at T6.2.2):** `clippy::pedantic` was
+  evaluated on the finished crate —
+  `cargo clippy --all-targets -- -W clippy::pedantic` reports 373
+  warnings. Decision: **not applied** — the warnings are not
+  zero-cost (they are stylistic and touch the public-API surface, which
+  is frozen and review-approved), and the spec allows pedantic only if
+  zero-cost. The lint bar stays as pinned above.
 
 ## Domain glossary (general Mahjong, not project decisions)
 

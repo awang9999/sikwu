@@ -433,6 +433,9 @@ test or fixture in `testdata/`):
 | FR-R1 (ruleset) | E1 / T1.3.3 + E2/E4 tasks (fields as used) |
 | FR-E1–E2 (errors & invariants) | across E3–E4 tasks; final sweep E6 / T6.2.2 |
 | NFR-1/2 + AC-9 (determinism, replay, fuzz) | E6 / T6.2.1 |
-| NFR-4 (serde) | E6 / T6.1.1 |
 | NFR-3 (fixtures) | E2–E5 fixtures + E6 / T6.1.2 |
-| NFR-6 (quality bar) | E0 / T0.1.1, pinned final in E6 / T6.2.2 |
+| NFR-4 (serde) | E6 / T6.1.1 |
+| NFR-5 (performance, soft target) | E6 / T6.2.1 (the sim, `examples/sim.rs`) |
+| NFR-6 (quality bar) | E0 / T0.1.1; final pin in E6 / T6.2.2 |
+| NFR-7 (information hiding) | E3 / T3.2.1 (the `observe` surface); E4 / T4.1.1–T4.2.1 (claim/kong observations); E6 / T6.1.1 (the wire privacy pin) |
+| NFR-8 (documentation) | across epics (module docs as tasks land); final form E6 / T6.2.2 (crate-doc mini-game doctest, README quickstart, invariant audit) |

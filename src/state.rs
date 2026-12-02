@@ -76,10 +76,17 @@
 //!
 //! Each invariant has a unit test that trips it on a crafted corrupt
 //! state (FR-E2; the `tests` module: `conservation_trips_when_a_tile_vanishes`,
-//! `a_second_seat_with_14_tiles_trips_hand_sizes`,
+//! `a_second_seat_with_14_tiles_trips_hand_sizes` — which is also the
+//! single-in-turn trip (the second seat's 14th tile is the violation),
 //! `wall_pointer_corruption_trips`, `deal_turn_with_a_recorded_draw_trips`,
 //! `head_tail_turn_without_its_draw_trips`,
-//! `claims_corruption_trips`, `rob_kong_corruption_trips`).
+//! `last_discard_flag_trips_with_a_live_wall`,
+//! `first_dealer_discard_flag_trips_with_an_empty_dealer_river`,
+//! `claims_corruption_trips`, `rob_kong_corruption_trips`;
+//! the added-kong pending-tile direction is pinned inside
+//! `added_kong_pending_tile_is_bookkept_while_the_rob_phase_is_open`),
+//! and the sim (`examples/sim.rs`, T6.2.1) re-checks them on every
+//! transition of 1000 random games.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -889,6 +896,89 @@ mod tests {
             !state
                 .invariant_violations()
                 .contains(&InvariantViolation::HeadTailDrawConsistency)
+        );
+    }
+
+    /// FR-E2 trip test: the final-discard flag (FR-K6) —
+    /// `pending_last_discard` set while the live wall is not empty
+    /// trips; with the live wall empty (the head at the live/dead
+    /// boundary) the flag is exactly what the last-discard state
+    /// records, so the same corruption is healthy.
+    #[test]
+    fn last_discard_flag_trips_with_a_live_wall() {
+        let mut state = valid_state();
+        state.pending_last_discard = true;
+        assert_eq!(
+            state.invariant_violations(),
+            vec![InvariantViolation::LastDiscardFlag]
+        );
+
+        // The flag is legitimate exactly when the live wall is empty:
+        // the exhaustion state (AC-1) — 77 head draws consumed into
+        // the rivers (each seat discards what it draws), 78 discards
+        // total, the terminal draw.
+        let all = TileId::all();
+        for k in 0..78 {
+            let seat = Seat::from_index(k % 4).expect("a valid seat");
+            let drawn = if k > 0 { Some(all[52 + k]) } else { None };
+            if let Some(tile) = drawn {
+                state.players[seat.index()]
+                    .hand
+                    .add(tile.kind())
+                    .expect("a non-flower is accepted");
+            }
+            let discarded = drawn.unwrap_or(TileId(0));
+            state.players[seat.index()]
+                .hand
+                .remove(discarded.kind())
+                .expect("the seat holds the discard");
+            state.discards[seat.index()].push(discarded);
+        }
+        state.wall.head = 130;
+        state.last_draw = Some((Seat::South, TurnSource::Head));
+        state.phase = Phase::Terminal(Outcome::Draw);
+        assert!(
+            state.invariant_violations().is_empty(),
+            "the flag with an empty live wall must be healthy: {:?}",
+            state.invariant_violations()
+        );
+    }
+
+    /// FR-E2 trip test: the first-dealer-discard flag (FR-V4) —
+    /// `first_dealer_discard_seen` set while the dealer's river is
+    /// empty trips; the post-discard state the flag records (the
+    /// dealer's tile in his river, the next seat in turn on the
+    /// recorded draw) is healthy.
+    #[test]
+    fn first_dealer_discard_flag_trips_with_an_empty_dealer_river() {
+        let mut state = valid_state();
+        state.first_dealer_discard_seen = true;
+        assert_eq!(
+            state.invariant_violations(),
+            vec![InvariantViolation::FirstDealerDiscardFlag]
+        );
+
+        // The state the flag records: East's 1d is in his river, and
+        // South drew the head tile (position 53 of the labeled wall)
+        // and holds the turn on it.
+        let kind = east_kind();
+        state.players[0].hand.remove(kind).expect("East holds 1d");
+        state.discards[Seat::East.index()].push(GameState::river_tile_id(&[], kind));
+        state.players[1]
+            .hand
+            .add(TileId(53).kind())
+            .expect("a non-flower is accepted");
+        state.wall.head += 1;
+        state.last_draw = Some((Seat::South, TurnSource::Head));
+        state.phase = Phase::InTurn {
+            seat: Seat::South,
+            source: TurnSource::Head,
+        };
+        state.dealer_discards = 1;
+        assert!(
+            state.invariant_violations().is_empty(),
+            "the state the flag records must be healthy: {:?}",
+            state.invariant_violations()
         );
     }
 
