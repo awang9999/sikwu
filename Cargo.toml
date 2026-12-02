@@ -18,6 +18,10 @@ serde = { version = "1", features = ["derive"], optional = true }
 # Test-only: the round-trip / byte-stability pins and the fixture
 # harness (A2) serialize to JSON; the library never does.
 serde_json = "1"
+# Test-only: the seeded fuzz twin (T6.2.1 part 2,
+# tests/fuzz_seeded.rs) needs a deterministic RNG — the dev-only
+# allow-list (NFR-6).
+rand = "0.9"
 
 [features]
 default = ["serde"]

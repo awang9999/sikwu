@@ -1,0 +1,29 @@
+# The fuzz crate (Epic 6, T6.2.1 part 2 — NFR-1 / AC-9).
+#
+# The canonical cargo-fuzz layout, hand-written: a separate package
+# (the root crate is not a workspace, so this directory is its own
+# workspace root and is never touched by the root's cargo commands).
+# The `[[bin]]` is declared the same way `cargo fuzz add` declares
+# targets, so `cargo check` on the stable toolchain type-checks the
+# target (it cannot link a fuzzer binary on stable — that needs
+# nightly + cargo-fuzz; see README.md).
+[package]
+name = "sikwu-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# NFR-6 dev-only allow-list: the fuzzing harness.
+libfuzzer-sys = "0.4"
+sikwu = { path = ".." }
+
+[[bin]]
+name = "fuzz_commands"
+path = "fuzz_targets/fuzz_commands.rs"
+test = false
+doc = false
+bench = false
