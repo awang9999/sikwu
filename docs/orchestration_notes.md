@@ -1385,3 +1385,80 @@ C2 — fuzz (T6.2.1 part 2): `fuzz/fuzz_targets/fuzz_commands.rs`
 random seat + command — 80% from `legal_commands`, 20% random
 garbage — assert no panic, `Err` ⇒ state unchanged (snapshot),
 `Ok` ⇒ debug invariants held.
+
+## 2026-12-02 — C2 landed (166dff7): command-stream fuzzing
+
+**T6.2.1 part 2 complete.** 8 files (+1057), no src/docs/justfile
+changes. `rand = "0.9"` added to [dev-dependencies] (NFR-6 explicitly
+allows `rand` and `cargo-fuzz` as dev-only).
+
+### fuzz/ — the cargo-fuzz target (canonical layout, hand-written)
+
+`sikwu-fuzz` 0.0.0 crate (the root is not a workspace — fuzz/ is
+never touched by root cargo commands): `libfuzzer-sys = "0.4"` +
+`sikwu = { path = ".." }`, `[[bin]]` + `[package.metadata]
+cargo-fuzz = true` per current cargo-fuzz templates, `fuzz/Cargo.lock`
+tracked, `.gitignore /target`. The target maps input bytes → u64 seed
+(first 8 LE, zero-padded) → one full game with the same step loop as
+the twin (documented in both files: the fuzz crate can't share test
+code), driven by an inline SplitMix64 (no `rand` dep in the fuzz
+crate). Assertions: no panic; Err ⇒ 4-seat `[Observation;4]` snapshot
+unchanged; legal-step Err ⇒ F1 panic; Win/FalseWin transfers zero-sum.
+**`cargo check` on stable (rustc 1.99): PASS, 0 warnings.** The
+subagent also executed the exact target logic on 9 seeds (incl. 0,
+u64::MAX) through a scratch harness — no panics (scratch deleted).
+
+### tests/fuzz_seeded.rs — the stable CI-bar twin
+
+10,000 deterministic games (campaign seed 0xE6C2_2026_1202_0002,
+per-game `StdRng::seed_from_u64` from a documented derivation):
+random wall/ruleset (the sim's randomization)/dealer/wind, ≤500
+steps, 80% `legal_commands` / 20% garbage (random variant + random
+kinds/seat). Summary — **byte-identical across runs and across
+debug/release** (verified by the orchestrator; only the harness
+timing line differs):
+
+```
+games = 10000
+total steps = 892845 (legal = 714251, garbage = 178594, of which accepted = 7485)
+rejections: wrong_phase = 108179, not_your_turn = 41421, invalid_tile = 7569,
+            claim_unavailable = 13940, below_minimum_faan = 0, boat_rule_blocked = 0,
+            hand_not_complete = 0, other = 0
+terminals: win = 8, false_win = 4962, draw = 5030, truncated = 0
+no panics; 171109 state-unchanged checks passed
+```
+
+11.8s debug / 1.2s release. The garbage Tsumo commands hit the
+FalseWin penalty path in 4,962 games (zero-sum check fired 4,970
+times across Win + FalseWin) — coverage the C1 sim (legal-only)
+never reached. `below_minimum_faan = 0` is expected: the variant is
+reserved (Epic 4 N2 — no path constructs it; below-minimum rons are
+`ClaimUnavailable`, below-minimum tsumos are FalseWin).
+
+### Pending acceptance (honest — not faked)
+
+This environment has no nightly toolchain and no cargo-fuzz (Arch
+distro rust, no rustup), so the T6.2.1 item "the cargo-fuzz target
+builds and runs ≥1 minute without findings — record the run" is
+PENDING. Commands when a nightly is available (also in
+fuzz/README.md):
+
+```
+rustup toolchain install nightly
+cargo +nightly install cargo-fuzz
+cd fuzz
+cargo +nightly fuzz build
+cargo +nightly fuzz run fuzz_commands -max_total_time=60
+```
+
+The seeded twin is the executable AC-9 gate for now.
+
+### Bar (independently re-run)
+
+324 tests debug AND release (was 323 + fuzz_seeded); clippy 0; doc 0;
+fmt clean; demo runs; fuzz/ `cargo check` clean.
+
+### Next
+
+D — final docs/sweep (T6.2.2), then domain + principal review over
+Epic 6.
