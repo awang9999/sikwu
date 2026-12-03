@@ -1823,3 +1823,56 @@ sim checksum is unchanged.
 
 Polish: claim-flash highlight, a scrolling event log, tenpai readout,
 wall progress bar. None of it touches engine state — all client-side.
+
+## REPL stage 2b — size-aware TUI (2026-07-21)
+
+User-reported: the TUI formatted/sized wrong — lines wrapped or began
+in unexpected places because the layout was fixed-width (74/72 cells)
+regardless of the real terminal. Fixed, all client-side:
+
+- **Sizing.** `crossterm::terminal::size()` at TUI entry;
+  `Event::Resize` updates `Repl.term_w/term_h` and the loop redraws,
+  so the frame re-lays out live as the window changes.
+- **Cell math (`tiles.rs`).** `is_wide()` (CJK + mahjong block + emoji
+  ranges = 2 cells), `cells()` (ANSI-aware display width), and a
+  word-aware `wrap_cells()` — wraps at spaces, hard-splits a word that
+  alone exceeds the line, keeps the first line's own leading indent,
+  and prefixes continuation lines with the indent. Unit tests pin the
+  behavior.
+- **Frames.** Header, hand, rivers, notes, selector, feed, terminal
+  reveal, help, welcome, closing, and the resize notice all wrap to
+  the window width; separator/rule lines are sized to the window; the
+  feed drops to 2 lines on short terminals. A frame that does not fit
+  (width < 44 or too tall) is replaced by a resize notice; it returns
+  when the window grows.
+- **CLI.** A flag missing its value (`--seed` with no argument) now
+  prints usage and exits 2 instead of panicking (the earlier panic
+  surfaced in a pty test).
+- **Off-by-one caught by the harness.** `wrap_cells` originally
+  flushed on `w + ww > width` without counting the joining space, so
+  wrapped lines came out one cell too wide; fixed and re-verified.
+
+### Verification (independently re-run by the orchestrator)
+
+- Full bar green: `cargo build`, `cargo test` (299 + 1 + 2 + 1 + 1 +
+  22 + 1 doctest), `cargo test --release`, `cargo clippy --all-targets`
+  (both with and without `--features repl-ui`, zero warnings),
+  `cargo fmt --check`, forced `cargo doc --no-deps` (zero warnings),
+  `cargo run --example demo`, `cargo run --example sim` (1000 games,
+  zero panics), `cargo test --features repl-ui` (7 groups ok), plain
+  `cargo run --example repl` (feature hint, exit 2),
+  `--auto --seed 7` full 16-hand match to `game_over`.
+- **pty frame checks** (screen-level: every line of the last written
+  frame measured in terminal cells, wide chars counted as 2):
+  80x24, 60x20, 44x24 — board and closing frames fit exactly
+  (max line == window width, frame height <= window height);
+  44x18 — resize notice shown in place of the too-tall frame;
+  live resize 50x15 -> 110x30 mid-match — frame re-lays out to the
+  new size. `--tiles english` at 80x24 fits (hand and selector wrap
+  to 3/2 lines, underbracket under the right entry); at 60x20 the
+  frame is genuinely too tall, so the resize notice shows (correct).
+
+### Follow-up (stage 3, not started)
+
+Polish: claim-flash highlight, a scrolling event log, tenpai readout,
+wall progress bar. None of it touches engine state — all client-side.
