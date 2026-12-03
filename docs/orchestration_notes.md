@@ -1769,3 +1769,57 @@ selectable schemes, `--tiles <emoji|english>` (default `emoji`):
 The CJK scheme is gone (user rejected it). The engine is still
 untouched; the full bar stays green in both configurations and the
 sim checksum is unchanged.
+
+## REPL stage 2 — the alternate-screen TUI (landed)
+
+**Status:** COMPLETE — commit `f24f27c` (2026-12-03).
+
+`examples/repl/` is now split into `main.rs` (CLI parsing + entry),
+`repl.rs` (the shared `Repl` state + line-based `--auto` backend),
+`tiles.rs` (glyph schemes), and the new `tui.rs` (the TUI).
+
+### What landed
+
+- **Alternate screen, full-frame redraws.** `print_frame` clears and
+  rewrites the whole frame top-anchored on every state change; the
+  cursor is hidden; nothing scrolls. `TermGuard` owns raw mode +
+  alternate screen + hidden cursor and restores all of it on drop —
+  including on panic.
+- **The hand row IS the selector.** On the human's turn the
+  underbracketed row is the hand itself (canonical order, the drawn
+  tile bold and moved last — the client-side annotation), followed by
+  the in-turn kongs and `tsumo` when legal. In a claims phase it is
+  the claim options (`[win]`, `[kong …]`, `[pung]`, `[chow …]`,
+  `[pass]`) in engine FR-P2 order. Always exactly `legal_commands`
+  (F1).
+- **Arrow keys + Enter.** ←/→ move the underbracket (the caret is
+  drawn directly beneath the selected entry, even across wrapped
+  lines), ⏎ plays it. A typed command is still accepted as a
+  fallback (⏎ submits; a slip the engine declines is flashed red and
+  the selection stands).
+- **Frames.** Seat choice → welcome → match (board + feed + note +
+  selector + key help) → terminal reveal (winning hands, transfers,
+  false-win penalty) → closing. `h` help at any time; `q`/Esc leave
+  (mid-hand exits note that the engine's state was authoritative).
+- **`--auto` unchanged in behavior** — the line-based full-match mode
+  remains (the TUI needs a human in the loop).
+
+### Verification (independently re-run by the orchestrator)
+
+- `cargo build`, `cargo test` (299 + 1 + 2 + 1 + 1 + 22 + 1 doctest),
+  `cargo test --release` — all green
+- `cargo clippy --all-targets` and `--features repl-ui` — zero warnings
+- `cargo fmt --check`, forced `cargo doc --no-deps` — clean / zero
+  warnings
+- `cargo run --example demo` — runs
+- `cargo test --features repl-ui` — green
+- plain `cargo run --example repl` — feature hint, exit 2
+- pty smoke tests: seat choice → welcome → board (14 tiles, flowers,
+  feed) → selector with underbracket → discard via ⏎ (`you: discards
+  🀟` in the feed) → `q` → closing frame, exit 0; `--auto --seed 7`
+  plays a full 16-hand one-East match to `game_over`.
+
+### Follow-up (stage 3, not started)
+
+Polish: claim-flash highlight, a scrolling event log, tenpai readout,
+wall progress bar. None of it touches engine state — all client-side.
