@@ -1746,3 +1746,26 @@ Stage 1 verification: 327 tests (default, `--features repl-ui`,
 release), clippy clean in both configurations, fmt clean, doc 0
 warnings, demo + sim run (sim checksum unchanged — engine untouched),
 no-feature run prints the feature hint and exits 2.
+
+## 2026-12-02 — REPL TUI Stage 1b — glyph schemes reworked per user feedback
+
+User feedback on the CJK-face rendering: no CJK for bamboo/dots;
+wants pictographs/emoji, or bracketed English labels like
+`[1 char] [2 bamboo] [3 dots]`; char red, bamboo green, dots blue —
+and the *proper mahjong tile coloring if real tiles can render*.
+
+Resolution: the glyph layer (`examples/repl/tiles.rs`) now has two
+selectable schemes, `--tiles <emoji|english>` (default `emoji`):
+- `emoji`: the Unicode Mahjong Tiles block (🀀–🀩) — the actual tile
+  pictures, with the authentic coloring baked into each glyph (🀄 red
+  dragon, 🀋 5 of characters…). Block order pinned in the code
+  (winds/dragons U+1F000–6, chars U+1F007–F, bamboo U+1F010–8,
+  dots U+1F019–21, flowers U+1F022–9).
+- `english`: bracketed labels (`[5 char]`, `[2 bamboo]`, `[3 dots]`,
+  `[east]`, `[red dragon]`, `[spring]`), colored per the request
+  (chars red, bamboo green, dots blue; 中 red / 發 green / 白 dim,
+  winds bold, flowers magenta). Long hands wrap (HAND_LINE_WIDTH 76).
+
+The CJK scheme is gone (user rejected it). The engine is still
+untouched; the full bar stays green in both configurations and the
+sim checksum is unchanged.

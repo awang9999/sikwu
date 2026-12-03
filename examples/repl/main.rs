@@ -21,6 +21,7 @@
 //! cargo run --example repl --features repl-ui -- --seat W     # take the West seat
 //! cargo run --example repl --features repl-ui -- --seed 123   # different walls/AI dice
 //! cargo run --example repl --features repl-ui -- --auto       # four AIs play a full one-East match
+//! cargo run --example repl --features repl-ui -- --tiles english  # bracketed labels instead of the 🀀–🀩 tile pictures
 //! ```
 //!
 //! `--auto` is deterministic: the same seed replays the identical

@@ -1,11 +1,13 @@
-//! The line-based REPL body (stage 1 of the TUI effort): authentic CJK
-//! tile glyphs and suit colors over the stable wire names. Arrow-key
-//! navigation and the fixed table layout land in stage 2 (see `main.rs`
-//! for usage and the `repl-ui` feature note).
+//! The line-based REPL body (stage 1 of the TUI effort): tile glyphs
+//! and colors over the stable wire names — the Unicode mahjong tiles
+//! (`emoji` scheme) or bracketed English labels (`english` scheme),
+//! selectable with `--tiles`. Arrow-key navigation and the fixed table
+//! layout land in stage 2 (see `main.rs` for usage and the `repl-ui`
+//! feature note).
 
 use std::io::{self, BufRead, Write};
 
-use crate::tiles;
+use crate::tiles::{self, Scheme};
 use sikwu::Match;
 use sikwu::command::{Command, KongKind};
 use sikwu::engine::Engine;
@@ -21,6 +23,10 @@ use sikwu::tile::{Honor, TileId, TileKind};
 /// The default seed (the "table dice" when no `--seed` is given —
 /// the sim's default).
 const DEFAULT_SEED: u64 = 0xC0FFEE;
+
+/// The max display width of one rendered hand line (longer hands
+/// wrap — the `English` scheme is wide).
+const HAND_LINE_WIDTH: usize = 76;
 
 // -------------------------------------------------------------------
 // The PRNG (Vigna's SplitMix64) — copied from examples/sim.rs; the
@@ -75,27 +81,27 @@ fn seat_short(seat: Seat) -> &'static str {
     }
 }
 
-/// A run of tile IDs as their CJK faces (`二筒 三筒 …`).
-fn tiles_str(ids: &[TileId]) -> String {
-    tiles::tiles(ids)
+/// A run of tile IDs as their presentation under the scheme.
+fn tiles_str(ids: &[TileId], scheme: Scheme) -> String {
+    tiles::tiles(ids, scheme)
 }
 
 /// One exposed meld, as seen by the observer (the concealed-kong
 /// opacity is already applied in the `MeldView` — a hidden kong
 /// prints as `kong ?`).
-fn meld_str(view: &MeldView) -> String {
+fn meld_str(view: &MeldView, scheme: Scheme) -> String {
     let tile = view
         .tile
-        .map(tiles::tile)
+        .map(|k| tiles::tile(k, scheme))
         .unwrap_or_else(|| "?".to_string());
     let kind = match &view.kind {
         MeldKind::Chow(chow) => {
             let [a, b, c] = chow.tiles();
             format!(
                 "chow {} {} {}",
-                tiles::tile(a),
-                tiles::tile(b),
-                tiles::tile(c)
+                tiles::tile(a, scheme),
+                tiles::tile(b, scheme),
+                tiles::tile(c, scheme)
             )
         }
         MeldKind::Pung => format!("pung {tile}"),
@@ -114,22 +120,22 @@ fn meld_str(view: &MeldView) -> String {
 }
 
 /// A `Command` as a short line (for the numbered move list).
-fn cmd_short(cmd: &Command) -> String {
+fn cmd_short(cmd: &Command, scheme: Scheme) -> String {
     match cmd {
-        Command::Discard { tile, .. } => format!("discard {}", tiles::tile(*tile)),
+        Command::Discard { tile, .. } => format!("discard {}", tiles::tile(*tile, scheme)),
         Command::Tsumo { .. } => "tsumo".to_string(),
         Command::Win { .. } => "win".to_string(),
         Command::Pung { .. } => "pung".to_string(),
         Command::Chow { run, .. } => format!(
             "chow {} {} {}",
-            tiles::tile(run[0]),
-            tiles::tile(run[1]),
-            tiles::tile(run[2])
+            tiles::tile(run[0], scheme),
+            tiles::tile(run[1], scheme),
+            tiles::tile(run[2], scheme)
         ),
         Command::Kong { kind, tile, .. } => match kind {
-            KongKind::Concealed => format!("kong concealed {}", tiles::tile(*tile)),
-            KongKind::Added => format!("kong added {}", tiles::tile(*tile)),
-            KongKind::Open => format!("kong open {}", tiles::tile(*tile)),
+            KongKind::Concealed => format!("kong concealed {}", tiles::tile(*tile, scheme)),
+            KongKind::Added => format!("kong added {}", tiles::tile(*tile, scheme)),
+            KongKind::Open => format!("kong open {}", tiles::tile(*tile, scheme)),
         },
         Command::Pass { .. } => "pass".to_string(),
     }
@@ -137,10 +143,10 @@ fn cmd_short(cmd: &Command) -> String {
 
 /// A `Command` as a one-line feed entry (past tense, with the tile
 /// from context where the command doesn't carry one).
-fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat) -> String {
+fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat, scheme: Scheme) -> String {
     let current = engine.observe(seat).current_discard;
     match cmd {
-        Command::Discard { tile, .. } => format!("discards {}", tiles::tile(*tile)),
+        Command::Discard { tile, .. } => format!("discards {}", tiles::tile(*tile, scheme)),
         Command::Tsumo { .. } => "declares a tsumo".to_string(),
         Command::Win { .. } => {
             let kind = if current.is_some() {
@@ -152,20 +158,20 @@ fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat) -> String {
         }
         Command::Pung { .. } => {
             let tile = current
-                .map(|(_, id)| tiles::tile(id.kind()))
+                .map(|(_, id)| tiles::tile(id.kind(), scheme))
                 .unwrap_or_default();
             format!("pungs {tile}")
         }
         Command::Chow { run, .. } => format!(
             "chows {} {} {}",
-            tiles::tile(run[0]),
-            tiles::tile(run[1]),
-            tiles::tile(run[2])
+            tiles::tile(run[0], scheme),
+            tiles::tile(run[1], scheme),
+            tiles::tile(run[2], scheme)
         ),
         Command::Kong { kind, tile, .. } => match kind {
             KongKind::Concealed => "declares a concealed kong".to_string(),
-            KongKind::Added => format!("adds a kong to the {} pung", tiles::tile(*tile)),
-            KongKind::Open => format!("kongs the discarded {}", tiles::tile(*tile)),
+            KongKind::Added => format!("adds a kong to the {} pung", tiles::tile(*tile, scheme)),
+            KongKind::Open => format!("kongs the discarded {}", tiles::tile(*tile, scheme)),
         },
         Command::Pass { .. } => "passes".to_string(),
     }
@@ -200,6 +206,8 @@ struct Repl {
     /// Shown set apart from the sorted hand while the human holds the
     /// turn; `None` until the first such step of a hand.
     last_drawn: Option<TileKind>,
+    /// The tile presentation scheme (`--tiles`, client-side only).
+    glyphs: Scheme,
 }
 
 impl Repl {
@@ -257,14 +265,27 @@ impl Repl {
             if let Some(pos) = base.iter().position(|id| id.kind() == drawn) {
                 base.remove(pos);
             }
-            println!(
-                "  your hand ({}): {}  |  {} (just drew)",
-                obs.hand.len(),
-                tiles_str(&base),
-                tiles::tile(drawn)
-            );
+            let base = tiles::tile_lines(&base, self.glyphs, HAND_LINE_WIDTH);
+            for (i, line) in base.iter().enumerate() {
+                if i == 0 {
+                    println!(
+                        "  your hand ({}): {line}  |  {} (just drew)",
+                        obs.hand.len(),
+                        tiles::tile(drawn, self.glyphs)
+                    );
+                } else {
+                    println!("                  {line}");
+                }
+            }
         } else {
-            println!("  your hand ({}): {}", obs.hand.len(), tiles_str(&obs.hand));
+            let hand = tiles::tile_lines(&obs.hand, self.glyphs, HAND_LINE_WIDTH);
+            for (i, line) in hand.iter().enumerate() {
+                if i == 0 {
+                    println!("  your hand ({}): {line}", obs.hand.len());
+                } else {
+                    println!("                  {line}");
+                }
+            }
         }
         let yours: Vec<&MeldView> = obs.melds.iter().filter(|m| m.by == viewer).collect();
         if !yours.is_empty() {
@@ -273,7 +294,7 @@ impl Repl {
                 yours
                     .iter()
                     .copied()
-                    .map(meld_str)
+                    .map(|m| meld_str(m, self.glyphs))
                     .collect::<Vec<_>>()
                     .join("  |  ")
             );
@@ -284,7 +305,7 @@ impl Repl {
                 "  your flowers: {}",
                 flowers
                     .iter()
-                    .map(|f| format!("{f:?}"))
+                    .map(|f| tiles::tile(TileKind::Flower(*f), self.glyphs))
                     .collect::<Vec<_>>()
                     .join(" ")
             );
@@ -295,7 +316,7 @@ impl Repl {
             println!(
                 "    {:<3} {}",
                 seat_short(seat),
-                tiles_str(&obs.rivers[index])
+                tiles_str(&obs.rivers[index], self.glyphs)
             );
         }
         println!(
@@ -328,7 +349,7 @@ impl Repl {
                 println!(
                     "  {:?} just discarded {} — claims are open",
                     from,
-                    tiles::tile(discard.kind())
+                    tiles::tile(discard.kind(), self.glyphs)
                 );
             }
             sikwu::phase::PhasePublic::RobKongClaims { konger, tile } => {
@@ -350,7 +371,7 @@ impl Repl {
             let commands = engine.legal_commands(seat);
             println!("  your moves ({}) — {phase_note}", commands.len());
             for (i, cmd) in commands.iter().enumerate() {
-                print!("   {:>2}. {}", i + 1, cmd_short(cmd));
+                print!("   {:>2}. {}", i + 1, cmd_short(cmd, self.glyphs));
                 if (i + 1) % 4 == 0 {
                     println!();
                 } else {
@@ -406,7 +427,7 @@ impl Repl {
     fn apply_human(&mut self, engine: &mut Engine, cmd: Command, seat: Seat) {
         // The feed line is computed BEFORE the apply (a claim's
         // context tile is gone once the phase advances).
-        let feed = cmd_feed(&cmd, engine, seat);
+        let feed = cmd_feed(&cmd, engine, seat, self.glyphs);
         self.snapshot_human(engine);
         match engine.apply(cmd) {
             Ok(_) => {
@@ -469,7 +490,7 @@ impl Repl {
         // The feed line is computed BEFORE the apply: a claim's
         // context tile (the current discard) is gone by the time the
         // phase has advanced.
-        let feed = cmd_feed(&cmd, engine, seat);
+        let feed = cmd_feed(&cmd, engine, seat, self.glyphs);
         self.snapshot_human(engine);
         let step = engine.apply(cmd).unwrap_or_else(|e| {
             panic!("F1 violation — {seat:?}'s legal command {cmd:?} was rejected: {e}")
@@ -596,20 +617,20 @@ impl Repl {
                         let melds = hand
                             .melds
                             .iter()
-                            .map(meld_str)
+                            .map(|m| meld_str(m, self.glyphs))
                             .collect::<Vec<_>>()
                             .join("  |  ");
                         if melds.is_empty() {
                             println!(
                                 "    {}'s hand: {}",
                                 seat_short(hand.winner),
-                                tiles_str(&hand.hand)
+                                tiles_str(&hand.hand, self.glyphs)
                             );
                         } else {
                             println!(
                                 "    {}'s hand: {}  +  {}",
                                 seat_short(hand.winner),
-                                tiles_str(&hand.hand),
+                                tiles_str(&hand.hand, self.glyphs),
                                 melds
                             );
                         }
@@ -633,7 +654,7 @@ impl Repl {
                         println!(
                             "    {}'s hand: {}",
                             seat_short(hand.winner),
-                            tiles_str(&hand.hand)
+                            tiles_str(&hand.hand, self.glyphs)
                         );
                     }
                 }
@@ -701,7 +722,10 @@ impl Repl {
             );
             for event in &deal {
                 if let EventKind::FlowerExposed { by, flower } = &event.kind {
-                    println!("  deal: {by:?} exposes {flower:?}");
+                    println!(
+                        "  deal: {by:?} exposes {}",
+                        tiles::tile(TileKind::Flower(*flower), self.glyphs)
+                    );
                 }
             }
 
@@ -852,11 +876,25 @@ fn parse_seed(text: &str) -> Option<u64> {
 }
 
 fn usage() -> ! {
-    println!("usage: sikwu-repl [--auto] [--seat <E|S|W|N>] [--seed <u64>] [--stay]");
+    println!(
+        "usage: sikwu-repl [--auto] [--seat <E|S|W|N>] [--seed <u64>] [--stay] [--tiles <emoji|english>]"
+    );
     println!("  (no flags: interactive — you + three legal-command AIs)");
     println!("  --stay: dealer_stays_on_draw = true (the FR-R1 default);");
     println!("          without it the dealer rotates on draws, so matches finish fast");
+    println!("  --tiles: how tiles render (client-side only):");
+    println!("          emoji   the Unicode mahjong tiles 🀀–🀩 (the real tile pictures);");
+    println!("          english bracketed labels: [5 char], [2 bamboo], [3 dots]");
     std::process::exit(2);
+}
+
+/// Parse the `--tiles` value.
+fn parse_tiles(text: &str) -> Option<Scheme> {
+    match text {
+        "emoji" => Some(Scheme::Emoji),
+        "english" => Some(Scheme::English),
+        _ => None,
+    }
 }
 
 pub fn run() {
@@ -865,6 +903,7 @@ pub fn run() {
     let mut cli_seat: Option<Seat> = None;
     let mut seed = DEFAULT_SEED;
     let mut stay_on_draw = false;
+    let mut scheme = Scheme::Emoji;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -880,6 +919,13 @@ pub fn run() {
             "--seed" => {
                 i += 1;
                 seed = match parse_seed(args.get(i).expect("--seed takes a value")) {
+                    Some(value) => value,
+                    None => usage(),
+                };
+            }
+            "--tiles" => {
+                i += 1;
+                scheme = match parse_tiles(args.get(i).expect("--tiles takes a value")) {
                     Some(value) => value,
                     None => usage(),
                 };
@@ -917,6 +963,7 @@ pub fn run() {
         hand_no: 0,
         prev_hand: Vec::new(),
         last_drawn: None,
+        glyphs: scheme,
     };
 
     println!();
@@ -933,6 +980,9 @@ pub fn run() {
             println!("dealer stays on a draw: no (pass --stay for the FR-R1 default)");
         }
         println!("type 'help' at a prompt for the command reference, 'board' to re-render.");
+        if scheme == Scheme::Emoji {
+            println!("tile glyphs: emoji (if they print as boxes, pass --tiles english)");
+        }
     }
 
     repl.play_match();
