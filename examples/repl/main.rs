@@ -10,17 +10,21 @@
 //! The engine is authoritative — the REPL sends commands and renders
 //! observations; it never computes game state.
 //!
-//! The UI renders each tile as its authentic CJK face (一萬, 三条,
-//! 五筒, 東, 中, …) colored by suit — a client-side presentation
-//! layer over the stable wire names (`1m`, `5s`, `E`, …), which are
-//! never changed. It requires the `repl-ui` feature (crossterm), so
-//! the engine crate itself builds without any terminal dependency:
+//! The interactive experience is an alternate-screen TUI (crossterm,
+//! behind the `repl-ui` feature, so the engine crate itself builds
+//! without any terminal dependency): a fixed board frame, redrawn
+//! whole on every state change, with your hand as the selector — an
+//! underbracket under the chosen tile, moved with ←/→ and played with
+//! ⏎. Tiles render as the Unicode Mahjong Tiles 🀀–🀩 by default, or
+//! as bracketed English labels (`--tiles english`): a client-side
+//! presentation layer over the stable wire names (`1m`, `5s`, `E`, …),
+//! which are never changed.
 //!
 //! ```sh
-//! cargo run --example repl --features repl-ui                 # interactive: you + 3 AIs
+//! cargo run --example repl --features repl-ui                 # interactive: you + 3 AIs (TUI)
 //! cargo run --example repl --features repl-ui -- --seat W     # take the West seat
 //! cargo run --example repl --features repl-ui -- --seed 123   # different walls/AI dice
-//! cargo run --example repl --features repl-ui -- --auto       # four AIs play a full one-East match
+//! cargo run --example repl --features repl-ui -- --auto       # four AIs play a full one-East match (line mode)
 //! cargo run --example repl --features repl-ui -- --tiles english  # bracketed labels instead of the 🀀–🀩 tile pictures
 //! ```
 //!
@@ -44,6 +48,8 @@
 mod repl;
 #[cfg(feature = "repl-ui")]
 mod tiles;
+#[cfg(feature = "repl-ui")]
+mod tui;
 
 #[cfg(feature = "repl-ui")]
 fn main() {

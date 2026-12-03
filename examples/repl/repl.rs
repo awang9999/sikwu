@@ -1,16 +1,26 @@
-//! The line-based REPL body (stage 1 of the TUI effort): tile glyphs
-//! and colors over the stable wire names — the Unicode mahjong tiles
-//! (`emoji` scheme) or bracketed English labels (`english` scheme),
-//! selectable with `--tiles`. Arrow-key navigation and the fixed table
-//! layout land in stage 2 (see `main.rs` for usage and the `repl-ui`
-//! feature note).
-
-use std::io::{self, BufRead, Write};
+//! The REPL body: the match drive, the legal-command AIs, the shared
+//! step application, and the `--auto` line-based full match.
+//!
+//! The interactive experience is the alternate-screen TUI in
+//! [`crate::tui`] (stage 2): the fixed board frame, the hand row as
+//! the selector with an underbracket, ←/→ + ⏎. Everything the TUI
+//! reuses (the AIs, `apply_step`, the free-form parser, the glyph
+//! helpers) is `pub(crate)`.
+//!
+//! Tile glyphs and colors live in [`crate::tiles`]: `emoji` (the
+//! default) is the Unicode Mahjong Tiles block 🀀–🀩 — the actual tile
+//! pictures, with the real mahjong coloring when the terminal font
+//! supports them; `english` is bracketed labels such as `[5 char]`,
+//! `[2 bamboo]`, `[3 dots]` — char red, bamboo green, dots blue — for
+//! terminals without the block. Both are selectable with
+//! `--tiles <emoji|english>`. Either way the stable wire names
+//! (`1d`…`9m`, `E`, `R`, `Spring`, …) never change; the engine and
+//! its wire format are untouched.
 
 use crate::tiles::{self, Scheme};
 use sikwu::Match;
 use sikwu::command::{Command, KongKind};
-use sikwu::engine::Engine;
+use sikwu::engine::{CommandError, Engine};
 use sikwu::event::EventKind;
 use sikwu::hand::Seat;
 use sikwu::meld::MeldKind;
@@ -24,17 +34,13 @@ use sikwu::tile::{Honor, TileId, TileKind};
 /// the sim's default).
 const DEFAULT_SEED: u64 = 0xC0FFEE;
 
-/// The max display width of one rendered hand line (longer hands
-/// wrap — the `English` scheme is wide).
-const HAND_LINE_WIDTH: usize = 76;
-
 // -------------------------------------------------------------------
 // The PRNG (Vigna's SplitMix64) — copied from examples/sim.rs; the
 // REPL's only source of randomness (the engine never shuffles or
 // calls an RNG — NFR-1).
 // -------------------------------------------------------------------
 
-struct SplitMix64(u64);
+pub(crate) struct SplitMix64(u64);
 
 impl SplitMix64 {
     /// The next `u64` (the SplitMix64 finalizer).
@@ -47,17 +53,17 @@ impl SplitMix64 {
     }
 
     /// A uniform `u64` in `0..n` (modulo bias — fine for a demo).
-    fn below(&mut self, n: u64) -> u64 {
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
 
     /// A random element of a non-empty `Copy` slice.
-    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+    pub(crate) fn pick<T: Copy>(&mut self, items: &[T]) -> T {
         items[self.below(items.len() as u64) as usize]
     }
 
     /// Fisher–Yates shuffle in place — the REPL's wall randomizer.
-    fn shuffle(&mut self, tiles: &mut [TileId]) {
+    pub(crate) fn shuffle(&mut self, tiles: &mut [TileId]) {
         for i in (1..tiles.len()).rev() {
             let j = self.below((i + 1) as u64) as usize;
             tiles.swap(i, j);
@@ -72,7 +78,7 @@ impl SplitMix64 {
 // -------------------------------------------------------------------
 
 /// The seat's short name (the fixture convention: `E`/`S`/`W`/`N`).
-fn seat_short(seat: Seat) -> &'static str {
+pub(crate) fn seat_short(seat: Seat) -> &'static str {
     match seat {
         Seat::East => "E",
         Seat::South => "S",
@@ -82,14 +88,14 @@ fn seat_short(seat: Seat) -> &'static str {
 }
 
 /// A run of tile IDs as their presentation under the scheme.
-fn tiles_str(ids: &[TileId], scheme: Scheme) -> String {
+pub(crate) fn tiles_str(ids: &[TileId], scheme: Scheme) -> String {
     tiles::tiles(ids, scheme)
 }
 
 /// One exposed meld, as seen by the observer (the concealed-kong
 /// opacity is already applied in the `MeldView` — a hidden kong
 /// prints as `kong ?`).
-fn meld_str(view: &MeldView, scheme: Scheme) -> String {
+pub(crate) fn meld_str(view: &MeldView, scheme: Scheme) -> String {
     let tile = view
         .tile
         .map(|k| tiles::tile(k, scheme))
@@ -119,31 +125,9 @@ fn meld_str(view: &MeldView, scheme: Scheme) -> String {
     }
 }
 
-/// A `Command` as a short line (for the numbered move list).
-fn cmd_short(cmd: &Command, scheme: Scheme) -> String {
-    match cmd {
-        Command::Discard { tile, .. } => format!("discard {}", tiles::tile(*tile, scheme)),
-        Command::Tsumo { .. } => "tsumo".to_string(),
-        Command::Win { .. } => "win".to_string(),
-        Command::Pung { .. } => "pung".to_string(),
-        Command::Chow { run, .. } => format!(
-            "chow {} {} {}",
-            tiles::tile(run[0], scheme),
-            tiles::tile(run[1], scheme),
-            tiles::tile(run[2], scheme)
-        ),
-        Command::Kong { kind, tile, .. } => match kind {
-            KongKind::Concealed => format!("kong concealed {}", tiles::tile(*tile, scheme)),
-            KongKind::Added => format!("kong added {}", tiles::tile(*tile, scheme)),
-            KongKind::Open => format!("kong open {}", tiles::tile(*tile, scheme)),
-        },
-        Command::Pass { .. } => "pass".to_string(),
-    }
-}
-
 /// A `Command` as a one-line feed entry (past tense, with the tile
 /// from context where the command doesn't carry one).
-fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat, scheme: Scheme) -> String {
+pub(crate) fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat, scheme: Scheme) -> String {
     let current = engine.observe(seat).current_discard;
     match cmd {
         Command::Discard { tile, .. } => format!("discards {}", tiles::tile(*tile, scheme)),
@@ -181,151 +165,52 @@ fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat, scheme: Scheme) -> Strin
 // The REPL
 // -------------------------------------------------------------------
 
-struct Repl {
+pub(crate) struct Repl {
     /// The AI dice + wall shuffler.
-    rng: SplitMix64,
+    pub(crate) rng: SplitMix64,
     /// The human's seat (`None` in `--auto` mode — then every
     /// observation is rendered from East's, which is identical in
     /// the public information it carries except for the concealed
     /// hand, which no one else's may show).
-    human: Option<Seat>,
+    pub(crate) human: Option<Seat>,
     /// The match layer (FR-M1..M4 bookkeeping).
-    match_: Match,
+    pub(crate) match_: Match,
     /// The wall just played (re-supplied verbatim for a false-win
     /// replay — FR-M4/D9: the caller re-supplies the same wall).
-    last_wall: [TileId; 144],
+    pub(crate) last_wall: [TileId; 144],
     /// The hand number being played (1-based).
-    hand_no: u64,
+    pub(crate) hand_no: u64,
     /// The human's concealed hand (tile IDs) before the last applied
     /// step — the baseline the drawn-tile diff is computed against.
     /// (The public `Drew` event is tile-less by design, §11 privacy;
     /// the drawer learns the tile from its own observation.)
-    prev_hand: Vec<TileId>,
+    pub(crate) prev_hand: Vec<TileId>,
     /// The tile the last applied step added to the human's hand — a
     /// head/tail draw, a flower replacement, or a kong replacement.
     /// Shown set apart from the sorted hand while the human holds the
     /// turn; `None` until the first such step of a hand.
-    last_drawn: Option<TileKind>,
+    pub(crate) last_drawn: Option<TileKind>,
     /// The tile presentation scheme (`--tiles`, client-side only).
-    glyphs: Scheme,
+    pub(crate) glyphs: Scheme,
+    /// The CLI seed (the TUI's welcome frame).
+    pub(crate) seed: u64,
+    /// The TUI's event feed: recent actions, newest last (the frame
+    /// shows the most recent four).
+    pub(crate) feed: Vec<String>,
+    /// Set when the user quits (mid-hand or at a pause).
+    pub(crate) quit: bool,
+    /// Set when the quit happened mid-hand (the closing frame's note).
+    pub(crate) quit_mid_hand: bool,
+    /// The engine's last rejection of a free-form slip — flashed in
+    /// the TUI's action area at the next prompt.
+    pub(crate) last_error: Option<String>,
 }
 
 impl Repl {
     /// The seat whose observation renders the board (the human — or
     /// East in `--auto` mode).
-    fn viewer(&self) -> Seat {
+    pub(crate) fn viewer(&self) -> Seat {
         self.human.unwrap_or(Seat::East)
-    }
-
-    /// Read one line of user input. `None` on EOF (end of input —
-    /// the REPL leaves the table gracefully).
-    fn read_line(&self, prompt: &str) -> Option<String> {
-        print!("{prompt}");
-        io::stdout().flush().ok();
-        let mut line = String::new();
-        match io::stdin().lock().read_line(&mut line) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(line.trim().to_string()),
-        }
-    }
-
-    /// Ask a yes/no question (`y`/`yes`; anything else or EOF = no).
-    fn ask_yes(&self, prompt: &str) -> bool {
-        match self.read_line(prompt) {
-            Some(answer) => matches!(answer.to_lowercase().as_str(), "y" | "yes"),
-            None => false,
-        }
-    }
-
-    /// The board as the viewer sees it: the hand, the melds, the
-    /// flowers, the four rivers, the wall counts, the scores.
-    fn render_board(&self, engine: &Engine) {
-        if self.human.is_none() {
-            return;
-        }
-        let viewer = self.viewer();
-        let obs = engine.observe(viewer);
-        println!();
-        println!(
-            "── hand {} · round wind {:?} · dealer {:?} · wall {} live / {} dead ──",
-            self.hand_no,
-            obs.round_wind,
-            obs.dealer,
-            obs.wall.live_remaining,
-            obs.wall.dead_remaining
-        );
-        // The drawn tile is shown set apart from the sorted hand —
-        // the way a physical table shows it (the fresh tile sits at
-        // the end). It is the multiset difference from the step
-        // before; while the human holds the turn, a step adds at most
-        // one tile to their hand (a draw, a flower replacement, a kong
-        // replacement), so the annotation is exact.
-        if let Some(drawn) = self.drawn_tile(engine) {
-            let mut base = obs.hand.clone();
-            if let Some(pos) = base.iter().position(|id| id.kind() == drawn) {
-                base.remove(pos);
-            }
-            let base = tiles::tile_lines(&base, self.glyphs, HAND_LINE_WIDTH);
-            for (i, line) in base.iter().enumerate() {
-                if i == 0 {
-                    println!(
-                        "  your hand ({}): {line}  |  {} (just drew)",
-                        obs.hand.len(),
-                        tiles::tile(drawn, self.glyphs)
-                    );
-                } else {
-                    println!("                  {line}");
-                }
-            }
-        } else {
-            let hand = tiles::tile_lines(&obs.hand, self.glyphs, HAND_LINE_WIDTH);
-            for (i, line) in hand.iter().enumerate() {
-                if i == 0 {
-                    println!("  your hand ({}): {line}", obs.hand.len());
-                } else {
-                    println!("                  {line}");
-                }
-            }
-        }
-        let yours: Vec<&MeldView> = obs.melds.iter().filter(|m| m.by == viewer).collect();
-        if !yours.is_empty() {
-            println!(
-                "  your melds: {}",
-                yours
-                    .iter()
-                    .copied()
-                    .map(|m| meld_str(m, self.glyphs))
-                    .collect::<Vec<_>>()
-                    .join("  |  ")
-            );
-        }
-        let flowers = &obs.flowers[viewer.index()];
-        if !flowers.is_empty() {
-            println!(
-                "  your flowers: {}",
-                flowers
-                    .iter()
-                    .map(|f| tiles::tile(TileKind::Flower(*f), self.glyphs))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
-        }
-        println!("  rivers:");
-        for index in 0..4 {
-            let seat = Seat::from_index(index).expect("a seat index is in 0..4");
-            println!(
-                "    {:<3} {}",
-                seat_short(seat),
-                tiles_str(&obs.rivers[index], self.glyphs)
-            );
-        }
-        println!(
-            "  scores (pts): E {}  S {}  W {}  N {}",
-            obs.scores[0].to_json(),
-            obs.scores[1].to_json(),
-            obs.scores[2].to_json(),
-            obs.scores[3].to_json()
-        );
     }
 
     /// The phase header for the prompt (what is being decided, and
@@ -363,85 +248,10 @@ impl Repl {
         }
     }
 
-    /// The numbered legal-move list + one line of input, until the
-    /// human produces a command. Free form is accepted alongside the
-    /// numbers; anything else re-prompts. `None` on EOF.
-    fn prompt_move(&self, engine: &Engine, seat: Seat, phase_note: &str) -> Option<Command> {
-        loop {
-            let commands = engine.legal_commands(seat);
-            println!("  your moves ({}) — {phase_note}", commands.len());
-            for (i, cmd) in commands.iter().enumerate() {
-                print!("   {:>2}. {}", i + 1, cmd_short(cmd, self.glyphs));
-                if (i + 1) % 4 == 0 {
-                    println!();
-                } else {
-                    print!("   ");
-                }
-            }
-            println!();
-            let line = self.read_line("  > ")?;
-            if line.is_empty() {
-                continue;
-            }
-            match line.to_lowercase().as_str() {
-                "q" | "quit" => {
-                    println!("(leaving the table mid-hand — the engine's state was authoritative)");
-                    std::process::exit(0);
-                }
-                "h" | "help" => {
-                    println!("   type a number, or:");
-                    println!("     discard <tile> / d <tile>   e.g. 'd 5m'");
-                    println!("     tsumo / t · win / w · pung · chow [a b c]");
-                    println!("     kong <c|a|o> <tile>   (c concealed · a added · o open)");
-                    println!("     pass · board / b · help / h · quit / q");
-                    continue;
-                }
-                "b" | "board" => {
-                    self.render_board(engine);
-                    self.render_phase(engine);
-                    continue;
-                }
-                _ => {}
-            }
-            // A number picks from the list.
-            if let Ok(n) = line.parse::<usize>() {
-                if let Some(cmd) = commands.get(n - 1) {
-                    return Some(*cmd);
-                }
-                println!("   (moves are numbered 1–{})", commands.len());
-                continue;
-            }
-            // Free form.
-            if let Some(cmd) = parse_free_form(&line, &commands) {
-                return Some(cmd);
-            }
-            println!(
-                "   (can't read that — a number, 'tsumo', 'discard <tile>', 'pass', … — try 'help')"
-            );
-        }
-    }
-
-    /// The human's seat answered: apply the command (a legal command
-    /// is always accepted — F1; a free-form slip surfaces the
-    /// engine's own rejection message).
-    fn apply_human(&mut self, engine: &mut Engine, cmd: Command, seat: Seat) {
-        // The feed line is computed BEFORE the apply (a claim's
-        // context tile is gone once the phase advances).
-        let feed = cmd_feed(&cmd, engine, seat, self.glyphs);
-        self.snapshot_human(engine);
-        match engine.apply(cmd) {
-            Ok(_) => {
-                println!("  you: {feed}");
-                self.note_drawn(engine);
-            }
-            Err(e) => println!("  (the engine declined: {e})"),
-        }
-    }
-
     /// The human's concealed hand before a step is applied (the
     /// baseline for the drawn-tile annotation). A no-op in `--auto`
     /// mode (no human seat).
-    fn snapshot_human(&mut self, engine: &Engine) {
+    pub(crate) fn snapshot_human(&mut self, engine: &Engine) {
         if let Some(seat) = self.human {
             self.prev_hand = engine.observe(seat).hand.clone();
         }
@@ -454,7 +264,7 @@ impl Repl {
     /// a claim turn, where the claimed tile goes to the face-up meld
     /// instead), so a multi-kind remainder means the baseline is stale
     /// and no annotation is recorded.
-    fn note_drawn(&mut self, engine: &Engine) {
+    pub(crate) fn note_drawn(&mut self, engine: &Engine) {
         let Some(seat) = self.human else {
             return;
         };
@@ -475,30 +285,44 @@ impl Repl {
     /// The tile to show set apart on the next render — only while the
     /// human holds the turn (a stale draw from an earlier turn must
     /// not be re-announced).
-    fn drawn_tile(&self, engine: &Engine) -> Option<TileKind> {
+    pub(crate) fn drawn_tile(&self, engine: &Engine) -> Option<TileKind> {
         let human = self.human?;
         let in_turn = matches!(&engine.state().phase, Phase::InTurn { seat, .. } if *seat == human);
         self.last_drawn.filter(|_| in_turn)
     }
 
-    /// An AI seat answered: apply (an `Err` on a legal command is an
-    /// F1 violation — a panic with context) and print a one-line feed
-    /// entry (AI passes in claim phases stay silent — the feed keeps
-    /// its signal-to-noise ratio over a 110-command exhaustion hand).
-    fn apply_ai(&mut self, engine: &mut Engine, cmd: Command, seat: Seat) {
-        let is_pass = matches!(cmd, Command::Pass { .. });
-        // The feed line is computed BEFORE the apply: a claim's
-        // context tile (the current discard) is gone by the time the
-        // phase has advanced.
+    /// Append a line to the TUI's event feed (the feed keeps the last
+    /// few; the frame shows the most recent four).
+    pub(crate) fn feed_push(&mut self, line: String) {
+        self.feed.push(line);
+        if self.feed.len() > 8 {
+            let drop = self.feed.len() - 8;
+            self.feed.drain(..drop);
+        }
+    }
+
+    /// Apply `cmd` as `seat` with the drawn-tile bookkeeping shared
+    /// by both interfaces: the feed line is computed BEFORE the apply
+    /// (a claim's context tile is gone once the phase advances), the
+    /// human's baseline is snapshotted before, the drawn tile noted
+    /// after, and the terminal-event/phase consistency is checked.
+    ///
+    /// `Ok`: the one-line feed entry, and whether it was a pass.
+    /// `Err`: the engine's rejection — a command from
+    /// `legal_commands` is never rejected (F1), so an `Err` here is a
+    /// free-form slip in the TUI; the `--auto` path treats it as an
+    /// F1 violation and panics.
+    pub(crate) fn apply_step(
+        &mut self,
+        engine: &mut Engine,
+        cmd: Command,
+        seat: Seat,
+    ) -> Result<(String, bool), CommandError> {
         let feed = cmd_feed(&cmd, engine, seat, self.glyphs);
         self.snapshot_human(engine);
-        let step = engine.apply(cmd).unwrap_or_else(|e| {
-            panic!("F1 violation — {seat:?}'s legal command {cmd:?} was rejected: {e}")
-        });
+        let is_pass = matches!(cmd, Command::Pass { .. });
+        let step = engine.apply(cmd)?;
         self.note_drawn(engine);
-        if !is_pass {
-            println!("  {seat:?}: {feed}");
-        }
         // A step that emits the terminal event must leave the phase
         // terminal (the same public check the sim makes).
         if step
@@ -510,48 +334,42 @@ impl Repl {
                 "a terminal event was emitted, but the phase is not Terminal"
             );
         }
+        Ok((feed, is_pass))
+    }
+
+    /// An AI seat answered: apply (an `Err` on a legal command is an
+    /// F1 violation — a panic with context) and print a one-line feed
+    /// entry (AI passes in claim phases stay silent — the feed keeps
+    /// its signal-to-noise ratio over a 110-command exhaustion hand).
+    fn apply_ai(&mut self, engine: &mut Engine, cmd: Command, seat: Seat) {
+        let (feed, is_pass) = self.apply_step(engine, cmd, seat).unwrap_or_else(|e| {
+            panic!("F1 violation — {seat:?}'s legal command {cmd:?} was rejected: {e}")
+        });
+        if !is_pass {
+            println!("  {seat:?}: {feed}");
+        }
     }
 
     /// One hand to its terminal outcome: the phase loop. The AIs
-    /// pick uniformly at random from `legal_commands`; the human is
-    /// prompted at their seat.
+    /// pick uniformly at random from `legal_commands` (the `--auto`
+    /// line mode — the interactive experience is the TUI in
+    /// [`crate::tui`]).
     fn play_hand(&mut self, engine: &mut Engine) -> Outcome {
         loop {
             match &engine.state().phase {
-                Phase::InTurn { seat, source } => {
-                    let note = match source {
-                        sikwu::phase::TurnSource::Claim => {
-                            "a claimed turn is discard-only".to_owned()
-                        }
-                        _ => format!(
-                            "discard one of your {} tiles",
-                            engine.observe(*seat).hand.len()
-                        ),
-                    };
-                    if Some(*seat) == self.human {
-                        self.render_board(engine);
-                        self.render_phase(engine);
-                        let Some(cmd) = self.prompt_move(engine, *seat, &note) else {
-                            println!("\n(end of input — leaving the table)");
-                            std::process::exit(0);
-                        };
-                        self.apply_human(engine, cmd, *seat);
-                    } else {
-                        let commands = engine.legal_commands(*seat);
-                        assert!(
-                            !commands.is_empty(),
-                            "the in-turn seat's legal_commands is never empty (a discard is always legal)"
-                        );
-                        let cmd = self.rng.pick(&commands);
-                        self.apply_ai(engine, cmd, *seat);
-                    }
+                Phase::InTurn { seat, .. } => {
+                    let commands = engine.legal_commands(*seat);
+                    assert!(
+                        !commands.is_empty(),
+                        "the in-turn seat's legal_commands is never empty (a discard is always legal)"
+                    );
+                    let cmd = self.rng.pick(&commands);
+                    self.apply_ai(engine, cmd, *seat);
                 }
                 Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
-                    // In --auto mode the human never prompts, so the
-                    // claim context is narrated up front.
-                    if self.human.is_none() {
-                        self.render_phase(engine);
-                    }
+                    // The claim context is narrated up front (the AIs
+                    // are the only seats answering).
+                    self.render_phase(engine);
                     // Each seat, in seat order, answers if it can
                     // (the engine resolves the priorities itself —
                     // FR-P2). An empty projection means ineligible,
@@ -565,19 +383,8 @@ impl Repl {
                         if commands.is_empty() {
                             continue;
                         }
-                        if Some(seat) == self.human {
-                            self.render_board(engine);
-                            self.render_phase(engine);
-                            let Some(cmd) = self.prompt_move(engine, seat, "answer the claim")
-                            else {
-                                println!("\n(end of input — leaving the table)");
-                                std::process::exit(0);
-                            };
-                            self.apply_human(engine, cmd, seat);
-                        } else {
-                            let cmd = self.rng.pick(&commands);
-                            self.apply_ai(engine, cmd, seat);
-                        }
+                        let cmd = self.rng.pick(&commands);
+                        self.apply_ai(engine, cmd, seat);
                     }
                 }
                 Phase::Terminal(outcome) => return outcome.clone(),
@@ -684,8 +491,9 @@ impl Repl {
         );
     }
 
-    /// A full match: hand after hand until the user quits or the
-    /// one-East match is over (FR-M3).
+    /// A full one-East match (FR-M3), line by line on stdout — the
+    /// `--auto` mode (the interactive experience is the TUI in
+    /// [`crate::tui`]).
     fn play_match(&mut self) {
         let mut replaying = false;
         loop {
@@ -737,12 +545,6 @@ impl Repl {
                 println!("  (the false hand is replayed on the same wall — FR-M4)");
             }
             self.render_scores();
-
-            // Interactive mode asks after every hand; --auto mode
-            // plays the whole one-East match without stopping.
-            if self.human.is_some() && !self.ask_yes("\nplay another hand? [y/N]: ") {
-                break;
-            }
         }
         self.render_scores();
         println!(
@@ -759,7 +561,7 @@ impl Repl {
 
 /// A typed line to one of the seat's legal commands (the list is the
 /// contract — a parsed command not in it is "not legal for you").
-fn parse_free_form(line: &str, commands: &[Command]) -> Option<Command> {
+pub(crate) fn parse_free_form(line: &str, commands: &[Command]) -> Option<Command> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let [verb, rest @ ..] = tokens.as_slice() else {
         return None;
@@ -936,18 +738,8 @@ pub fn run() {
     }
     let human: Option<Seat> = if auto {
         None
-    } else if let Some(seat) = cli_seat {
-        Some(seat)
     } else {
-        print!("your seat (E/S/W/N, default E): ");
-        io::stdout().flush().ok();
-        let line = io::stdin()
-            .lock()
-            .lines()
-            .next()
-            .and_then(|r| r.ok())
-            .unwrap_or_default();
-        Some(parse_seat(line.trim()).unwrap_or(Seat::East))
+        cli_seat // the TUI asks for the seat when the CLI didn't pick one
     };
 
     let rules = Ruleset {
@@ -964,26 +756,23 @@ pub fn run() {
         prev_hand: Vec::new(),
         last_drawn: None,
         glyphs: scheme,
+        seed,
+        feed: Vec::new(),
+        quit: false,
+        quit_mid_hand: false,
+        last_error: None,
     };
 
-    println!();
     if auto {
+        // The --auto line mode: four AIs, one full deterministic
+        // one-East match on stdout (the TUI needs a human in the loop,
+        // so it does not apply here).
+        println!();
         println!("sikwu REPL — four legal-command AIs, one full one-East match (seed {seed}).");
+        repl.play_match();
     } else {
-        println!(
-            "sikwu REPL — you are {:?}; the other three seats are legal-command AIs (seed {seed}).",
-            human.expect("interactive mode has a human seat")
-        );
-        if stay_on_draw {
-            println!("dealer stays on a draw: yes (--stay, the FR-R1 default)");
-        } else {
-            println!("dealer stays on a draw: no (pass --stay for the FR-R1 default)");
-        }
-        println!("type 'help' at a prompt for the command reference, 'board' to re-render.");
-        if scheme == Scheme::Emoji {
-            println!("tile glyphs: emoji (if they print as boxes, pass --tiles english)");
-        }
+        // The interactive experience: the alternate-screen TUI
+        // (seat choice, welcome, the match, closing).
+        crate::tui::run_tui(&mut repl);
     }
-
-    repl.play_match();
 }
