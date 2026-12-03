@@ -15,7 +15,7 @@ cargo test                   # unit + integration + doc tests (incl. the crate-d
 cargo clippy --all-targets   # zero warnings (the pinned lint bar)
 cargo fmt --check            # formatting
 cargo run --example demo     # a scripted walkthrough of a full game
-cargo run --example repl     # play a match yourself (you + three legal-command AIs)
+cargo run --example repl --features repl-ui   # play a match yourself (you + three legal-command AIs)
 ```
 
 ## Where to look
@@ -25,7 +25,8 @@ cargo run --example repl     # play a match yourself (you + three legal-command 
 - **`examples/demo.rs`** — a scripted walkthrough: tsumo, false win,
   the exhaustion draw, claims, kongs, the match layer, and the
   read-only queries.
-- **`examples/repl.rs`** — an interactive table: you play one seat
+- **`examples/repl/`** — an interactive table (the `repl-ui` feature
+  enables its colored CJK tile rendering): you play one seat
   against three legal-command AIs, hand after hand, through the
   `Match` layer (dealer rotation, wind advance, scores, false-win
   replay). Every move is offered from `legal_commands`; the engine is

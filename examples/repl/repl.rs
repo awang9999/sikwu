@@ -1,42 +1,11 @@
-//! An interactive terminal game (the engine's REPL demo): you play one
-//! seat of a four-player Hong Kong mahjong match against three
-//! **legal-command-random** AIs, hand after hand, through the `Match`
-//! layer (dealer rotation, wind advance, score tracking, false-win
-//! replay — FR-M1..M4).
-//!
-//! The AIs and you share the same contract: every move is picked from
-//! (or validated against) the engine's `legal_commands` projection, so
-//! what the REPL offers is exactly what `apply` will accept (F1).
-//! The engine is authoritative — the REPL sends commands and renders
-//! observations; it never computes game state.
-//!
-//! Usage:
-//!
-//! ```sh
-//! cargo run --example repl                 # interactive: you + 3 AIs
-//! cargo run --example repl -- --seat W     # take the West seat
-//! cargo run --example repl -- --seed 123   # interactive, different walls/AI dice
-//! cargo run --example repl -- --auto       # no human: four AIs play a full one-East match
-//! ```
-//!
-//! `--auto` is deterministic: the same seed replays the identical
-//! match (the same walls, the same AI dice). The seed also drives the
-//! per-hand wall shuffle (Fisher–Yates over the 144 canonical tile
-//! IDs, like `examples/sim.rs`).
-//!
-//! The match plays with `dealer_stays_on_draw: false` — the setting the
-//! demo's match scenario and the full-game fixture pin — so a match
-//! against random AIs (which draw most hands) still rotates the dealer
-//! and finishes in a playable number of hands. Pass `--stay` to play
-//! with the FR-R1 default (`true`) instead.
-//!
-//! The PRNG is inline SplitMix64 (no dependencies — NFR-6); the
-//! default seed is `0xC0FFEE` (the sim's "table dice").
-
-#![warn(clippy::all, clippy::perf, clippy::style, clippy::correctness)]
+//! The line-based REPL body (stage 1 of the TUI effort): authentic CJK
+//! tile glyphs and suit colors over the stable wire names. Arrow-key
+//! navigation and the fixed table layout land in stage 2 (see `main.rs`
+//! for usage and the `repl-ui` feature note).
 
 use std::io::{self, BufRead, Write};
 
+use crate::tiles;
 use sikwu::Match;
 use sikwu::command::{Command, KongKind};
 use sikwu::engine::Engine;
@@ -106,12 +75,9 @@ fn seat_short(seat: Seat) -> &'static str {
     }
 }
 
-/// A run of tile IDs as pinned kind names (`1m 2d 5s …`).
+/// A run of tile IDs as their CJK faces (`二筒 三筒 …`).
 fn tiles_str(ids: &[TileId]) -> String {
-    ids.iter()
-        .map(|id| id.kind().to_string())
-        .collect::<Vec<_>>()
-        .join(" ")
+    tiles::tiles(ids)
 }
 
 /// One exposed meld, as seen by the observer (the concealed-kong
@@ -120,12 +86,17 @@ fn tiles_str(ids: &[TileId]) -> String {
 fn meld_str(view: &MeldView) -> String {
     let tile = view
         .tile
-        .map(|k| k.to_string())
+        .map(tiles::tile)
         .unwrap_or_else(|| "?".to_string());
     let kind = match &view.kind {
         MeldKind::Chow(chow) => {
             let [a, b, c] = chow.tiles();
-            format!("chow {a} {b} {c}")
+            format!(
+                "chow {} {} {}",
+                tiles::tile(a),
+                tiles::tile(b),
+                tiles::tile(c)
+            )
         }
         MeldKind::Pung => format!("pung {tile}"),
         MeldKind::Kong { concealed } => {
@@ -145,15 +116,20 @@ fn meld_str(view: &MeldView) -> String {
 /// A `Command` as a short line (for the numbered move list).
 fn cmd_short(cmd: &Command) -> String {
     match cmd {
-        Command::Discard { tile, .. } => format!("discard {tile}"),
+        Command::Discard { tile, .. } => format!("discard {}", tiles::tile(*tile)),
         Command::Tsumo { .. } => "tsumo".to_string(),
         Command::Win { .. } => "win".to_string(),
         Command::Pung { .. } => "pung".to_string(),
-        Command::Chow { run, .. } => format!("chow {} {} {}", run[0], run[1], run[2]),
+        Command::Chow { run, .. } => format!(
+            "chow {} {} {}",
+            tiles::tile(run[0]),
+            tiles::tile(run[1]),
+            tiles::tile(run[2])
+        ),
         Command::Kong { kind, tile, .. } => match kind {
-            KongKind::Concealed => format!("kong concealed {tile}"),
-            KongKind::Added => format!("kong added {tile}"),
-            KongKind::Open => format!("kong open {tile}"),
+            KongKind::Concealed => format!("kong concealed {}", tiles::tile(*tile)),
+            KongKind::Added => format!("kong added {}", tiles::tile(*tile)),
+            KongKind::Open => format!("kong open {}", tiles::tile(*tile)),
         },
         Command::Pass { .. } => "pass".to_string(),
     }
@@ -164,7 +140,7 @@ fn cmd_short(cmd: &Command) -> String {
 fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat) -> String {
     let current = engine.observe(seat).current_discard;
     match cmd {
-        Command::Discard { tile, .. } => format!("discards {tile}"),
+        Command::Discard { tile, .. } => format!("discards {}", tiles::tile(*tile)),
         Command::Tsumo { .. } => "declares a tsumo".to_string(),
         Command::Win { .. } => {
             let kind = if current.is_some() {
@@ -176,15 +152,20 @@ fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat) -> String {
         }
         Command::Pung { .. } => {
             let tile = current
-                .map(|(_, id)| id.kind().to_string())
+                .map(|(_, id)| tiles::tile(id.kind()))
                 .unwrap_or_default();
             format!("pungs {tile}")
         }
-        Command::Chow { run, .. } => format!("chows {} {} {}", run[0], run[1], run[2]),
+        Command::Chow { run, .. } => format!(
+            "chows {} {} {}",
+            tiles::tile(run[0]),
+            tiles::tile(run[1]),
+            tiles::tile(run[2])
+        ),
         Command::Kong { kind, tile, .. } => match kind {
             KongKind::Concealed => "declares a concealed kong".to_string(),
-            KongKind::Added => format!("adds a kong to the {tile} pung"),
-            KongKind::Open => format!("kongs the discarded {tile}"),
+            KongKind::Added => format!("adds a kong to the {} pung", tiles::tile(*tile)),
+            KongKind::Open => format!("kongs the discarded {}", tiles::tile(*tile)),
         },
         Command::Pass { .. } => "passes".to_string(),
     }
@@ -277,9 +258,10 @@ impl Repl {
                 base.remove(pos);
             }
             println!(
-                "  your hand ({}): {}  |  {drawn} (just drew)",
+                "  your hand ({}): {}  |  {} (just drew)",
                 obs.hand.len(),
-                tiles_str(&base)
+                tiles_str(&base),
+                tiles::tile(drawn)
             );
         } else {
             println!("  your hand ({}): {}", obs.hand.len(), tiles_str(&obs.hand));
@@ -346,7 +328,7 @@ impl Repl {
                 println!(
                     "  {:?} just discarded {} — claims are open",
                     from,
-                    discard.kind()
+                    tiles::tile(discard.kind())
                 );
             }
             sikwu::phase::PhasePublic::RobKongClaims { konger, tile } => {
@@ -877,7 +859,7 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-fn main() {
+pub fn run() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let mut auto = false;
     let mut cli_seat: Option<Seat> = None;

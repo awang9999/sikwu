@@ -13,6 +13,11 @@ thiserror = "2"
 # feature (default on). The crate itself never serializes — JSON
 # (de)serialization happens in the tests and in clients.
 serde = { version = "1", features = ["derive"], optional = true }
+# Example-only: the REPL (`examples/repl`) renders its colored CJK tile
+# glyphs behind the `repl-ui` feature (off by default, so the library
+# and the other examples build with no terminal dependency). It is
+# presentation only — the engine and its wire format never touch it.
+crossterm = { version = "0.29", optional = true }
 
 [dev-dependencies]
 # Test-only: the round-trip / byte-stability pins and the fixture
@@ -26,3 +31,5 @@ rand = "0.9"
 [features]
 default = ["serde"]
 serde = ["dep:serde"]
+# Enables the colored CJK tile rendering in `examples/repl`.
+repl-ui = ["dep:crossterm"]

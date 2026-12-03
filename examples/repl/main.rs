@@ -1,0 +1,60 @@
+//! An interactive terminal game (the engine's REPL demo): you play one
+//! seat of a four-player Hong Kong mahjong match against three
+//! **legal-command-random** AIs, hand after hand, through the `Match`
+//! layer (dealer rotation, wind advance, score tracking, false-win
+//! replay — FR-M1..M4).
+//!
+//! The AIs and you share the same contract: every move is picked from
+//! (or validated against) the engine's `legal_commands` projection, so
+//! what the REPL offers is exactly what `apply` will accept (F1).
+//! The engine is authoritative — the REPL sends commands and renders
+//! observations; it never computes game state.
+//!
+//! The UI renders each tile as its authentic CJK face (一萬, 三条,
+//! 五筒, 東, 中, …) colored by suit — a client-side presentation
+//! layer over the stable wire names (`1m`, `5s`, `E`, …), which are
+//! never changed. It requires the `repl-ui` feature (crossterm), so
+//! the engine crate itself builds without any terminal dependency:
+//!
+//! ```sh
+//! cargo run --example repl --features repl-ui                 # interactive: you + 3 AIs
+//! cargo run --example repl --features repl-ui -- --seat W     # take the West seat
+//! cargo run --example repl --features repl-ui -- --seed 123   # different walls/AI dice
+//! cargo run --example repl --features repl-ui -- --auto       # four AIs play a full one-East match
+//! ```
+//!
+//! `--auto` is deterministic: the same seed replays the identical
+//! match (the same walls, the same AI dice). The seed also drives the
+//! per-hand wall shuffle (Fisher–Yates over the 144 canonical tile
+//! IDs, like `examples/sim.rs`).
+//!
+//! The match plays with `dealer_stays_on_draw: false` — the setting the
+//! demo's match scenario and the full-game fixture pin — so a match
+//! against random AIs (which draw most hands) still rotates the dealer
+//! and finishes in a playable number of hands. Pass `--stay` to play
+//! with the FR-R1 default (`true`) instead.
+//!
+//! The PRNG is inline SplitMix64 (NFR-6); the default seed is `0xC0FFEE`
+//! (the sim's "table dice").
+
+#![warn(clippy::all, clippy::perf, clippy::style, clippy::correctness)]
+
+#[cfg(feature = "repl-ui")]
+mod repl;
+#[cfg(feature = "repl-ui")]
+mod tiles;
+
+#[cfg(feature = "repl-ui")]
+fn main() {
+    repl::run();
+}
+
+#[cfg(not(feature = "repl-ui"))]
+fn main() {
+    eprintln!(
+        "the repl example renders with the `repl-ui` feature (crossterm):\n\
+         \n  \
+         cargo run --example repl --features repl-ui"
+    );
+    std::process::exit(2);
+}

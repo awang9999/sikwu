@@ -1713,3 +1713,36 @@ Two fixes to `examples/repl.rs` from playing it:
    tile goes to the face-up meld, which is already shown). The
    annotation renders only while the human holds the turn and resets
    at each hand boundary.
+
+## 2026-12-02 — REPL TUI effort: staged plan + Stage 1 landed (user request)
+
+User request: a proper terminal UI for the REPL — tile glyphs instead
+of text abbreviations, color, arrow-key action selection, a
+well-formatted board. To be done **in stages** so the user can check
+in on the UI after each one.
+
+Architecture decision: the rendering is a client-side presentation
+layer (same principle as the drawn-tile indicator). The engine and its
+wire format stay untouched; crossterm is an **optional** dependency
+behind the `repl-ui` feature (off by default), so the library and the
+other examples build with no terminal dependency. The example moved to
+`examples/repl/` (main.rs + repl.rs + tiles.rs) to host the staged
+modules.
+
+Stages:
+1. **CJK tile glyphs + suit colors** (line-based REPL) — Landed.
+   Authentic faces: 一萬/三条/五筒 (rank + 萬/条/筒), winds 東南西北,
+   dragons 中(red)/發(green)/白(dim), flowers 春夏秋冬梅兰菊竹
+   (magenta); dots blue, bamboo green, characters white+red-萬.
+   Requires a CJK-capable terminal font (table swap in tiles.rs if
+   not). Run: `cargo run --example repl --features repl-ui`.
+2. crossterm TUI: alternate screen, fixed table layout, arrow-key
+   move selection (↑↓ + Enter), Esc quits — pending user feedback on
+   stage 1.
+3. Polish: claim-flash/highlight, event log panel, tenpai readout,
+   wall progress — pending.
+
+Stage 1 verification: 327 tests (default, `--features repl-ui`,
+release), clippy clean in both configurations, fmt clean, doc 0
+warnings, demo + sim run (sim checksum unchanged — engine untouched),
+no-feature run prints the feature hint and exits 2.
