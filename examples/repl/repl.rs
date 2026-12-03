@@ -204,6 +204,11 @@ pub(crate) struct Repl {
     /// The engine's last rejection of a free-form slip — flashed in
     /// the TUI's action area at the next prompt.
     pub(crate) last_error: Option<String>,
+    /// The terminal's current size in cells (columns × rows),
+    /// queried at startup and updated on every resize event. The TUI
+    /// sizes every frame to it; `--auto` line mode never reads it.
+    pub(crate) term_w: usize,
+    pub(crate) term_h: usize,
 }
 
 impl Repl {
@@ -713,22 +718,31 @@ pub fn run() {
             "--stay" => stay_on_draw = true,
             "--seat" => {
                 i += 1;
-                match parse_seat(args.get(i).expect("--seat takes a value")) {
-                    Some(seat) => cli_seat = Some(seat),
+                match args.get(i) {
+                    Some(value) => match parse_seat(value) {
+                        Some(seat) => cli_seat = Some(seat),
+                        None => usage(),
+                    },
                     None => usage(),
                 }
             }
             "--seed" => {
                 i += 1;
-                seed = match parse_seed(args.get(i).expect("--seed takes a value")) {
-                    Some(value) => value,
+                seed = match args.get(i) {
+                    Some(value) => match parse_seed(value) {
+                        Some(parsed) => parsed,
+                        None => usage(),
+                    },
                     None => usage(),
                 };
             }
             "--tiles" => {
                 i += 1;
-                scheme = match parse_tiles(args.get(i).expect("--tiles takes a value")) {
-                    Some(value) => value,
+                scheme = match args.get(i) {
+                    Some(value) => match parse_tiles(value) {
+                        Some(parsed) => parsed,
+                        None => usage(),
+                    },
                     None => usage(),
                 };
             }
@@ -761,6 +775,8 @@ pub fn run() {
         quit: false,
         quit_mid_hand: false,
         last_error: None,
+        term_w: 0,
+        term_h: 0,
     };
 
     if auto {

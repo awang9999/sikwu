@@ -80,6 +80,128 @@ pub fn tile_width(kind: TileKind, scheme: Scheme) -> usize {
 }
 
 // -------------------------------------------------------------------
+// Display-width measurement and wrapping (terminal-size-aware layout)
+// -------------------------------------------------------------------
+
+/// Whether a character occupies two terminal cells (full-width):
+/// the mahjong block, CJK, wide punctuation, and emoji.
+fn is_wide(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F000..=0x1F02B
+            | 0x1F300..=0x1FAFF
+    )
+}
+
+/// The display width of a string in terminal cells: full-width
+/// characters count as 2, ANSI escape sequences (SGR styling) as 0.
+pub fn cells(s: &str) -> usize {
+    let mut w = 0usize;
+    let mut in_esc = false;
+    for c in s.chars() {
+        if in_esc {
+            if c.is_ascii_alphabetic() || c == '\x07' {
+                in_esc = false;
+            }
+            continue;
+        }
+        if c == '\u{1b}' {
+            in_esc = true;
+            continue;
+        }
+        w += if is_wide(c) { 2 } else { 1 };
+    }
+    w
+}
+
+/// Greedily wrap a plain line to at most `width` cells. The string is
+/// expected to already carry its leading indentation (which stays on
+/// the first line); `indent` is the number of spaces prefixed to each
+/// continuation line (counted toward `width`). Wraps at word
+/// boundaries where possible; a single word wider than the line is
+/// hard-split. A line that already fits is returned as-is; the empty
+/// string yields one empty line.
+pub fn wrap_cells(s: &str, width: usize, indent: usize) -> Vec<String> {
+    let avail = width.saturating_sub(indent);
+    if cells(s) <= width {
+        return vec![s.to_string()];
+    }
+    // Split off the leading whitespace (it stays on the first line).
+    let lead_end = s
+        .find(|c: char| !c.is_ascii_whitespace())
+        .unwrap_or(s.len());
+    let (lead, rest) = s.split_at(lead_end);
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut w = 0usize;
+    for piece in rest.split_inclusive(' ') {
+        // A piece is a word, optionally followed by its space.
+        let (word, _space) = match piece.strip_suffix(' ') {
+            Some(word) => (word, true),
+            None => (piece, false),
+        };
+        if word.is_empty() {
+            continue;
+        }
+        let ww = cells(word);
+        if ww > avail {
+            // A word wider than the whole line: flush, then hard-split.
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+                w = 0;
+            }
+            for c in word.chars() {
+                let cw = if is_wide(c) { 2 } else { 1 };
+                if w + cw > avail && !cur.is_empty() {
+                    lines.push(std::mem::take(&mut cur));
+                    w = 0;
+                }
+                cur.push(c);
+                w += cw;
+            }
+            continue;
+        }
+        // The joining space counts toward the width.
+        if w + 1 + ww > avail && !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+            w = 0;
+        }
+        if w == 0 {
+            cur = word.to_string();
+            w = ww;
+        } else {
+            cur.push(' ');
+            cur.push_str(word);
+            w += 1 + ww;
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    let mut out = Vec::with_capacity(lines.len());
+    for (i, line) in lines.into_iter().enumerate() {
+        out.push(if i == 0 {
+            format!("{lead}{line}")
+        } else {
+            format!("{}{line}", " ".repeat(indent))
+        });
+    }
+    out
+}
+
+// -------------------------------------------------------------------
 // The English scheme
 // -------------------------------------------------------------------
 
@@ -186,5 +308,59 @@ fn emoji(kind: TileKind) -> char {
             Flower::Chrysanthemum => '\u{1F028}',
             Flower::Bamboo => '\u{1F029}',
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_labels_are_distinct() {
+        let mut seen = std::collections::HashSet::new();
+        for k in TileKind::all() {
+            let l = label(k);
+            assert!(seen.insert(l), "duplicate label {l:?}");
+        }
+    }
+
+    #[test]
+    fn cells_counts_wide_chars_as_two() {
+        // A mahjong tile is one scalar but two terminal cells.
+        assert_eq!(cells("🀐🀐🀐"), 6);
+        assert_eq!(cells("ab🀐c"), 5);
+        assert_eq!(cells("abc"), 3);
+        assert_eq!(cells(""), 0);
+        // ANSI SGR sequences carry no cells.
+        assert_eq!(cells("\x1b[1mab\x1b[0m"), 2);
+    }
+
+    #[test]
+    fn wrap_cells_keeps_short_lines_untouched() {
+        assert_eq!(wrap_cells("  hi there", 40, 2), vec!["  hi there"]);
+    }
+
+    #[test]
+    fn wrap_cells_wraps_at_word_boundaries() {
+        let lines = wrap_cells("  the engine is authoritative and checked", 30, 2);
+        for l in &lines {
+            assert!(cells(l) <= 30, "{l:?} too wide");
+        }
+        assert_eq!(lines[0], "  the engine is authoritative");
+        assert_eq!(lines[1], "  and checked");
+        let joined: String = lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+        assert_eq!(joined, "the engine is authoritative and checked");
+    }
+
+    #[test]
+    fn wrap_cells_hard_splits_overlong_words() {
+        let lines = wrap_cells(&format!("  {}", "x".repeat(50)), 20, 2);
+        for l in &lines {
+            assert!(cells(l) <= 20, "{l:?} too wide");
+        }
+        // continuation lines are indented by exactly `indent` spaces
+        assert!(lines[1].starts_with("  x"));
+        let total: usize = lines.iter().map(|l| l.chars().count() - 2).sum();
+        assert_eq!(total, 50);
     }
 }

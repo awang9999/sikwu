@@ -63,12 +63,9 @@ use sikwu::observation::MeldView;
 use sikwu::phase::{Outcome, Phase, PhasePublic, TurnSource};
 use sikwu::tile::{TileId, TileKind};
 
-/// The wrap width for the selector row and the river rows.
-const ROW_WIDTH: usize = 74;
-
-/// The width of the frame separator line (the two leading spaces are
-/// added by the caller).
-const SEP_WIDTH: usize = 72;
+/// The minimum window width at which a game frame is coherent; below
+/// it the TUI shows the resize notice instead.
+const MIN_W: usize = 44;
 
 // ---------------------------------------------------------------------
 // Terminal guard
@@ -120,6 +117,8 @@ enum Key {
     Esc,
     Q,
     H,
+    /// The window was resized — the caller simply redraws.
+    Resize,
     Char(char),
 }
 
@@ -143,9 +142,10 @@ fn to_key(k: &KeyEvent) -> Option<Key> {
 }
 
 impl Repl {
-    /// Block until a key the TUI cares about is pressed. `None` if the
-    /// event stream errors (treated as the user leaving).
-    fn wait_key(&self) -> Option<Key> {
+    /// Block until a key the TUI cares about is pressed (or the window
+    /// is resized — then [`Key::Resize`]). `None` if the event stream
+    /// errors (treated as the user leaving).
+    fn wait_key(&mut self) -> Option<Key> {
         loop {
             match event::read() {
                 Ok(Event::Key(k)) => {
@@ -153,7 +153,12 @@ impl Repl {
                         return Some(key);
                     }
                 }
-                Ok(_) => {} // resizes, paste, focus — ignored
+                Ok(Event::Resize(w, h)) => {
+                    self.term_w = w as usize;
+                    self.term_h = h as usize;
+                    return Some(Key::Resize);
+                }
+                Ok(_) => {} // paste, focus — ignored
                 Err(_) => return None,
             }
         }
@@ -300,15 +305,15 @@ impl Selector {
         self.items.iter().map(|item| item.cmd).collect()
     }
 
-    /// The row's lines (wrapped at [`ROW_WIDTH`]) with the underbracket
+    /// The row's lines (wrapped at `wrap` cells) with the underbracket
     /// inserted directly beneath the line holding the selected entry.
-    fn render(&self) -> Vec<String> {
+    fn render(&self, wrap: usize) -> Vec<String> {
         // Greedy wrap: an item starts a new line if it would not fit.
         let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
         let mut cur = 0usize;
         for i in 0..self.items.len() {
             let w = self.items[i].width(self.scheme);
-            if cur > 0 && cur + 1 + w > ROW_WIDTH {
+            if cur > 0 && cur + 1 + w > wrap {
                 lines.push(Vec::new());
                 cur = 0;
             }
@@ -361,7 +366,7 @@ struct StaticItem {
 
 /// A ←/→/⏎ selector loop over static items. `None` if the user quits
 /// or the event stream errors.
-fn static_select(repl: &Repl, title: &str, items: &[StaticItem], help: &str) -> Option<usize> {
+fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str) -> Option<usize> {
     let mut selected = 0usize;
     loop {
         let mut lines: Vec<String> = Vec::new();
@@ -393,7 +398,9 @@ fn static_select(repl: &Repl, title: &str, items: &[StaticItem], help: &str) -> 
         };
         lines.push(format!("{}{}", " ".repeat(col), caret));
         lines.push(String::new());
-        lines.push(help.dim().to_string());
+        for line in tiles::wrap_cells(&format!("  {help}"), repl.term_w, 2) {
+            lines.push(line.dim().to_string());
+        }
         repl.print_frame(&lines);
         match repl.wait_key()? {
             Key::Left => {
@@ -433,22 +440,109 @@ fn seat_items() -> [StaticItem; 4] {
     ]
 }
 
+/// Wrap a plain line (its leading spaces included) to `width` and
+/// apply the same style to every resulting line.
+fn styled_wrap(
+    plain: String,
+    width: usize,
+    indent: usize,
+    style: impl Fn(String) -> String,
+) -> Vec<String> {
+    tiles::wrap_cells(&plain, width, indent)
+        .into_iter()
+        .map(style)
+        .collect()
+}
+
 // ---------------------------------------------------------------------
 // Frames
 // ---------------------------------------------------------------------
 
 impl Repl {
     /// Write one frame: full-screen clear, top-anchored, cursor stays
-    /// hidden.
+    /// hidden. A frame that does not fit the window is replaced by the
+    /// resize notice (the window is re-measured on every resize event,
+    /// so the real frame returns as soon as it fits).
     fn print_frame(&self, lines: &[String]) {
+        let final_lines: Vec<String> = if self.term_w < MIN_W || lines.len() > self.term_h {
+            self.resize_notice(lines)
+        } else {
+            lines.to_vec()
+        };
         let mut buf = String::new();
-        for line in lines {
+        for line in &final_lines {
             buf.push_str(line);
             buf.push('\n');
         }
         let _ = crossterm::execute!(io::stdout(), MoveTo(0, 0), Clear(ClearType::All));
         let _ = io::stdout().write_all(buf.as_bytes());
         let _ = io::stdout().flush();
+    }
+
+    /// The "please resize" stand-in shown while a frame does not fit
+    /// the window.
+    fn resize_notice(&self, lines: &[String]) -> Vec<String> {
+        let mut out = vec![String::new()];
+        out.extend(styled_wrap(
+            "  the terminal is too small for this frame".to_string(),
+            self.term_w,
+            2,
+            |s| s.bold().to_string(),
+        ));
+        if self.term_w >= 64 {
+            let need_w = lines
+                .iter()
+                .map(|l| tiles::cells(l))
+                .max()
+                .unwrap_or(MIN_W)
+                .max(MIN_W);
+            let need_h = lines.len().max(self.term_h);
+            out.extend(styled_wrap(
+                format!(
+                    "  you have {} columns × {} lines — this frame needs {} × {}",
+                    self.term_w, self.term_h, need_w, need_h
+                ),
+                self.term_w,
+                2,
+                |s| s,
+            ));
+        }
+        out.extend(styled_wrap(
+            "  make the window bigger — the frame returns when it fits".to_string(),
+            self.term_w,
+            2,
+            |s| s.dim().to_string(),
+        ));
+        out.truncate(self.term_h.max(1));
+        out
+    }
+
+    /// The frame separator (dim, board → action area), sized to the
+    /// window.
+    fn separator(&self) -> String {
+        ("  ".to_string() + &"─".repeat(self.term_w.saturating_sub(2)))
+            .dim()
+            .to_string()
+    }
+
+    /// The recent feed lines (the last few of the event feed — the
+    /// count adapts to the window height so a tall board still fits).
+    fn feed_lines(&self) -> Vec<String> {
+        let n = if self.term_h >= 28 {
+            4
+        } else if self.term_h >= 24 {
+            2
+        } else {
+            0
+        };
+        let start = self.feed.len().saturating_sub(n);
+        let mut out = Vec::new();
+        for line in &self.feed[start..] {
+            for wrapped in tiles::wrap_cells(&format!("  {line}"), self.term_w, 2) {
+                out.push(wrapped.dim().to_string());
+            }
+        }
+        out
     }
 
     /// The board section of a game frame: header, the hand (the drawn
@@ -466,29 +560,49 @@ impl Repl {
             obs.wall.live_remaining,
             obs.wall.dead_remaining
         );
-        lines.push(format!("═══ {header} ═══").bold().to_string());
+        let framed = format!("═══ {header} ═══");
+        // The framed header overflows narrow windows; the plain one
+        // wraps instead.
+        if tiles::cells(&framed) <= self.term_w {
+            lines.push(framed.bold().to_string());
+        } else {
+            for line in tiles::wrap_cells(&format!("  {header}"), self.term_w, 2) {
+                lines.push(line.bold().to_string());
+            }
+        }
         lines.push(String::new());
 
         // The hand, with the drawn tile set apart (the client-side
         // observation diff — the authoritative stream is untouched).
+        // Wraps under the prefix when the window is narrow.
         let hand = &obs.hand;
-        if let Some(drawn) = self.drawn_tile(engine) {
+        let prefix = format!("  your hand ({}): ", hand.len());
+        let avail = self.term_w.saturating_sub(prefix.len());
+        let base = if let Some(drawn) = self.drawn_tile(engine) {
             let mut base = hand.clone();
             if let Some(pos) = base.iter().position(|id| id.kind() == drawn) {
                 base.remove(pos);
             }
-            lines.push(format!(
-                "  your hand ({}): {}  |  {} (just drew)",
-                hand.len(),
-                tiles::tiles(&base, self.glyphs),
-                tiles::tile(drawn, self.glyphs).bold()
-            ));
+            base
         } else {
-            lines.push(format!(
-                "  your hand ({}): {}",
-                hand.len(),
-                tiles::tiles(hand, self.glyphs)
-            ));
+            hand.clone()
+        };
+        let mut rows = tiles::tile_lines(&base, self.glyphs, avail);
+        if let Some(drawn) = self.drawn_tile(engine) {
+            let drawn_part = format!("| {} (just drew)", tiles::tile(drawn, self.glyphs).bold());
+            match rows.last_mut() {
+                Some(last) if tiles::cells(last) + 2 + tiles::cells(&drawn_part) <= avail => {
+                    last.push_str(&format!("  {drawn_part}"));
+                }
+                _ => rows.push(drawn_part),
+            }
+        }
+        for (i, row) in rows.iter().enumerate() {
+            lines.push(if i == 0 {
+                format!("{prefix}{row}")
+            } else {
+                format!("{}{row}", " ".repeat(prefix.len()))
+            });
         }
 
         let yours: Vec<&MeldView> = obs.melds.iter().filter(|m| m.by == self.viewer()).collect();
@@ -518,7 +632,11 @@ impl Repl {
         lines.push("  rivers:".to_string());
         for index in 0..4 {
             let seat = Seat::from_index(index).expect("a seat index is in 0..4");
-            let wrapped = tiles::tile_lines(&obs.rivers[index], self.glyphs, 64);
+            let wrapped = tiles::tile_lines(
+                &obs.rivers[index],
+                self.glyphs,
+                self.term_w.saturating_sub(8),
+            );
             for (i, row) in wrapped.iter().enumerate() {
                 if i == 0 {
                     lines.push(format!("    {:<3} {row}", repl::seat_short(seat)));
@@ -539,22 +657,6 @@ impl Repl {
         lines
     }
 
-    /// The frame separator (dim, board → action area).
-    fn separator(&self) -> String {
-        ("  ".to_string() + &"─".repeat(SEP_WIDTH))
-            .dim()
-            .to_string()
-    }
-
-    /// The recent feed lines (the last four of the event feed).
-    fn feed_lines(&self) -> Vec<String> {
-        let start = self.feed.len().saturating_sub(4);
-        self.feed[start..]
-            .iter()
-            .map(|line| format!("  {line}").dim().to_string())
-            .collect()
-    }
-
     /// The human's prompt frame: the board, the feed, the note, the
     /// selector row, a flashed error if any, and the key help.
     fn draw_select_frame(
@@ -568,22 +670,30 @@ impl Repl {
         let mut lines = self.board_lines(engine);
         lines.push(self.separator());
         lines.extend(self.feed_lines());
-        lines.push(note.to_string());
-        lines.extend(sel.render());
+        lines.extend(styled_wrap(note.to_string(), self.term_w, 2, |s| s));
+        lines.extend(sel.render(self.term_w.saturating_sub(2)));
         if let Some(err) = error {
-            lines.push(format!("  {err}").red().to_string());
+            lines.extend(styled_wrap(format!("  {err}"), self.term_w, 2, |s| {
+                s.red().to_string()
+            }));
         }
         if buffer.is_empty() {
-            lines.push(
-                "  ←/→ choose · ⏎ play · type a command · h help · q quit"
-                    .dim()
-                    .to_string(),
-            );
+            lines.extend(styled_wrap(
+                "  ←/→ choose · ⏎ play · type a command · h help · q quit".to_string(),
+                self.term_w,
+                2,
+                |s| s.dim().to_string(),
+            ));
         } else {
-            lines.push(
-                format!("  > {buffer}").bold().to_string()
-                    + "   ⏎ submit · esc clear".dim().to_string().as_str(),
-            );
+            let plain = format!("  > {buffer}   ⏎ submit · esc clear");
+            if tiles::cells(&plain) <= self.term_w {
+                lines.push(
+                    format!("  > {buffer}").bold().to_string()
+                        + "   ⏎ submit · esc clear".dim().to_string().as_str(),
+                );
+            } else {
+                lines.extend(styled_wrap(plain, self.term_w, 2, |s| s.bold().to_string()));
+            }
         }
         self.print_frame(&lines);
     }
@@ -620,18 +730,18 @@ impl Repl {
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    out.push(
+                    out.extend(styled_wrap(
                         format!(
                             "  ★ {:?} WINS — {} faan ({}) — {} points",
                             winner.winner,
                             winner.total,
                             fans,
                             winner.points.to_json()
-                        )
-                        .red()
-                        .bold()
-                        .to_string(),
-                    );
+                        ),
+                        self.term_w,
+                        2,
+                        |s| s.red().bold().to_string(),
+                    ));
                 }
                 if let Some(revealed) = &obs.winner_hands {
                     for hand in revealed {
@@ -640,66 +750,89 @@ impl Repl {
                             .iter()
                             .map(|m| repl::meld_str(m, self.glyphs))
                             .collect();
-                        if melds.is_empty() {
-                            out.push(format!(
+                        let plain = if melds.is_empty() {
+                            format!(
                                 "    {}'s hand: {}",
                                 repl::seat_short(hand.winner),
                                 tiles::tiles(&hand.hand, self.glyphs)
-                            ));
+                            )
                         } else {
-                            out.push(format!(
+                            format!(
                                 "    {}'s hand: {}  +  {}",
                                 repl::seat_short(hand.winner),
                                 tiles::tiles(&hand.hand, self.glyphs),
                                 melds.join("  |  ")
-                            ));
-                        }
+                            )
+                        };
+                        out.extend(styled_wrap(plain, self.term_w, 4, |s| s));
                     }
                 }
-                out.push(format!(
-                    "    transfers: E {:+}  S {:+}  W {:+}  N {:+}",
-                    transfers[0].to_json(),
-                    transfers[1].to_json(),
-                    transfers[2].to_json(),
-                    transfers[3].to_json()
+                out.extend(styled_wrap(
+                    format!(
+                        "    transfers: E {:+}  S {:+}  W {:+}  N {:+}",
+                        transfers[0].to_json(),
+                        transfers[1].to_json(),
+                        transfers[2].to_json(),
+                        transfers[3].to_json()
+                    ),
+                    self.term_w,
+                    4,
+                    |s| s,
                 ));
             }
             Outcome::FalseWin { by, penalty } => {
-                out.push(
+                out.extend(styled_wrap(
                     format!(
                         "  ✗ {:?} declared a FALSE WIN (no winning shape, or below the 3-fan minimum)",
                         by
-                    )
-                    .yellow()
-                    .to_string(),
-                );
+                    ),
+                    self.term_w,
+                    2,
+                    |s| s.yellow().to_string(),
+                ));
                 if let Some(revealed) = &obs.winner_hands {
                     for hand in revealed {
-                        out.push(format!(
-                            "    {}'s hand: {}",
-                            repl::seat_short(hand.winner),
-                            tiles::tiles(&hand.hand, self.glyphs)
+                        out.extend(styled_wrap(
+                            format!(
+                                "    {}'s hand: {}",
+                                repl::seat_short(hand.winner),
+                                tiles::tiles(&hand.hand, self.glyphs)
+                            ),
+                            self.term_w,
+                            4,
+                            |s| s,
                         ));
                     }
                 }
-                out.push(format!(
-                    "    penalty: E {:+}  S {:+}  W {:+}  N {:+}",
-                    penalty[0].to_json(),
-                    penalty[1].to_json(),
-                    penalty[2].to_json(),
-                    penalty[3].to_json()
+                out.extend(styled_wrap(
+                    format!(
+                        "    penalty: E {:+}  S {:+}  W {:+}  N {:+}",
+                        penalty[0].to_json(),
+                        penalty[1].to_json(),
+                        penalty[2].to_json(),
+                        penalty[3].to_json()
+                    ),
+                    self.term_w,
+                    4,
+                    |s| s,
                 ));
             }
             Outcome::Draw => {
-                out.push("  — drawn hand: the wall was exhausted, no score change.".to_string());
+                out.extend(styled_wrap(
+                    "  — drawn hand: the wall was exhausted, no score change.".to_string(),
+                    self.term_w,
+                    2,
+                    |s| s,
+                ));
             }
         }
         if matches!(outcome, Outcome::FalseWin { .. }) {
-            out.push(
-                "  (the false hand is replayed on the same wall — FR-M4)"
-                    .dim()
-                    .to_string(),
-            );
+            out.extend(styled_wrap(
+                "  (the false hand is replayed on the same wall — FR-M4)".to_string(),
+                self.term_w,
+                2,
+                |s| s.dim().to_string(),
+            ));
         }
         out
     }
@@ -767,6 +900,7 @@ impl Repl {
                         buffer.push('h');
                     }
                 }
+                Key::Resize => {} // the loop redraws at the new size
                 Key::Char(c) => buffer.push(c),
             }
         }
@@ -1010,8 +1144,13 @@ impl Repl {
 // ---------------------------------------------------------------------
 
 impl Repl {
+    /// The frame's horizontal rule, sized to the window.
+    fn rule_line(&self) -> String {
+        "  ".to_string() + &"━".repeat(self.term_w.saturating_sub(2))
+    }
+
     /// The welcome frame: ⏎ (or y) starts the match, q/Esc leaves.
-    fn welcome(&self) -> bool {
+    fn welcome(&mut self) -> bool {
         let seat = self.human.expect("the seat is chosen before the welcome");
         let scheme_note = match self.glyphs {
             Scheme::Emoji => {
@@ -1020,47 +1159,40 @@ impl Repl {
             Scheme::English => "  tile glyphs: english labels",
         };
         loop {
-            let mut lines: Vec<String> = Vec::new();
-            lines.push(String::new());
-            lines.push(
-                "  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                    .cyan()
-                    .to_string(),
-            );
-            lines.push(
+            let mut lines: Vec<String> = vec![
+                String::new(),
+                self.rule_line().cyan().to_string(),
                 "       s i k w u  —  Hong Kong mahjong (144 tiles)"
                     .bold()
                     .to_string(),
-            );
-            lines.push(
-                "  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                    .cyan()
-                    .to_string(),
-            );
-            lines.push(String::new());
-            lines.push(format!(
-                "  you are {:?} · seed {} · dealer stays on a draw: {}",
-                seat,
-                self.seed,
-                if self.match_.rules.dealer_stays_on_draw {
-                    "yes"
-                } else {
-                    "no"
-                }
+                self.rule_line().cyan().to_string(),
+                String::new(),
+            ];
+            lines.extend(styled_wrap(
+                format!(
+                    "  you are {:?} · seed {} · dealer stays on a draw: {}",
+                    seat,
+                    self.seed,
+                    if self.match_.rules.dealer_stays_on_draw {
+                        "yes"
+                    } else {
+                        "no"
+                    }
+                ),
+                self.term_w,
+                2,
+                |s| s,
             ));
             lines.push("  the other three seats are legal-command AIs".to_string());
-            lines.push(scheme_note.to_string());
+            lines.extend(styled_wrap(scheme_note.to_string(), self.term_w, 2, |s| s));
             lines.push(String::new());
-            lines.push(
-                "  the engine is authoritative: every move is offered from"
-                    .dim()
+            lines.extend(styled_wrap(
+                "  the engine is authoritative: every move is offered from legal_commands and checked by apply (F1)"
                     .to_string(),
-            );
-            lines.push(
-                "  legal_commands and checked by apply (F1)"
-                    .dim()
-                    .to_string(),
-            );
+                self.term_w,
+                2,
+                |s| s.dim().to_string(),
+            ));
             lines.push(String::new());
             lines.push("  ⏎ start · q quit".dim().to_string());
             self.print_frame(&lines);
@@ -1074,77 +1206,100 @@ impl Repl {
 
     /// The key reference (press any key to continue).
     fn draw_help(&self) {
-        let lines = vec![
-            String::new(),
-            "  keys".bold().to_string(),
-            "    ← / →      move the underbracket".to_string(),
-            "    ⏎ (enter)  play the selected move — or submit a typed command".to_string(),
-            "    esc        clear the typed text (quit when the text is empty)".to_string(),
-            "    h          this help".to_string(),
-            "    q          leave the table".to_string(),
-            String::new(),
-            "  type a command directly (the engine stays the arbiter):"
-                .bold()
-                .to_string(),
-            "    d 5m / discard 5m · tsumo / t · win / w · pung".to_string(),
-            "    chow 6d 7d 8d · kong c|a|o 4s · pass".to_string(),
-            String::new(),
-            "  the underbracketed row is your seat's legal_commands (F1):"
-                .dim()
-                .to_string(),
-            "  on your turn it is your hand (the bold tile is the one you"
-                .dim()
-                .to_string(),
-            "  just drew, shown last) plus the in-turn kongs and tsumo;"
-                .dim()
-                .to_string(),
-            "  in a claims phase it is your claim options."
-                .dim()
-                .to_string(),
-            String::new(),
-            "  any key to continue".dim().to_string(),
-        ];
+        let mut lines: Vec<String> = vec![String::new()];
+        lines.extend(styled_wrap("  keys".to_string(), self.term_w, 2, |s| {
+            s.bold().to_string()
+        }));
+        for plain in [
+            "    ← / →      move the underbracket",
+            "    ⏎ (enter)  play the selected move — or submit a typed command",
+            "    esc        clear the typed text (quit when the text is empty)",
+            "    h          this help",
+            "    q          leave the table",
+        ] {
+            lines.extend(styled_wrap(plain.to_string(), self.term_w, 4, |s| s));
+        }
+        lines.push(String::new());
+        lines.extend(styled_wrap(
+            "  type a command directly (the engine stays the arbiter):".to_string(),
+            self.term_w,
+            2,
+            |s| s.bold().to_string(),
+        ));
+        for plain in [
+            "    d 5m / discard 5m · tsumo / t · win / w · pung",
+            "    chow 6d 7d 8d · kong c|a|o 4s · pass",
+        ] {
+            lines.extend(styled_wrap(plain.to_string(), self.term_w, 4, |s| s));
+        }
+        lines.push(String::new());
+        lines.extend(styled_wrap(
+            "  the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the bold tile is the one you just drew, shown last) plus the in-turn kongs and tsumo; in a claims phase it is your claim options.".to_string(),
+            self.term_w,
+            2,
+            |s| s.dim().to_string(),
+        ));
+        lines.push(String::new());
+        lines.extend(styled_wrap(
+            "  any key to continue".to_string(),
+            self.term_w,
+            2,
+            |s| s.dim().to_string(),
+        ));
         self.print_frame(&lines);
     }
 
     /// The closing frame (any key exits).
-    fn closing(&self) {
+    fn closing(&mut self) {
         let mut lines: Vec<String> = vec![
             String::new(),
-            "  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                .cyan()
-                .to_string(),
+            self.rule_line().cyan().to_string(),
             "       s i k w u  —  Hong Kong mahjong".bold().to_string(),
-            "  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                .cyan()
-                .to_string(),
+            self.rule_line().cyan().to_string(),
             String::new(),
         ];
         if self.quit_mid_hand {
-            lines.push(
-                "  you left the table mid-hand — the engine's state was authoritative"
-                    .yellow()
-                    .to_string(),
-            );
+            lines.extend(styled_wrap(
+                "  you left the table mid-hand — the engine's state was authoritative".to_string(),
+                self.term_w,
+                2,
+                |s| s.yellow().to_string(),
+            ));
         }
         if self.match_.game_over() {
-            lines.push("  the one-East match is over (FR-M3)".to_string());
+            lines.extend(styled_wrap(
+                "  the one-East match is over (FR-M3)".to_string(),
+                self.term_w,
+                2,
+                |s| s,
+            ));
         }
         let s = &self.match_.scores;
-        lines.push(
+        lines.extend(styled_wrap(
             format!(
                 "  final scores: E {}  S {}  W {}  N {}",
                 s[0].to_json(),
                 s[1].to_json(),
                 s[2].to_json(),
                 s[3].to_json()
-            )
-            .bold()
-            .to_string(),
-        );
-        lines.push(format!("  hands played: {}", self.match_.hands_played()));
+            ),
+            self.term_w,
+            2,
+            |s| s.bold().to_string(),
+        ));
+        lines.extend(styled_wrap(
+            format!("  hands played: {}", self.match_.hands_played()),
+            self.term_w,
+            2,
+            |s| s,
+        ));
         lines.push(String::new());
-        lines.push("  thanks for playing — press any key".dim().to_string());
+        lines.extend(styled_wrap(
+            "  thanks for playing — press any key".to_string(),
+            self.term_w,
+            2,
+            |s| s.dim().to_string(),
+        ));
         self.print_frame(&lines);
         let _ = self.wait_key();
     }
@@ -1159,6 +1314,11 @@ impl Repl {
 /// path.
 pub fn run_tui(repl: &mut Repl) {
     let _guard = TermGuard::enter();
+
+    // The window size (re-measured on every resize event).
+    let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
+    repl.term_w = w as usize;
+    repl.term_h = h as usize;
 
     // The seat (if the CLI did not give one).
     if repl.human.is_none() {
