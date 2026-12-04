@@ -1,7 +1,9 @@
 //! Stage 2d of the REPL's TUI effort: the alternate-screen terminal
-//! UI as a *table* — the four seats laid out by cardinal direction
-//! (north across the top, west left, east right, you at the bottom),
-//! with the event feed in the middle of the table.
+//! UI as a *table* — the three opponents laid out relative to you
+//! (the opposite seat across the top, the left-hand seat on the
+//! left, the right-hand seat on the right), you at the bottom, with
+//! the event feed in the middle of the table. Every seat — including
+//! yours — shows its score, river, and exposed melds.
 //!
 //! The layout is *positioned*, not streamed: line wrap is disabled,
 //! and every element is drawn at an absolute (col, row) computed from
@@ -14,16 +16,17 @@
 //! ```text
 //!        hand 1 · round East · dealer East · wall 77 live / 10 dead
 //!
-//!                     north · 0 pts
-//!                       5m  7d  3s
+//!                      west · 0 pts
+//!                        8s  E
 //!
-//!  west · 0 pts                         east · 0 pts
-//!    8s  E                               4p
+//!  south · 0 pts                          north · 0 pts
+//!    5m 7d 3s                                4p
 //!
 //!              South: discards 8s
 //!              you: discards 5m
 //!
 //!                you (east) · 0 pts
+//!                      5m 7d 3s
 //!   it's your turn — the deal (14 tiles) · discard one of your 14 tiles
 //!                 ┌──┐┌──┐┌──┐┌──┐┌──┐┌──┐ ... ┌──┐
 //!                 │5m││7d││7d││9d││1s││6s│ ... │E │
@@ -771,11 +774,15 @@ impl Repl {
         label
     }
 
-    /// The table, top-anchored: the header (row 0), the opposite seat
-    /// (north) across the top, the two side seats (west left, east
-    /// right) — each with its score, river, and melds — and the free
-    /// row the feed zone starts at. Everything below that row belongs
-    /// to the frame's bottom block (the feed fills the middle).
+    /// The table, top-anchored: the header (row 0), then the three
+    /// *opponents* relative to the viewer — the opposite seat across
+    /// the top, the left-hand seat on the left, the right-hand seat
+    /// on the right — each with its score, river, and melds — and the
+    /// free row the feed zone starts at. The viewer's own seat (its
+    /// river and melds) belongs to the frame's bottom block, so every
+    /// seat is shown exactly once, no matter which seat the viewer
+    /// holds. Everything below the feed zone belongs to that bottom
+    /// block (the feed fills the middle).
     fn table_top(&self, engine: &Engine) -> (Vec<Cell>, usize) {
         let obs = engine.observe(self.viewer());
         let w = self.term_w;
@@ -797,23 +804,30 @@ impl Repl {
         }
         r += 1; // the gap under the header
 
-        let north = Seat::North;
-        let west = Seat::West;
-        let east = Seat::East;
+        // The table is relative to the viewer: the viewer is always
+        // at the bottom, so the three columns are the opponents —
+        // opposite across the top, left-hand on the left, right-hand
+        // on the right (turns proceed counter-clockwise, so the
+        // right-hand seat is the one that plays just before the
+        // viewer).
+        let you = self.viewer();
+        let opposite = Seat::from_index((you.index() + 2) % 4).expect("a seat index is in 0..4");
+        let left = Seat::from_index((you.index() + 1) % 4).expect("a seat index is in 0..4");
+        let right = Seat::from_index((you.index() + 3) % 4).expect("a seat index is in 0..4");
         let wrap = w.saturating_sub(4);
         let half = wrap / 2;
 
         // The opposite seat (top, centered): label, river, melds.
-        cells.push(cell_centered(r, self.seat_label(&obs, north, false), w));
+        cells.push(cell_centered(r, self.seat_label(&obs, opposite, false), w));
         r += 1;
-        let n_river = self.river_str(&obs.rivers[north.index()]);
+        let n_river = self.river_str(&obs.rivers[opposite.index()]);
         if !n_river.is_empty() {
             for line in tiles::wrap_cells(&n_river, wrap, 0) {
                 cells.push(cell_centered(r, line, w));
                 r += 1;
             }
         }
-        let n_melds = self.melds_str(&obs.melds, north);
+        let n_melds = self.melds_str(&obs.melds, opposite);
         if !n_melds.is_empty() {
             for line in tiles::wrap_cells(&n_melds, wrap, 0) {
                 cells.push(cell_centered(r, line, w));
@@ -823,13 +837,13 @@ impl Repl {
         r += 1; // the gap under the opposite seat
 
         // The side seats (left and right on the same rows).
-        let w_label = self.seat_label(&obs, west, false);
-        let e_label = self.seat_label(&obs, east, false);
+        let w_label = self.seat_label(&obs, left, false);
+        let e_label = self.seat_label(&obs, right, false);
         cells.push(Cell::new(2, r, w_label));
         cells.push(cell_right(r, &e_label, w));
         r += 1;
-        let w_river = self.river_str(&obs.rivers[west.index()]);
-        let e_river = self.river_str(&obs.rivers[east.index()]);
+        let w_river = self.river_str(&obs.rivers[left.index()]);
+        let e_river = self.river_str(&obs.rivers[right.index()]);
         if !w_river.is_empty() || !e_river.is_empty() {
             let w_lines: Vec<String> = if w_river.is_empty() {
                 Vec::new()
@@ -851,8 +865,8 @@ impl Repl {
             }
             r += w_lines.len().max(e_lines.len());
         }
-        let w_melds = self.melds_str(&obs.melds, west);
-        let e_melds = self.melds_str(&obs.melds, east);
+        let w_melds = self.melds_str(&obs.melds, left);
+        let e_melds = self.melds_str(&obs.melds, right);
         if !w_melds.is_empty() || !e_melds.is_empty() {
             let w_lines: Vec<String> = if w_melds.is_empty() {
                 Vec::new()
@@ -907,11 +921,12 @@ impl Repl {
             .collect()
     }
 
-    /// The human's prompt frame: the table (top-anchored), the feed
-    /// (the middle), and the bottom-anchored action area: the "you"
-    /// label, a flashed error, the note, the hand (claims phase only —
-    /// on your turn the selector *is* the hand), your melds, the
-    /// selector, and the key help.
+    /// The human's prompt frame: the table (top-anchored — the three
+    /// opponents relative to you), the feed (the middle), and the
+    /// bottom-anchored action area: the "you" label, your river, a
+    /// flashed error, the note, the hand (claims phase only — on your
+    /// turn the selector *is* the hand), your melds, the selector, and
+    /// the key help.
     fn draw_select_frame(
         &self,
         engine: &Engine,
@@ -937,7 +952,20 @@ impl Repl {
             self.hand_rows(engine, wrap)
         };
         let yours: Vec<&MeldView> = obs.melds.iter().filter(|m| m.by == self.viewer()).collect();
+        // Your own river (centered, at most two wrapped lines) — the
+        // three columns above are always the opponents, so your
+        // river lives here, no matter which seat you hold.
+        let my_river_lines: Vec<String> = if self
+            .river_str(&obs.rivers[self.viewer().index()])
+            .is_empty()
+        {
+            Vec::new()
+        } else {
+            tiles::wrap_cells(&self.river_str(&obs.rivers[self.viewer().index()]), wrap, 0)
+        };
+        let my_river_rows = my_river_lines.len().min(2);
         let bottom_h = 1 // the "you" label
+            + my_river_rows
             + usize::from(error.is_some())
             + note_rows
             + hand_rows.len()
@@ -960,6 +988,10 @@ impl Repl {
         }
         cells.push(cell_centered(r, you_label, w));
         r += 1;
+        for line in my_river_lines.iter().take(2) {
+            cells.push(cell_centered(r, line.clone(), w));
+            r += 1;
+        }
         if let Some(err) = error {
             cells.push(Cell::new(2, r, err.as_str().red().to_string()));
             r += 1;
