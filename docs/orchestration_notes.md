@@ -1959,3 +1959,34 @@ harness before shipping):**
 **Follow-up (stage 3, not started):** claim-flash highlight,
 scrolling event log, tenpai readout, wall progress bar — all
 client-side.
+
+## 2026-02-14 (2) — TUI alignment fixes (landed, verified)
+
+**Trigger.** User: "much better", but two things still misaligned —
+the pre-game key-press hints, and the caret that signals the
+selected tile.
+
+**Root cause (the caret).** The seat-selector `StaticItem` widths
+were hand-copied and every one was one cell too wide (`[east]` is 6
+cells, declared 7; `[south]` 7/8; `[west]` 6/7; `[north]` 7/8).
+`static_select` places each item at the running sum of declared
+widths + 1, so each item after the first landed one cell too far
+right (the visible "double spaces") and the caret — built from the
+same widths — drifted 1–3 cells from the selected label. Fix:
+`StaticItem::new` computes the width from the label via
+`tiles::cells` (commit `9020615`). The in-game hand caret was
+verified exact (tile widths are computed, not hand-copied) — the
+drift was the seat frame only.
+
+**Also fixed.** The seat frame's key hint was left-pinned at col 2
+while title/items are centered — now centered under the block. The
+welcome/closing paragraph lines were left-aligned as a block (sitting
+far left of the centered title) — each line is now centered on the
+window.
+
+**Verification.** pty harness: seat items single-spaced and
+centered; caret at the exact center of the selected label for all
+four seats (right-arrow walk); in-game caret exact under the 6th
+tile after five moves; zero overflows at 80x24 / 60x20 / 44x24 /
+44x18. Full bar green; sim checksum unchanged (determinism
+intact).
