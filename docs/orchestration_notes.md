@@ -1990,3 +1990,112 @@ four seats (right-arrow walk); in-game caret exact under the 6th
 tile after five moves; zero overflows at 80x24 / 60x20 / 44x24 /
 44x18. Full bar green; sim checksum unchanged (determinism
 intact).
+
+## REPL stage 2d — the table layout + box tiles (2026-07-16)
+
+### What changed
+
+The user reported four issues with the stage 2c TUI and asked for a
+neater, table-like layout: (1) the hand-selector caret drifted right
+of the underbracket as it moved; (2) other seats' exposed melds were
+not shown; (3) the Unicode tiles looked small; (4) the frame was too
+text-heavy — the user wanted the four seats oriented around a table
+by cardinal direction.
+
+All four are addressed in `examples/repl/` (client-side only — no
+`src/`, wire, serde, or engine changes):
+
+1. **Caret drift — fixed by construction.** The selector's item
+   widths were measured from the items' own rendered strings
+   (`SelItem::width` = `tiles::cells` of the item's first rendered
+   row), so the caret column can never desync from the drawing.
+   Under the new box scheme every hand tile is exactly 4 cells wide,
+   which makes the geometry exact on every terminal (no font
+   dependency). Verified with the pty virtual-screen harness: the
+   caret sits exactly under each tile as it moves (col 32 vs tile
+   center 31.5 at the 6th tile, seed 42).
+2. **Other seats' melds.** The board frame is now a *table*:
+   - row 0: the header (hand · round · dealer · wall);
+   - north: label (score + exposed flowers), river, melds — centered
+     across the top;
+   - west / east: label, river, melds — left and right on the same
+     rows (each side wrapped to half the window);
+   - you: the bottom-anchored action area (label with the dealer
+     marker, note, hand/selector, key help).
+   The event feed is centered in the middle of the table,
+   bottom-aligned (the most recent line sits next to the action
+   area).
+3. **Bigger tiles — the `box` scheme (new default).** The hand
+   renders as a row of 3×4-cell box-drawn tiles (`┌──┐ │5m│ └──┘`)
+   with compact codes everywhere else: `5m`/`5s`/`5p` (suit colors
+   red/green/blue), winds `E S W N` (bold), dragons `Rd`/`Gd`/`Wd`,
+   flowers two-letter (`Sp Su Au Wi Pl Or Ch Ba`). The drawn tile
+   gets a **bold** border, the selection a **yellow** border.
+   `--tiles emoji` (🀀–🀩) and `--tiles english` still work.
+4. **Less text.** Compact codes replace the emoji/label runs in
+   rivers, melds, and the feed; melds render as `[chow 4m 5m 6m]`,
+   `[pung 8s]`, `[kong 4p]`, `[ckong 4p]` (hidden concealed-kong
+   tiles show `??` — the public observation never carries them).
+
+### New structures
+
+- `tiles::Emphasis` (Plain/Drawn/Selected), `tiles::box_tile`,
+  `tiles::code`, `tiles::code_styled`, `tiles::flower_code`,
+  `tiles::flower_styled`, `tiles::feed_tile`, `tiles::meld_str`,
+  `tiles::bare_label`, `tiles::BOX_TILE_W` (4 cells).
+- `tiles::colorize` — the kind→SGR mapping (shared by
+  `code_styled` and the box tile's padded inner).
+- `Selector` is now multi-row aware: `TileMode` (Big = 3-row box
+  tile / Mini = one-line glyph, label, or code), `SelItem::rows`,
+  `SelItem::width` (measured from the rendered row), and
+  `Selector::layout` returns the text rows plus the caret's
+  `(row, col)` — the caret occupies its own inserted row, rows
+  below shift down, and mixed-height rows center vertically.
+- `Repl::table_top` replaces `board_cells` (returns the top-anchored
+  cells and the row the feed zone starts at); `Repl::feed_cells`
+  centers the feed; `Repl::hand_rows` renders the claims-phase hand
+  (3-row box block when the box scheme is active and the hand fits,
+  otherwise the compact `your hand (n): …` lines); `Repl::seat_label`
+  builds `name · N pts · flowers`; `cell_right` right-aligns to the
+  right margin.
+- `repl.rs` feed paths (`cmd_feed`, the claims narration, the deal
+  flower lines) now use `tiles::feed_tile` so feed tiles carry
+  suit colors under the box scheme.
+
+### The claims frame
+
+In a claims phase the bottom block is: you label → note
+(`West just discarded 9s — claims are open`) → the hand (3-row box
+block when it fits, dimmed compact lines otherwise) → your melds →
+the claim-options selector (`[pung] [pass]`) with the caret → the
+key help.
+
+### Verification
+
+- `cargo build`, `cargo test` (7 groups ok), `cargo test --release`
+  (7 ok), `cargo clippy --all-targets` (0), `cargo clippy
+  --all-targets --features repl-ui` (0), `cargo fmt --check`,
+  `cargo doc --no-deps` (0 warnings), `cargo run --example demo`,
+  `cargo run --example sim` (checksum `0x000000000002b7bc`,
+  unchanged — engine behavior is untouched),
+  `cargo test --features repl-ui` (7 ok), `cargo test --features
+  repl-ui --example repl` (9 ok, incl. the new box/meld/code
+  tests), plain `cargo run --example repl` (hint + exit 2),
+  `--auto --seed 7` full 16-hand one-East match.
+- pty virtual-screen harness (wrap off, wide glyphs counted as 2
+  cells): **zero overflows** at 80×24, 60×20, 44×24, 44×18, plus
+  `--tiles english` at 80×24 and 60×20 and `--tiles emoji` at
+  80×24. A 60-column window correctly drops the 14-tile hand to the
+  mini row (69 cells > 56). A 60-step seed-42 game (human always
+  plays the selected move) produced zero overframes and the claims
+  frame, the terminal (drawn-hand) frame, and the bold-border
+  drawn-tile annotation were all captured correctly.
+- Only `examples/repl/{main,repl,tiles,tui}.rs` changed.
+
+### Follow-up (open, user's call)
+
+- Stage 3 polish is still on the table: claim-flash highlight,
+  scrolling event log, tenpai readout, wall progress bar.
+- The `box` scheme's compact codes use `p` for dots (the wire name
+  is `d`) — a deliberate presentation choice (dots/dots clash); the
+  wire names are untouched.
