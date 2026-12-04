@@ -2139,3 +2139,44 @@ client-side only (`examples/repl/`):
   `--features repl-ui` rebuilds the repl example binary as the
   non-UI stub (feature hint, exit 2) — re-build with the feature
   before pty runs.
+
+## TUI — viewer-relative table + your river (2026-07-16)
+
+The user asked to "make sure the rivers display for the other
+players." The opponents' rivers were in fact already rendered (the
+fixed north/west/east columns), but the fixed layout exposed a real
+gap: the columns only make sense when the viewer sits south. When
+playing east (the default) the viewer's own river sat in a column
+labelled `east` (easy to miss as "an opponent's"), and when playing
+south the viewer's river was shown **nowhere**.
+
+Fix (commit `ea06964`, client-side only):
+
+- The table is now **relative to the viewer**: the viewer is always
+  at the bottom; the three columns are always the opponents —
+  opposite across the top (`you + 2`), left-hand seat on the left
+  (`you + 1`), right-hand seat on the right (`you + 3` — turns
+  proceed counter-clockwise, so the right-hand seat plays just
+  before the viewer). Every seat is shown exactly once.
+- The bottom block gains the **viewer's own river**, centered under
+  the "you" label (at most two wrapped lines; counted in the
+  bottom-block height fit check). All four rivers are now always
+  visible.
+- `table_top` computes the relative seats with
+  `Seat::from_index((you.index() + n) % 4)`; `draw_select_frame`
+  renders `my_river_lines` after the "you" label. The module docs
+  diagram (viewer = east: west top, south left, north right) and
+  the `table_top`/`draw_select_frame` docs were updated.
+
+### Verification
+
+- pty captures with the viewer **east** (default) and **south**
+  (right-arrow on the seat frame): opponents' rivers + melds in the
+  three columns, the viewer's river under "you" in both cases, the
+  south case previously had no viewer river at all.
+- Zero overflows at 80×24, 60×20, 44×24, 44×18, plus the english
+  scheme at 80×24 and 60×20; the 60-column frame wraps side rivers
+  to half-width and the viewer river under the label.
+- Full bar green: fmt, clippy 0 (both feature modes), tests (7
+  groups + 9 example tests, `--release` 7), doc 0, demo, sim
+  checksum `0x000000000002b7bc` unchanged, `--auto` 16-hand match.
