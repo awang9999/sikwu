@@ -37,8 +37,9 @@
 //!
 //! The underbracketed row is the interactive selector:
 //! - on your turn it is your hand — the tiles in canonical order with
-//!   the drawn tile emphasized and moved last — plus the in-turn kongs
-//!   and `tsumo` when legal;
+//!   the drawn tile emphasized, moved last, and *preselected* (you
+//!   usually want to play what you just drew) — plus the in-turn
+//!   kongs and `tsumo` when legal;
 //! - in a claims phase it is your claim options (`[win]`, `[pung]`,
 //!   `[chow …]`, `[pass]`, …).
 //!
@@ -1377,6 +1378,10 @@ impl Repl {
     /// the in-turn kongs and `tsumo` when legal. The hand renders as
     /// 3-row box tiles when the box scheme is active and the whole
     /// hand fits on one row; otherwise as a single line.
+    ///
+    /// The selection starts on the freshly drawn tile — the one you
+    /// usually want to play — or on the first tile when nothing was
+    /// drawn this turn (the deal, a discard-only claim turn).
     fn build_hand_selector(&self, engine: &Engine, seat: Seat) -> Selector {
         let commands = engine.legal_commands(seat);
         let drawn = self.drawn_tile(engine);
@@ -1406,6 +1411,20 @@ impl Repl {
             }
         }
         sel.items.extend(extras.into_iter().map(SelItem::from_cmd));
+        // Start the selection on the freshly drawn tile: it was moved
+        // to the end of the discards above, and the extras are never
+        // discards — so the last discard of that kind is the drawn
+        // one. (No drawn tile, e.g. the deal or a discard-only claim
+        // turn: the first tile stands.)
+        if let Some(drawn) = drawn {
+            if let Some(pos) = sel
+                .items
+                .iter()
+                .rposition(|item| matches!(&item.kind, ItemKind::Tile(tile) if *tile == drawn))
+            {
+                sel.selected = pos;
+            }
+        }
         sel
     }
 }
@@ -1683,7 +1702,7 @@ impl Repl {
         }
         r += 1;
         for line in tiles::wrap_cells(
-            "the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the cyan-bordered tile is the one you just drew, shown last) plus the in-turn kongs and tsumo; in a claims phase it is your claim options. ←/→ wrap around.",
+            "the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the cyan-bordered tile is the one you just drew, shown last and preselected) plus the in-turn kongs and tsumo; in a claims phase it is your claim options. ←/→ wrap around.",
             w.saturating_sub(4),
             2,
         ) {
