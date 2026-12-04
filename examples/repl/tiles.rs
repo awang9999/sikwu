@@ -182,12 +182,16 @@ pub fn box_tile(kind: TileKind, emphasis: Emphasis) -> Vec<String> {
             "│".dim().to_string(),
             colorize(kind, inner),
         ),
-        Emphasis::Drawn => (
-            "┌──┐".bold().to_string(),
-            "└──┘".bold().to_string(),
-            "│".bold().to_string(),
-            colorize(kind, inner).bold().to_string(),
-        ),
+        Emphasis::Drawn => {
+            // A clearly different color from the selection (yellow):
+            // the drawn tile is cyan.
+            (
+                "┌──┐".cyan().bold().to_string(),
+                "└──┘".cyan().bold().to_string(),
+                "│".cyan().bold().to_string(),
+                colorize(kind, inner).bold().to_string(),
+            )
+        }
         Emphasis::Selected => (
             "┌──┐".yellow().bold().to_string(),
             "└──┘".yellow().bold().to_string(),

@@ -380,16 +380,26 @@ impl Selector {
         }
     }
 
+    /// Move the selection one entry left — *ring-wise*: left of the
+    /// first entry is the last one.
     fn move_left(&mut self) {
-        if self.selected > 0 {
-            self.selected -= 1;
+        if self.items.is_empty() {
+            return;
         }
+        self.selected = if self.selected == 0 {
+            self.items.len() - 1
+        } else {
+            self.selected - 1
+        };
     }
 
+    /// Move the selection one entry right — *ring-wise*: right of
+    /// the last entry is the first one.
     fn move_right(&mut self) {
-        if self.selected + 1 < self.items.len() {
-            self.selected += 1;
+        if self.items.is_empty() {
+            return;
         }
+        self.selected = (self.selected + 1) % self.items.len();
     }
 
     /// The entries' commands (for the free-form parser's validation
@@ -561,14 +571,15 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
         }
         repl.draw(&cells);
         match repl.wait_key()? {
+            // Ring-wise, like the hand selector.
             Key::Left => {
-                selected = selected.saturating_sub(1);
+                selected = if selected == 0 {
+                    items.len() - 1
+                } else {
+                    selected - 1
+                };
             }
-            Key::Right => {
-                if selected + 1 < items.len() {
-                    selected += 1;
-                }
-            }
+            Key::Right => selected = (selected + 1) % items.len(),
             Key::Enter => return Some(selected),
             Key::Q | Key::Esc => return None,
             _ => {}
@@ -736,12 +747,14 @@ impl Repl {
     }
 
     /// A seat's table label: name, score, and its exposed flowers
-    /// (`north · 0 pts · Sp Au`).
+    /// (`north · 0 pts · Sp Au`). The direction word is blue (like
+    /// the dots suit); for the human's row "you" stays bold white.
     fn seat_label(&self, obs: &sikwu::observation::Observation, seat: Seat, you: bool) -> String {
+        let dir = format!("{:?}", seat).to_lowercase().blue().to_string();
         let name = if you {
-            format!("you ({:?})", seat).bold().to_string()
+            format!("{} ({})", "you".bold(), dir)
         } else {
-            format!("{:?}", seat).to_lowercase().dim().to_string()
+            dir
         };
         let pts = format!("{}", obs.scores[seat.index()].to_json()).bold();
         let mut label = format!("{} · {pts} pts", name);
@@ -1298,7 +1311,7 @@ impl Repl {
         let mut note = format!("it's your turn — {label} · discard one of your {n} tiles");
         if self.drawn_tile(engine).is_some() {
             note.push_str(match self.glyphs {
-                Scheme::Box => " · bold border = the tile you just drew",
+                Scheme::Box => " · cyan border = the tile you just drew",
                 _ => " · bold = the tile you just drew",
             });
         }
@@ -1638,7 +1651,7 @@ impl Repl {
         }
         r += 1;
         for line in tiles::wrap_cells(
-            "the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the emphasized tile is the one you just drew, shown last) plus the in-turn kongs and tsumo; in a claims phase it is your claim options.",
+            "the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the cyan-bordered tile is the one you just drew, shown last) plus the in-turn kongs and tsumo; in a claims phase it is your claim options. ←/→ wrap around.",
             w.saturating_sub(4),
             2,
         ) {
