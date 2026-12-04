@@ -201,6 +201,44 @@ pub fn wrap_cells(s: &str, width: usize, indent: usize) -> Vec<String> {
     out
 }
 
+/// Clip a styled line to at most `max` display cells, keeping the ANSI
+/// styling intact. Cuts happen on a character boundary (never mid-way
+/// through an escape sequence or a full-width glyph), so the result is
+/// safe to print with line wrap disabled.
+pub fn clip_cells(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    if cells(s) <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0usize;
+    let mut in_esc = false;
+    for c in s.chars() {
+        if in_esc {
+            // Inside an escape sequence: copy it whole (zero cells).
+            out.push(c);
+            if c.is_ascii_alphabetic() || c == '\u{7}' {
+                in_esc = false;
+            }
+            continue;
+        }
+        if c == '\u{1b}' {
+            in_esc = true;
+            out.push(c);
+            continue;
+        }
+        let cw = if is_wide(c) { 2 } else { 1 };
+        if w + cw > max {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out
+}
+
 // -------------------------------------------------------------------
 // The English scheme
 // -------------------------------------------------------------------
@@ -350,6 +388,21 @@ mod tests {
         assert_eq!(lines[1], "  and checked");
         let joined: String = lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
         assert_eq!(joined, "the engine is authoritative and checked");
+    }
+
+    #[test]
+    fn clip_cells_trims_to_width_keeping_style() {
+        let s = "\x1b[1mhello world\x1b[0m";
+        // The cut lands mid-word: the leading style survives, the
+        // trailing reset does not (the renderer closes the style
+        // itself after every cell).
+        assert_eq!(clip_cells(s, 6), "\x1b[1mhello ");
+        assert_eq!(cells(&clip_cells(s, 6)), 6);
+        // a full-width glyph is never cut in half
+        let wide = clip_cells("ab🀐cd", 4);
+        assert_eq!(wide, "ab🀐");
+        assert_eq!(clip_cells("abc", 0), "");
+        assert_eq!(clip_cells("abc", 10), "abc");
     }
 
     #[test]

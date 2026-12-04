@@ -1,26 +1,24 @@
 //! Stage 2 of the REPL's TUI effort: the alternate-screen terminal
 //! UI with full-frame redraws.
 //!
-//! The layout is a fixed frame, redrawn whole on every state change
-//! (the cursor stays hidden; nothing scrolls):
+//! The layout is *positioned*, not streamed: line wrap is disabled,
+//! and every element is drawn at an absolute (col, row) computed from
+//! the current window size (top-anchored board, bottom-anchored
+//! action area, the feed filling the gap). A resize re-measures the
+//! window and the next redraw re-lays out every element at its new
+//! position — nothing can reflow and shift a neighbour.
 //!
 //! ```text
-//!   ═══ hand 1 · round wind East · dealer East · wall 106 live / 24 dead ═══
+//!           ═══ hand 1 · round wind East · dealer East · wall 73 live / 9 dead ═══
 //!
-//!   your hand (11): 🀐 🀓 🀓 🀘 🀇 🀋 🀁 🀂 🀃 🀄 🀅  |  🀞 (just drew)
-//!   your melds: …
-//!
-//!   rivers:
-//!     E   …
-//!     S   …
-//!     W   …
-//!     N   …
-//!   scores (pts): E 0  S 0  W 0  N 0
-//!   ────────────────────────────────────────────────────────────────────
-//!     you: discards 🀚
-//!   it's your turn — a head draw · discard one of your 11 tiles
-//!   🀐 🀓 🀓 🀘 🀇 [tsumo]
-//!       ^^
+//!     E   🀟            S   🀗            W   🀜            N   🀙
+//!           scores (pts):  E 0  S 0  W 0  N 0
+//!   ────────────────────────────────────────────────────────────
+//!     West: discards 🀜
+//!     North: discards 🀙
+//!     it's your turn — a head draw · discard one of your 14 tiles
+//!           🀛 🀝 🀟 🀟 🀡 🀐 🀕 🀘 🀘 🀌 🀀 🀂 🀄 🀅
+//!            ^
 //!   ←/→ choose · ⏎ play · type a command · h help · q quit
 //! ```
 //!
@@ -47,10 +45,11 @@ use std::io::{self, Write};
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
-use crossterm::style::Stylize;
+use crossterm::queue;
+use crossterm::style::{Print, Stylize};
 use crossterm::terminal::{
-    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode,
-    enable_raw_mode,
+    Clear, ClearType, DisableLineWrap, EnableLineWrap, EnterAlternateScreen, LeaveAlternateScreen,
+    SetTitle, disable_raw_mode, enable_raw_mode,
 };
 
 use crate::repl::{self, Repl};
@@ -72,9 +71,11 @@ const MIN_W: usize = 44;
 // ---------------------------------------------------------------------
 
 /// Owns the terminal mode for the TUI's lifetime: raw mode, the
-/// alternate screen, and the hidden cursor. Restores all of it on
-/// drop (even on panic), so a crash never leaves the terminal raw or
-/// on the alternate screen.
+/// alternate screen, the hidden cursor, and *disabled line wrap* (so
+/// a positioned element can never reflow onto the next row and shift
+/// the layout). Restores all of it on drop (even on panic), so a
+/// crash never leaves the terminal raw, wrapped, or on the alternate
+/// screen.
 struct TermGuard;
 
 impl TermGuard {
@@ -90,6 +91,7 @@ impl TermGuard {
             io::stdout(),
             SetTitle("sikwu — hong kong mahjong"),
             EnterAlternateScreen,
+            DisableLineWrap,
             Hide
         );
         Self
@@ -98,7 +100,7 @@ impl TermGuard {
 
 impl Drop for TermGuard {
     fn drop(&mut self) {
-        let _ = crossterm::execute!(io::stdout(), Show, LeaveAlternateScreen);
+        let _ = crossterm::execute!(io::stdout(), Show, EnableLineWrap, LeaveAlternateScreen);
         let _ = disable_raw_mode();
     }
 }
@@ -305,51 +307,59 @@ impl Selector {
         self.items.iter().map(|item| item.cmd).collect()
     }
 
-    /// The row's lines (wrapped at `wrap` cells) with the underbracket
-    /// inserted directly beneath the line holding the selected entry.
-    fn render(&self, wrap: usize) -> Vec<String> {
-        // Greedy wrap: an item starts a new line if it would not fit.
-        let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
+    /// The entries laid out at `wrap` cells per row (greedy), plus the
+    /// caret's position within the layout: `(row, col)` — the row
+    /// beneath which the caret sits, and the caret's starting column
+    /// relative to the first row's column.
+    fn layout(&self, wrap: usize) -> (Vec<String>, Option<(usize, usize)>) {
+        let wrap = wrap.max(1);
+        // Greedy wrap: an item starts a new row if it would not fit.
+        let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
         let mut cur = 0usize;
         for i in 0..self.items.len() {
             let w = self.items[i].width(self.scheme);
             if cur > 0 && cur + 1 + w > wrap {
-                lines.push(Vec::new());
+                rows.push(Vec::new());
                 cur = 0;
             }
-            cur = if cur == 0 { w } else { cur + 1 + w };
-            lines.last_mut().expect("at least one line").push(i);
+            cur = if cur == 0 { w.min(wrap) } else { cur + 1 + w };
+            rows.last_mut().expect("at least one row").push(i);
         }
-
-        let mut out = Vec::with_capacity(lines.len() + 1);
-        for line in &lines {
-            let mut row = "  ".to_string();
-            for (j, &i) in line.iter().enumerate() {
-                if j > 0 {
-                    row.push(' ');
+        let texts: Vec<String> = rows
+            .iter()
+            .map(|line| {
+                let mut row = String::new();
+                for (j, &i) in line.iter().enumerate() {
+                    if j > 0 {
+                        row.push(' ');
+                    }
+                    row.push_str(&self.items[i].render(self.scheme, i == self.selected));
                 }
-                row.push_str(&self.items[i].render(self.scheme, i == self.selected));
-            }
-            out.push(row);
-
-            // The underbracket, directly beneath the selected entry.
+                row
+            })
+            .collect();
+        let mut caret = None;
+        for (r, line) in rows.iter().enumerate() {
             if let Some(pos) = line.iter().position(|&i| i == self.selected) {
-                let mut col = 2usize; // the row's indent
+                let mut col = 0usize;
                 for &j in line.iter().take(pos) {
                     col += self.items[j].width(self.scheme) + 1;
                 }
-                let w = self.items[self.selected].width(self.scheme);
-                // A single caret for one-cell labels, a centred caret
-                // for wider ones.
-                let caret = if w <= 2 {
-                    "^".repeat(w)
-                } else {
-                    format!("{}^", " ".repeat(w / 2))
-                };
-                out.push(format!("{}{}", " ".repeat(col), caret));
+                caret = Some((r, col));
+                break;
             }
         }
-        out
+        (texts, caret)
+    }
+
+    /// The caret mark: one caret per cell for narrow entries, a
+    /// centred caret for wider ones.
+    fn caret_str(width: usize) -> String {
+        if width <= 2 {
+            "^".repeat(width.max(1))
+        } else {
+            format!("{}^", " ".repeat(width / 2))
+        }
     }
 }
 
@@ -369,39 +379,66 @@ struct StaticItem {
 fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str) -> Option<usize> {
     let mut selected = 0usize;
     loop {
-        let mut lines: Vec<String> = Vec::new();
-        lines.push(String::new());
-        lines.push(title.bold().to_string());
-        lines.push(String::new());
-        let mut row = "  ".to_string();
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
+        let w = repl.term_w;
+        let h = repl.term_h;
+
+        // The items side by side (labels joined by one space). If
+        // they cannot fit, the frame is too small — the notice stands
+        // until a resize makes room.
+        let mut row = String::new();
+        for item in items {
+            if !row.is_empty() {
                 row.push(' ');
+            }
+            row.push_str(&item.label);
+        }
+        let row_w = tiles::cells(&row);
+        if row_w > w.saturating_sub(2) {
+            repl.draw_notice();
+            match repl.wait_key() {
+                Some(Key::Q) | Some(Key::Esc) => return None,
+                _ => {}
+            }
+            continue;
+        }
+
+        // A centered block: the title, the item row, the caret
+        // beneath the selected item, then the help.
+        let col0 = w.saturating_sub(row_w) / 2;
+        let mid = h.saturating_sub(4) / 2;
+        let mut cells = vec![cell_centered(
+            mid.saturating_sub(2),
+            title.bold().to_string(),
+            w,
+        )];
+        for (i, item) in items.iter().enumerate() {
+            let mut col = col0;
+            for prev in items.iter().take(i) {
+                col += prev.width + 1;
             }
             let label = if i == selected {
                 item.label.clone().underlined().to_string()
             } else {
                 item.label.clone()
             };
-            row.push_str(&label);
+            cells.push(Cell::new(col, mid, label));
         }
-        lines.push(row);
-        let mut col = 2usize;
+        let mut caret_col = col0;
         for item in items.iter().take(selected) {
-            col += item.width + 1;
+            caret_col += item.width + 1;
         }
-        let w = items[selected].width;
-        let caret = if w <= 2 {
-            "^".repeat(w)
-        } else {
-            format!("{}^", " ".repeat(w / 2))
-        };
-        lines.push(format!("{}{}", " ".repeat(col), caret));
-        lines.push(String::new());
-        for line in tiles::wrap_cells(&format!("  {help}"), repl.term_w, 2) {
-            lines.push(line.dim().to_string());
+        cells.push(Cell::new(
+            caret_col,
+            mid + 1,
+            Selector::caret_str(items[selected].width),
+        ));
+        for (i, line) in tiles::wrap_cells(help, w.saturating_sub(4), 0)
+            .iter()
+            .enumerate()
+        {
+            cells.push(Cell::new(2, mid + 3 + i, line.clone().dim().to_string()));
         }
-        repl.print_frame(&lines);
+        repl.draw(&cells);
         match repl.wait_key()? {
             Key::Left => {
                 selected = selected.saturating_sub(1);
@@ -458,207 +495,192 @@ fn styled_wrap(
 // Frames
 // ---------------------------------------------------------------------
 
+/// One positioned element of a frame: styled text at an absolute
+/// (col, row) on the alternate screen.
+struct Cell {
+    col: usize,
+    row: usize,
+    text: String,
+}
+
+impl Cell {
+    fn new(col: usize, row: usize, text: impl Into<String>) -> Self {
+        Cell {
+            col,
+            row,
+            text: text.into(),
+        }
+    }
+}
+
+/// A cell centered horizontally on `row` (the margin is even on both
+/// sides).
+fn cell_centered(row: usize, text: String, w: usize) -> Cell {
+    Cell::new(w.saturating_sub(tiles::cells(&text)) / 2, row, text)
+}
+
+/// A centered paragraph block starting at `top`: each paragraph wraps
+/// to `w - 4` cells (blank line between paragraphs), and the whole
+/// block is left-aligned with an even margin. Styled text is safe —
+/// the escape sequences carry no spaces and count no cells.
+fn paragraph_cells(top: usize, w: usize, paras: &[String]) -> Vec<Cell> {
+    let mut lines: Vec<String> = Vec::new();
+    for p in paras {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.extend(tiles::wrap_cells(p, w.saturating_sub(4), 0));
+    }
+    let max_w = lines.iter().map(|l| tiles::cells(l)).max().unwrap_or(0);
+    let indent = w.saturating_sub(max_w) / 2;
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| Cell::new(indent, top + i, l.clone()))
+        .collect()
+}
+
 impl Repl {
-    /// Write one frame: full-screen clear, top-anchored, cursor stays
-    /// hidden. A frame that does not fit the window is replaced by the
-    /// resize notice (the window is re-measured on every resize event,
-    /// so the real frame returns as soon as it fits).
-    fn print_frame(&self, lines: &[String]) {
-        let final_lines: Vec<String> = if self.term_w < MIN_W || lines.len() > self.term_h {
-            self.resize_notice(lines)
-        } else {
-            lines.to_vec()
-        };
-        let mut buf = String::new();
-        for line in &final_lines {
-            buf.push_str(line);
-            buf.push('\n');
+    /// Draw a frame: a full-screen clear, then every element at its
+    /// absolute (col, row). Line wrap is disabled, so each element
+    /// occupies exactly its own row — nothing can reflow and shift a
+    /// neighbour. Every position is computed from the current window
+    /// size, so a resize event simply re-lays out and redraws.
+    fn draw(&self, cells: &[Cell]) {
+        let stdout = io::stdout();
+        let mut lock = stdout.lock();
+        let _ = queue!(lock, MoveTo(0, 0), Clear(ClearType::All));
+        for c in cells {
+            // Clip to the window (wrap is off — overflow would be
+            // printed past the edge), then close any styling the
+            // clip may have left open (SGR state persists across
+            // lines).
+            let text = tiles::clip_cells(&c.text, self.term_w.saturating_sub(c.col));
+            let _ = queue!(
+                lock,
+                MoveTo(c.col as u16, c.row as u16),
+                Print(&text),
+                Print("\x1b[0m")
+            );
         }
-        let _ = crossterm::execute!(io::stdout(), MoveTo(0, 0), Clear(ClearType::All));
-        let _ = io::stdout().write_all(buf.as_bytes());
-        let _ = io::stdout().flush();
+        let _ = lock.flush();
     }
 
-    /// The "please resize" stand-in shown while a frame does not fit
-    /// the window.
-    fn resize_notice(&self, lines: &[String]) -> Vec<String> {
-        let mut out = vec![String::new()];
-        out.extend(styled_wrap(
-            "  the terminal is too small for this frame".to_string(),
-            self.term_w,
-            2,
-            |s| s.bold().to_string(),
-        ));
-        if self.term_w >= 64 {
-            let need_w = lines
-                .iter()
-                .map(|l| tiles::cells(l))
-                .max()
-                .unwrap_or(MIN_W)
-                .max(MIN_W);
-            let need_h = lines.len().max(self.term_h);
-            out.extend(styled_wrap(
-                format!(
-                    "  you have {} columns × {} lines — this frame needs {} × {}",
-                    self.term_w, self.term_h, need_w, need_h
-                ),
-                self.term_w,
-                2,
-                |s| s,
-            ));
-        }
-        out.extend(styled_wrap(
-            "  make the window bigger — the frame returns when it fits".to_string(),
-            self.term_w,
-            2,
-            |s| s.dim().to_string(),
-        ));
-        out.truncate(self.term_h.max(1));
-        out
+    /// The "please resize" stand-in, shown while a frame does not fit
+    /// the window (the window is re-measured on every resize event, so
+    /// the real frame returns as soon as it fits).
+    fn draw_notice(&self) {
+        let w = self.term_w;
+        let h = self.term_h;
+        let top = h.saturating_sub(5) / 2;
+        self.draw(&[
+            cell_centered(
+                top,
+                "the terminal is too small for this frame"
+                    .bold()
+                    .to_string(),
+                w,
+            ),
+            cell_centered(top + 2, format!("you have {} × {}", w, h), w),
+            cell_centered(
+                top + 3,
+                "make the window bigger — the frame returns when it fits"
+                    .dim()
+                    .to_string(),
+                w,
+            ),
+        ]);
     }
 
-    /// The frame separator (dim, board → action area), sized to the
-    /// window.
-    fn separator(&self) -> String {
-        ("  ".to_string() + &"─".repeat(self.term_w.saturating_sub(2)))
-            .dim()
-            .to_string()
-    }
-
-    /// The recent feed lines (the last few of the event feed — the
-    /// count adapts to the window height so a tall board still fits).
-    fn feed_lines(&self) -> Vec<String> {
-        let n = if self.term_h >= 28 {
-            4
-        } else if self.term_h >= 24 {
-            2
-        } else {
-            0
-        };
-        let start = self.feed.len().saturating_sub(n);
-        let mut out = Vec::new();
-        for line in &self.feed[start..] {
-            for wrapped in tiles::wrap_cells(&format!("  {line}"), self.term_w, 2) {
-                out.push(wrapped.dim().to_string());
-            }
-        }
-        out
-    }
-
-    /// The board section of a game frame: header, the hand (the drawn
-    /// tile set apart), the viewer's melds and flowers, the rivers,
-    /// and the scores.
-    fn board_lines(&self, engine: &Engine) -> Vec<String> {
+    /// The board section of a game frame, top-anchored: the header
+    /// (row 0, centered), the four rivers as columns across the full
+    /// width, the scores (centered), and the full-width separator.
+    /// Returns the cells and the separator's row (the feed starts
+    /// below it).
+    fn board_cells(&self, engine: &Engine) -> (Vec<Cell>, usize) {
         let obs = engine.observe(self.viewer());
-        let mut lines: Vec<String> = Vec::new();
+        let w = self.term_w;
+        let mut cells = Vec::new();
 
+        // The header wraps (centered) on narrow windows.
         let header = format!(
-            "hand {} · round wind {:?} · dealer {:?} · wall {} live / {} dead",
+            "═══ hand {} · round wind {:?} · dealer {:?} · wall {} live / {} dead ═══",
             self.hand_no,
             obs.round_wind,
             obs.dealer,
             obs.wall.live_remaining,
             obs.wall.dead_remaining
         );
-        let framed = format!("═══ {header} ═══");
-        // The framed header overflows narrow windows; the plain one
-        // wraps instead.
-        if tiles::cells(&framed) <= self.term_w {
-            lines.push(framed.bold().to_string());
-        } else {
-            for line in tiles::wrap_cells(&format!("  {header}"), self.term_w, 2) {
-                lines.push(line.bold().to_string());
-            }
+        let header_lines = tiles::wrap_cells(&header, w.saturating_sub(4), 0);
+        for (i, hl) in header_lines.iter().enumerate() {
+            cells.push(cell_centered(i, hl.clone().bold().to_string(), w));
         }
-        lines.push(String::new());
+        let header_rows = header_lines.len();
 
-        // The hand, with the drawn tile set apart (the client-side
-        // observation diff — the authoritative stream is untouched).
-        // Wraps under the prefix when the window is narrow.
-        let hand = &obs.hand;
-        let prefix = format!("  your hand ({}): ", hand.len());
-        let avail = self.term_w.saturating_sub(prefix.len());
-        let base = if let Some(drawn) = self.drawn_tile(engine) {
-            let mut base = hand.clone();
-            if let Some(pos) = base.iter().position(|id| id.kind() == drawn) {
-                base.remove(pos);
-            }
-            base
-        } else {
-            hand.clone()
-        };
-        let mut rows = tiles::tile_lines(&base, self.glyphs, avail);
-        if let Some(drawn) = self.drawn_tile(engine) {
-            let drawn_part = format!("| {} (just drew)", tiles::tile(drawn, self.glyphs).bold());
-            match rows.last_mut() {
-                Some(last) if tiles::cells(last) + 2 + tiles::cells(&drawn_part) <= avail => {
-                    last.push_str(&format!("  {drawn_part}"));
-                }
-                _ => rows.push(drawn_part),
-            }
-        }
-        for (i, row) in rows.iter().enumerate() {
-            lines.push(if i == 0 {
-                format!("{prefix}{row}")
-            } else {
-                format!("{}{row}", " ".repeat(prefix.len()))
-            });
-        }
-
-        let yours: Vec<&MeldView> = obs.melds.iter().filter(|m| m.by == self.viewer()).collect();
-        if !yours.is_empty() {
-            lines.push(format!(
-                "  your melds: {}",
-                yours
-                    .iter()
-                    .map(|m| repl::meld_str(m, self.glyphs))
-                    .collect::<Vec<_>>()
-                    .join("  |  ")
-            ));
-        }
-        let flowers = &obs.flowers[self.viewer().index()];
-        if !flowers.is_empty() {
-            lines.push(format!(
-                "  your flowers: {}",
-                flowers
-                    .iter()
-                    .map(|f| tiles::tile(TileKind::Flower(*f), self.glyphs))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ));
-        }
-
-        lines.push(String::new());
-        lines.push("  rivers:".to_string());
+        // The rivers: four columns across the full width.
+        let col_w = (w.saturating_sub(7)) / 4;
+        let mut river_rows = 0usize;
         for index in 0..4 {
             let seat = Seat::from_index(index).expect("a seat index is in 0..4");
-            let wrapped = tiles::tile_lines(
-                &obs.rivers[index],
-                self.glyphs,
-                self.term_w.saturating_sub(8),
-            );
-            for (i, row) in wrapped.iter().enumerate() {
-                if i == 0 {
-                    lines.push(format!("    {:<3} {row}", repl::seat_short(seat)));
-                } else {
-                    lines.push(format!("        {row}"));
-                }
+            let col = 1 + index * (col_w + 1);
+            let river = tiles::tile_lines(&obs.rivers[index], self.glyphs, col_w);
+            cells.push(Cell::new(
+                col,
+                header_rows + 1,
+                repl::seat_short(seat).white().bold().to_string(),
+            ));
+            for (i, row) in river.iter().enumerate() {
+                cells.push(Cell::new(col, header_rows + 2 + i, row.clone()));
             }
+            river_rows = river_rows.max(river.len());
         }
 
+        let scores_row = header_rows + 2 + river_rows;
         let s = &self.match_.scores;
-        lines.push(format!(
-            "  scores (pts): E {}  S {}  W {}  N {}",
-            s[0].to_json(),
-            s[1].to_json(),
-            s[2].to_json(),
-            s[3].to_json()
+        cells.push(cell_centered(
+            scores_row,
+            format!(
+                "scores (pts):  E {}  S {}  W {}  N {}",
+                s[0].to_json(),
+                s[1].to_json(),
+                s[2].to_json(),
+                s[3].to_json()
+            ),
+            w,
         ));
-        lines
+        let sep_row = scores_row + 1;
+        cells.push(Cell::new(0, sep_row, "─".repeat(w).dim().to_string()));
+        (cells, sep_row)
     }
 
-    /// The human's prompt frame: the board, the feed, the note, the
-    /// selector row, a flashed error if any, and the key help.
+    /// The recent feed lines, placed in the row region `top..=bottom`
+    /// (bottom-aligned: the most recent line sits lowest, next to the
+    /// action area).
+    fn feed_cells(&self, top: usize, bottom: usize) -> Vec<Cell> {
+        if bottom < top {
+            return Vec::new();
+        }
+        let space = bottom - top + 1;
+        let mut wrapped: Vec<String> = Vec::new();
+        for line in &self.feed {
+            for wline in tiles::wrap_cells(&format!("  {line}"), self.term_w, 2) {
+                wrapped.push(wline);
+            }
+        }
+        let start = wrapped.len().saturating_sub(space);
+        let rows = &wrapped[start..];
+        let first = bottom + 1 - rows.len();
+        rows.iter()
+            .enumerate()
+            .map(|(i, line)| Cell::new(0, first + i, line.clone().dim().to_string()))
+            .collect()
+    }
+
+    /// The human's prompt frame: the board (top-anchored), the feed
+    /// (the middle gap), and the bottom-anchored action area: a
+    /// flashed error, the note, the hand (claims phase only — on your
+    /// turn the selector *is* the hand), melds, flowers, the
+    /// selector, and the key help.
     fn draw_select_frame(
         &self,
         engine: &Engine,
@@ -666,47 +688,168 @@ impl Repl {
         sel: &Selector,
         buffer: &str,
         error: &Option<String>,
+        hand_is_selector: bool,
     ) {
-        let mut lines = self.board_lines(engine);
-        lines.push(self.separator());
-        lines.extend(self.feed_lines());
-        lines.extend(styled_wrap(note.to_string(), self.term_w, 2, |s| s));
-        lines.extend(sel.render(self.term_w.saturating_sub(2)));
-        if let Some(err) = error {
-            lines.extend(styled_wrap(format!("  {err}"), self.term_w, 2, |s| {
-                s.red().to_string()
-            }));
-        }
-        if buffer.is_empty() {
-            lines.extend(styled_wrap(
-                "  ←/→ choose · ⏎ play · type a command · h help · q quit".to_string(),
-                self.term_w,
-                2,
-                |s| s.dim().to_string(),
-            ));
+        let w = self.term_w;
+        let h = self.term_h;
+        let (board, sep_row) = self.board_cells(engine);
+
+        // Measure the bottom stack (top to bottom) before placing it.
+        let wrap = w.saturating_sub(4);
+        let (sel_rows, caret) = sel.layout(wrap);
+        let block_h = sel_rows.len() + usize::from(caret.is_some());
+        let note_wrap = tiles::wrap_cells(note, wrap, 0);
+        let note_rows = note_wrap.len().min(2);
+        let hand_rows = if hand_is_selector {
+            Vec::new()
         } else {
-            let plain = format!("  > {buffer}   ⏎ submit · esc clear");
-            if tiles::cells(&plain) <= self.term_w {
-                lines.push(
-                    format!("  > {buffer}").bold().to_string()
-                        + "   ⏎ submit · esc clear".dim().to_string().as_str(),
-                );
-            } else {
-                lines.extend(styled_wrap(plain, self.term_w, 2, |s| s.bold().to_string()));
-            }
+            self.hand_rows(engine, wrap)
+        };
+        let obs = engine.observe(self.viewer());
+        let yours: Vec<&MeldView> = obs.melds.iter().filter(|m| m.by == self.viewer()).collect();
+        let flowers = &obs.flowers[self.viewer().index()];
+        let bottom_h = usize::from(error.is_some())
+            + note_rows
+            + hand_rows.len()
+            + usize::from(!yours.is_empty())
+            + usize::from(!flowers.is_empty())
+            + block_h
+            + 1;
+        let need_h = sep_row + 2 + bottom_h;
+        if w < MIN_W || need_h > h {
+            self.draw_notice();
+            return;
         }
-        self.print_frame(&lines);
+
+        let bottom_top = h - bottom_h;
+        let mut cells = board;
+        let mut r = bottom_top;
+        if let Some(err) = error {
+            cells.push(Cell::new(2, r, err.as_str().red().to_string()));
+            r += 1;
+        }
+        for nline in note_wrap.iter().take(note_rows) {
+            cells.push(Cell::new(2, r, nline.clone()));
+            r += 1;
+        }
+        for hrow in &hand_rows {
+            cells.push(Cell::new(2, r, hrow.clone().dim().to_string()));
+            r += 1;
+        }
+        if !yours.is_empty() {
+            cells.push(Cell::new(
+                2,
+                r,
+                format!(
+                    "your melds: {}",
+                    yours
+                        .iter()
+                        .map(|m| repl::meld_str(m, self.glyphs))
+                        .collect::<Vec<_>>()
+                        .join("  |  ")
+                ),
+            ));
+            r += 1;
+        }
+        if !flowers.is_empty() {
+            cells.push(Cell::new(
+                2,
+                r,
+                format!(
+                    "your flowers: {}",
+                    flowers
+                        .iter()
+                        .map(|f| tiles::tile(TileKind::Flower(*f), self.glyphs))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+            ));
+            r += 1;
+        }
+        // The selector block, centered. The caret occupies its own
+        // row, inserted directly beneath the row holding the
+        // selection — the rows below it shift down by one.
+        let sel_w = sel_rows.iter().map(|s| tiles::cells(s)).max().unwrap_or(0);
+        let block_col = w.saturating_sub(sel_w) / 2;
+        for (i, srow) in sel_rows.iter().enumerate() {
+            let row_off = i + usize::from(caret.is_some_and(|(cr, _)| i > cr));
+            cells.push(Cell::new(block_col, r + row_off, srow.clone()));
+        }
+        if let Some((cr, cc)) = caret {
+            let cw = sel.items[sel.selected].width(self.glyphs);
+            cells.push(Cell::new(
+                block_col + cc,
+                r + cr + 1,
+                Selector::caret_str(cw),
+            ));
+        }
+        // The status row: the key help (shortened on narrow windows),
+        // or the typed command.
+        let status = if buffer.is_empty() {
+            if w >= 54 {
+                "←/→ choose · ⏎ play · type a command · h help · q quit"
+                    .dim()
+                    .to_string()
+            } else {
+                "←/→ move · ⏎ play · h help · q quit".dim().to_string()
+            }
+        } else {
+            format!("> {}", buffer).bold().to_string()
+                + "   ⏎ submit · esc clear".dim().to_string().as_str()
+        };
+        cells.push(Cell::new(1, h - 1, status));
+        // The feed fills the gap between the separator and the
+        // bottom block.
+        cells.extend(self.feed_cells(sep_row + 1, bottom_top.saturating_sub(1)));
+        self.draw(&cells);
     }
 
-    /// The terminal frame: the board, the feed, the reveal, and the
-    /// next-hand prompt.
+    /// The hand rows for the claims-phase view (the plain hand, the
+    /// drawn tile not set apart — no discard is on offer), wrapped to
+    /// `wrap` cells, at most two rows.
+    fn hand_rows(&self, engine: &Engine, wrap: usize) -> Vec<String> {
+        let obs = engine.observe(self.viewer());
+        let prefix = format!("your hand ({}): ", obs.hand.len());
+        let avail = wrap.saturating_sub(tiles::cells(&prefix));
+        let rows = tiles::tile_lines(&obs.hand, self.glyphs, avail);
+        rows.into_iter()
+            .take(2)
+            .enumerate()
+            .map(|(i, row)| {
+                if i == 0 {
+                    format!("{prefix}{row}")
+                } else {
+                    format!("{}{row}", " ".repeat(prefix.len()))
+                }
+            })
+            .collect()
+    }
+
+    /// The terminal frame: the board (top-anchored), the feed, the
+    /// reveal (bottom-anchored), and the next-hand prompt.
     fn draw_terminal_frame(&self, engine: &Engine, outcome: &Outcome) {
-        let mut lines = self.board_lines(engine);
-        lines.push(self.separator());
-        lines.extend(self.feed_lines());
-        lines.extend(self.terminal_lines(engine, outcome));
-        lines.push("  ⏎ next hand · q end the match".dim().to_string());
-        self.print_frame(&lines);
+        let w = self.term_w;
+        let h = self.term_h;
+        let (board, sep_row) = self.board_cells(engine);
+        let reveal = self.terminal_lines(engine, outcome);
+        let bottom_h = reveal.len() + 1;
+        let need_h = sep_row + 2 + bottom_h;
+        if w < MIN_W || need_h > h {
+            self.draw_notice();
+            return;
+        }
+        let bottom_top = h - bottom_h;
+        let mut cells = board;
+        for (i, row) in reveal.iter().enumerate() {
+            cells.push(Cell::new(1, bottom_top + i, row.clone()));
+        }
+        cells.push(Cell::new(
+            1,
+            h - 1,
+            "⏎ next hand · q end the match".dim().to_string(),
+        ));
+        cells.extend(self.feed_cells(sep_row + 1, bottom_top.saturating_sub(1)));
+        self.draw(&cells);
     }
 
     /// The terminal reveal (the action area of the terminal frame):
@@ -843,21 +986,24 @@ impl Repl {
 // ---------------------------------------------------------------------
 
 impl Repl {
-    /// The human's prompt: the selector loop. `None` if the user quits
-    /// (q/Esc with the typed text empty, or the event stream errored);
-    /// `Some(cmd)` on ⏎ — the selected entry, or a typed free-form
-    /// command. A free-form slip that the engine would decline is
-    /// flashed and the loop continues.
+    /// The human's prompt: the selector loop. `hand_is_selector` is
+    /// true when the selector *is* the hand (your turn) and false in
+    /// the claims phase (where the hand is shown separately). `None`
+    /// if the user quits (q/Esc with the typed text empty, or the
+    /// event stream errored); `Some(cmd)` on ⏎ — the selected entry,
+    /// or a typed free-form command. A free-form slip that the engine
+    /// would decline is flashed and the loop continues.
     fn selector_loop(
         &mut self,
         engine: &Engine,
         note: &str,
         sel: &mut Selector,
+        hand_is_selector: bool,
     ) -> Option<Command> {
         let mut buffer = String::new();
         let mut error = self.last_error.take();
         loop {
-            self.draw_select_frame(engine, note, sel, &buffer, &error);
+            self.draw_select_frame(engine, note, sel, &buffer, &error, hand_is_selector);
             match self.wait_key()? {
                 Key::Left => {
                     sel.move_left();
@@ -915,7 +1061,7 @@ impl Repl {
             TurnSource::Tail => "a replacement draw",
             TurnSource::Claim => "a claimed discard (discard only)",
         };
-        let mut note = format!("  it's your turn — {label} · discard one of your {n} tiles");
+        let mut note = format!("it's your turn — {label} · discard one of your {n} tiles");
         if self.drawn_tile(engine).is_some() {
             note.push_str(" · bold = the tile you just drew");
         }
@@ -928,19 +1074,19 @@ impl Repl {
         let obs = engine.observe(self.viewer());
         match obs.phase {
             PhasePublic::ClaimsOpen { discard, from } => format!(
-                "  {from:?} just discarded {} — claims are open",
+                "{from:?} just discarded {} — claims are open",
                 tiles::tile(discard.kind(), self.glyphs)
             ),
             PhasePublic::RobKongClaims { konger, tile } => match tile {
                 Some(tile) => format!(
-                    "  {konger:?} declares a face-up kong of {} — rob it or pass",
+                    "{konger:?} declares a face-up kong of {} — rob it or pass",
                     tiles::tile(tile, self.glyphs)
                 ),
                 None => format!(
-                    "  {konger:?} declares a concealed kong (the tile stays hidden) — rob it or pass"
+                    "{konger:?} declares a concealed kong (the tile stays hidden) — rob it or pass"
                 ),
             },
-            _ => "  claims are open".to_string(),
+            _ => "claims are open".to_string(),
         }
     }
 
@@ -1045,7 +1191,7 @@ impl Repl {
                     if Some(*seat) == self.human {
                         let note = self.in_turn_note(engine, *seat, source);
                         let mut sel = self.build_hand_selector(engine, *seat);
-                        let Some(cmd) = self.selector_loop(engine, &note, &mut sel) else {
+                        let Some(cmd) = self.selector_loop(engine, &note, &mut sel, true) else {
                             self.quit = true;
                             self.quit_mid_hand = true;
                             return None;
@@ -1074,7 +1220,8 @@ impl Repl {
                         if Some(seat) == self.human {
                             let note = self.claims_note(engine);
                             let mut sel = Selector::new(commands, self.glyphs);
-                            let Some(cmd) = self.selector_loop(engine, &note, &mut sel) else {
+                            let Some(cmd) = self.selector_loop(engine, &note, &mut sel, false)
+                            else {
                                 self.quit = true;
                                 self.quit_mid_hand = true;
                                 return None;
@@ -1159,18 +1306,13 @@ impl Repl {
             Scheme::English => "  tile glyphs: english labels",
         };
         loop {
-            let mut lines: Vec<String> = vec![
-                String::new(),
-                self.rule_line().cyan().to_string(),
-                "       s i k w u  —  Hong Kong mahjong (144 tiles)"
-                    .bold()
-                    .to_string(),
-                self.rule_line().cyan().to_string(),
-                String::new(),
-            ];
-            lines.extend(styled_wrap(
+            let w = self.term_w;
+            let h = self.term_h;
+            let top = h.saturating_sub(11) / 2;
+            let rule = self.rule_line().cyan().to_string();
+            let paras = vec![
                 format!(
-                    "  you are {:?} · seed {} · dealer stays on a draw: {}",
+                    "you are {:?} · seed {} · dealer stays on a draw: {}",
                     seat,
                     self.seed,
                     if self.match_.rules.dealer_stays_on_draw {
@@ -1179,23 +1321,27 @@ impl Repl {
                         "no"
                     }
                 ),
-                self.term_w,
-                2,
-                |s| s,
-            ));
-            lines.push("  the other three seats are legal-command AIs".to_string());
-            lines.extend(styled_wrap(scheme_note.to_string(), self.term_w, 2, |s| s));
-            lines.push(String::new());
-            lines.extend(styled_wrap(
-                "  the engine is authoritative: every move is offered from legal_commands and checked by apply (F1)"
+                "the other three seats are legal-command AIs".to_string(),
+                scheme_note.trim_start().to_string(),
+                "the engine is authoritative: every move is offered from legal_commands and checked by apply (F1)"
+                    .dim()
                     .to_string(),
-                self.term_w,
-                2,
-                |s| s.dim().to_string(),
-            ));
-            lines.push(String::new());
-            lines.push("  ⏎ start · q quit".dim().to_string());
-            self.print_frame(&lines);
+                "⏎ start · q quit".dim().to_string(),
+            ];
+            let paras_cells = paragraph_cells(top + 4, w, &paras);
+            let mut cells = vec![
+                Cell::new(1, top, rule.clone()),
+                cell_centered(
+                    top + 1,
+                    "s i k w u  —  Hong Kong mahjong (144 tiles)"
+                        .bold()
+                        .to_string(),
+                    w,
+                ),
+                Cell::new(1, top + 2, rule),
+            ];
+            cells.extend(paras_cells);
+            self.draw(&cells);
             match self.wait_key() {
                 Some(Key::Enter) | Some(Key::Char('y')) | Some(Key::Char('Y')) => return true,
                 Some(Key::Q) | Some(Key::Esc) | None => return false,
@@ -1206,101 +1352,104 @@ impl Repl {
 
     /// The key reference (press any key to continue).
     fn draw_help(&self) {
-        let mut lines: Vec<String> = vec![String::new()];
-        lines.extend(styled_wrap("  keys".to_string(), self.term_w, 2, |s| {
-            s.bold().to_string()
-        }));
+        let w = self.term_w;
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut r = 1usize;
+        cells.push(Cell::new(2, r, "keys".bold().to_string()));
+        r += 1;
         for plain in [
-            "    ← / →      move the underbracket",
-            "    ⏎ (enter)  play the selected move — or submit a typed command",
-            "    esc        clear the typed text (quit when the text is empty)",
-            "    h          this help",
-            "    q          leave the table",
+            "← / →      move the underbracket",
+            "⏎ (enter)  play the selected move — or submit a typed command",
+            "esc        clear the typed text (quit when the text is empty)",
+            "h          this help",
+            "q          leave the table",
         ] {
-            lines.extend(styled_wrap(plain.to_string(), self.term_w, 4, |s| s));
+            for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
+                cells.push(Cell::new(0, r, line));
+                r += 1;
+            }
         }
-        lines.push(String::new());
-        lines.extend(styled_wrap(
-            "  type a command directly (the engine stays the arbiter):".to_string(),
-            self.term_w,
+        r += 1;
+        cells.push(Cell::new(
             2,
-            |s| s.bold().to_string(),
+            r,
+            "type a command directly (the engine stays the arbiter):"
+                .bold()
+                .to_string(),
         ));
+        r += 1;
         for plain in [
-            "    d 5m / discard 5m · tsumo / t · win / w · pung",
-            "    chow 6d 7d 8d · kong c|a|o 4s · pass",
+            "d 5m / discard 5m · tsumo / t · win / w · pung",
+            "chow 6d 7d 8d · kong c|a|o 4s · pass",
         ] {
-            lines.extend(styled_wrap(plain.to_string(), self.term_w, 4, |s| s));
+            for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
+                cells.push(Cell::new(0, r, line));
+                r += 1;
+            }
         }
-        lines.push(String::new());
-        lines.extend(styled_wrap(
-            "  the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the bold tile is the one you just drew, shown last) plus the in-turn kongs and tsumo; in a claims phase it is your claim options.".to_string(),
-            self.term_w,
+        r += 1;
+        for line in tiles::wrap_cells(
+            "the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the bold tile is the one you just drew, shown last) plus the in-turn kongs and tsumo; in a claims phase it is your claim options.",
+            w.saturating_sub(4),
             2,
-            |s| s.dim().to_string(),
-        ));
-        lines.push(String::new());
-        lines.extend(styled_wrap(
-            "  any key to continue".to_string(),
-            self.term_w,
-            2,
-            |s| s.dim().to_string(),
-        ));
-        self.print_frame(&lines);
+        ) {
+            cells.push(Cell::new(0, r, line.dim().to_string()));
+            r += 1;
+        }
+        r += 1;
+        cells.push(Cell::new(2, r, "any key to continue".dim().to_string()));
+        self.draw(&cells);
     }
 
     /// The closing frame (any key exits).
     fn closing(&mut self) {
-        let mut lines: Vec<String> = vec![
-            String::new(),
-            self.rule_line().cyan().to_string(),
-            "       s i k w u  —  Hong Kong mahjong".bold().to_string(),
-            self.rule_line().cyan().to_string(),
-            String::new(),
-        ];
+        let w = self.term_w;
+        let h = self.term_h;
+        let mut body: Vec<String> = Vec::new();
         if self.quit_mid_hand {
-            lines.extend(styled_wrap(
-                "  you left the table mid-hand — the engine's state was authoritative".to_string(),
-                self.term_w,
-                2,
-                |s| s.yellow().to_string(),
-            ));
+            body.push(
+                "you left the table mid-hand — the engine's state was authoritative"
+                    .yellow()
+                    .to_string(),
+            );
         }
         if self.match_.game_over() {
-            lines.extend(styled_wrap(
-                "  the one-East match is over (FR-M3)".to_string(),
-                self.term_w,
-                2,
-                |s| s,
-            ));
+            body.push("the one-East match is over (FR-M3)".to_string());
         }
         let s = &self.match_.scores;
-        lines.extend(styled_wrap(
+        body.push(
             format!(
-                "  final scores: E {}  S {}  W {}  N {}",
+                "final scores: E {}  S {}  W {}  N {}",
                 s[0].to_json(),
                 s[1].to_json(),
                 s[2].to_json(),
                 s[3].to_json()
+            )
+            .bold()
+            .to_string(),
+        );
+        body.push(format!("hands played: {}", self.match_.hands_played()));
+        body.push("thanks for playing — press any key".dim().to_string());
+
+        // A vertically centered block: rule, title, rule, paragraph.
+        let paras_cells = paragraph_cells(0, w, &body);
+        let block_h = paras_cells.last().map(|c| c.row + 1).unwrap_or(0);
+        let top = h.saturating_sub(3 + block_h) / 2;
+        let rule = self.rule_line().cyan().to_string();
+        let mut cells = vec![
+            Cell::new(1, top, rule.clone()),
+            cell_centered(
+                top + 1,
+                "s i k w u  —  Hong Kong mahjong".bold().to_string(),
+                w,
             ),
-            self.term_w,
-            2,
-            |s| s.bold().to_string(),
-        ));
-        lines.extend(styled_wrap(
-            format!("  hands played: {}", self.match_.hands_played()),
-            self.term_w,
-            2,
-            |s| s,
-        ));
-        lines.push(String::new());
-        lines.extend(styled_wrap(
-            "  thanks for playing — press any key".to_string(),
-            self.term_w,
-            2,
-            |s| s.dim().to_string(),
-        ));
-        self.print_frame(&lines);
+            Cell::new(1, top + 2, rule),
+        ];
+        // Shift the paragraph cells down by `top`.
+        for c in paras_cells {
+            cells.push(Cell::new(c.col, c.row + top + 4, c.text));
+        }
+        self.draw(&cells);
         let _ = self.wait_key();
     }
 }
