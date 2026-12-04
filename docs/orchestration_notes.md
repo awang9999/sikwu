@@ -2180,3 +2180,34 @@ Fix (commit `ea06964`, client-side only):
 - Full bar green: fmt, clippy 0 (both feature modes), tests (7
   groups + 9 example tests, `--release` 7), doc 0, demo, sim
   checksum `0x000000000002b7bc` unchanged, `--auto` 16-hand match.
+
+## TUI — preselect the drawn tile each turn (2026-07-16)
+
+User request: "make the newly drawn tile selected each turn —
+typically you want to play the tile you just drew."
+
+Change (commit `825b32c`, client-side only): `build_hand_selector`
+now sets `sel.selected` to the drawn tile when one was drawn this
+turn. The reorder already moves the drawn tile to the end of the
+discards, and the in-turn extras (kongs, `tsumo`) are never
+discards, so `rposition` on the drawn kind finds exactly the drawn
+item. Edge cases:
+
+- the deal (14 tiles, nothing drawn) → first tile selected;
+- discard-only claim turns (the claimed tile goes to the face-up
+  meld, so `note_drawn` records nothing → `drawn_tile` is `None`)
+  → first tile selected;
+- flower/kong replacement draws → the replacement tile is
+  preselected.
+
+The help frame and the module docs note the preselection.
+
+### Verification
+
+- pty (seed 42): the deal frame has the caret under tile #1 of 14;
+  each subsequent head-draw turn under tile #14 of 14 (the
+  cyan-drawn tile).
+- Zero overflows at 80×24, 60×20, 44×24, 44×18 plus the english
+  scheme. Full bar green: fmt, clippy 0 (both feature modes), tests
+  (7 groups + 9 example tests, `--release` 7), doc 0, demo, sim
+  checksum `0x000000000002b7bc` unchanged.
