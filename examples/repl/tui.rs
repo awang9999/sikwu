@@ -374,6 +374,17 @@ struct StaticItem {
     width: usize,
 }
 
+impl StaticItem {
+    /// The width is computed from the label (styled text counts its
+    /// plain cells), so it can never drift out of sync with the
+    /// rendering — the caret position and the centering both build on
+    /// it.
+    fn new(label: String) -> Self {
+        let width = tiles::cells(&label);
+        Self { label, width }
+    }
+}
+
 /// A ←/→/⏎ selector loop over static items. `None` if the user quits
 /// or the event stream errors.
 fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str) -> Option<usize> {
@@ -432,11 +443,17 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
             mid + 1,
             Selector::caret_str(items[selected].width),
         ));
+        // The help, centered under the block (it wraps only in
+        // absurdly narrow windows).
         for (i, line) in tiles::wrap_cells(help, w.saturating_sub(4), 0)
             .iter()
             .enumerate()
         {
-            cells.push(Cell::new(2, mid + 3 + i, line.clone().dim().to_string()));
+            cells.push(cell_centered(
+                mid + 3 + i,
+                line.clone().dim().to_string(),
+                w,
+            ));
         }
         repl.draw(&cells);
         match repl.wait_key()? {
@@ -458,22 +475,10 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
 /// The seat labels, colored like the winds (bold white).
 fn seat_items() -> [StaticItem; 4] {
     [
-        StaticItem {
-            label: "[east]".white().bold().to_string(),
-            width: 7,
-        },
-        StaticItem {
-            label: "[south]".white().bold().to_string(),
-            width: 8,
-        },
-        StaticItem {
-            label: "[west]".white().bold().to_string(),
-            width: 7,
-        },
-        StaticItem {
-            label: "[north]".white().bold().to_string(),
-            width: 8,
-        },
+        StaticItem::new("[east]".white().bold().to_string()),
+        StaticItem::new("[south]".white().bold().to_string()),
+        StaticItem::new("[west]".white().bold().to_string()),
+        StaticItem::new("[north]".white().bold().to_string()),
     ]
 }
 
@@ -519,10 +524,10 @@ fn cell_centered(row: usize, text: String, w: usize) -> Cell {
     Cell::new(w.saturating_sub(tiles::cells(&text)) / 2, row, text)
 }
 
-/// A centered paragraph block starting at `top`: each paragraph wraps
-/// to `w - 4` cells (blank line between paragraphs), and the whole
-/// block is left-aligned with an even margin. Styled text is safe —
-/// the escape sequences carry no spaces and count no cells.
+/// A paragraph block starting at `top`: each paragraph wraps to
+/// `w - 4` cells (blank line between paragraphs), and every line is
+/// centered on the window. Styled text is safe — the escape
+/// sequences carry no spaces and count no cells.
 fn paragraph_cells(top: usize, w: usize, paras: &[String]) -> Vec<Cell> {
     let mut lines: Vec<String> = Vec::new();
     for p in paras {
@@ -531,12 +536,10 @@ fn paragraph_cells(top: usize, w: usize, paras: &[String]) -> Vec<Cell> {
         }
         lines.extend(tiles::wrap_cells(p, w.saturating_sub(4), 0));
     }
-    let max_w = lines.iter().map(|l| tiles::cells(l)).max().unwrap_or(0);
-    let indent = w.saturating_sub(max_w) / 2;
     lines
         .iter()
         .enumerate()
-        .map(|(i, l)| Cell::new(indent, top + i, l.clone()))
+        .map(|(i, l)| cell_centered(top + i, l.clone(), w))
         .collect()
 }
 
