@@ -2099,3 +2099,43 @@ key help.
 - The `box` scheme's compact codes use `p` for dots (the wire name
   is `d`) — a deliberate presentation choice (dots/dots clash); the
   wire names are untouched.
+
+## TUI polish — ring selector, cyan drawn tile, blue directions (2026-07-16)
+
+Small user-requested fixes on top of stage 2d (commit `722a90d`),
+client-side only (`examples/repl/`):
+
+1. **Ring-wrapping selector.** `Selector::move_left`/`move_right`
+   wrap around the item ring (left of the first is the last, right
+   of the last is the first); the seat chooser in `static_select`
+   got the same treatment.
+2. **Cyan drawn-tile border.** `Emphasis::Drawn` in `box_tile` now
+   uses a bold **cyan** border (previously plain bold), clearly
+   distinct from the yellow selection border. The in-turn note and
+   the help frame say "cyan border = the tile you just drew".
+   Mini modes (emoji/english, or a hand too wide for box tiles)
+   keep the bold annotation.
+3. **Blue seat directions.** The direction words in the table's
+   seat labels (`north`, `west`, `east`, and the `(east)` in the
+   human's `you (east)` row) render blue, like the dots suit; the
+   "you" word stays bold white.
+
+### Verification notes
+
+- Crossterm on a 256-color terminal maps the named colors to the
+  *bright* 256 indices: `blue` → `38;5;12`, `cyan` → `38;5;14`
+  (plain `34`/`36` never appear), and it emits a styled string's
+  color and bold as two separate SGR escapes (`38;5;14m` then
+  `1m`) — escape-stream assertions must account for both.
+- Ring wrap verified in the pty: two lefts from the first tile put
+  the caret exactly on the 12th tile (col 67); the seat chooser
+  wraps east → north with the caret centered on `[north]`.
+- Zero overflows at 80×24, 60×20, 44×24, 44×18, plus the english
+  scheme at 80×24 and 60×20. Full bar green: clippy 0 (both
+  feature modes), fmt, doc 0, tests (7 groups + 9 example tests),
+  demo, sim checksum `0x000000000002b7bc` unchanged, `--auto`
+  16-hand match.
+- Gotcha hit while verifying: `cargo build`/`clippy`/`test` *without*
+  `--features repl-ui` rebuilds the repl example binary as the
+  non-UI stub (feature hint, exit 2) — re-build with the feature
+  before pty runs.
