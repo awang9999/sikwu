@@ -1876,3 +1876,86 @@ regardless of the real terminal. Fixed, all client-side:
 
 Polish: claim-flash highlight, a scrolling event log, tenpai readout,
 wall progress bar. None of it touches engine state — all client-side.
+
+## 2026-02-14 — REPL stage 2c: positioned TUI rendering (landed, verified)
+
+**Trigger.** The user reported the TUI "not lined up correctly, and
+the spacing is fixed" and pointed at sted's alternate-screen
+implementation (`src/terminal.rs`: `MoveTo`-based absolute printing,
+alternate screen, clear + re-print every update) as the reference
+approach.
+
+**Diagnosis.** Stage 2b wrapped every frame to the window width, but
+the frame was still a *streamed line list*: each element occupied as
+many rows as its wrap produced, and every element below inherited the
+rows above it. Any neighbor that wrapped differently (a long feed
+line, a wrapping header, a two-row hand) shifted everything under it.
+Spacing was per-content, not per-window — the opposite of what a
+TUI should do.
+
+**Fix (commit `382d913`, client-side only: `examples/repl/{tui,tiles}.rs`):**
+the renderer now works the sted way.
+- `TermGuard` additionally disables line wrap for the TUI lifetime
+  (restored on drop, panic-safe).
+- A frame is a list of `Cell { col, row, text }`: `Repl::draw` clears
+  the screen once and prints each cell at its absolute position
+  (`MoveTo` + `Print`, via `crossterm::queue`). Every position is
+  computed from the current `term_w`/`term_h`, so a resize event
+  simply re-lays out and redraws — nothing can reflow and shift a
+  neighbour.
+- Board top-anchored: header (wraps, centered) on row 0; the four
+  rivers as **columns spread across the full width** (the old
+  stacked rivers wasted half the window); scores centered;
+  full-width separator.
+- Action area bottom-anchored on the last rows: flashed error, note
+  (max 2 lines), the hand (claims phase only), melds, flowers, the
+  selector block (centered; the caret occupies its own *inserted*
+  row so a wrapped hand never collides with the row below), status
+  line on the final row (shortened on narrow windows). The feed
+  fills the gap between separator and action area, bottom-aligned.
+- `tiles::clip_cells`: ANSI-safe, full-width-glyph-safe clipping (a
+  cell longer than the remaining width is trimmed, never wrapped —
+  wrap is off). Each cell also gets an SGR reset after printing, so
+  a clip that lands mid-style cannot leak the style into later
+  elements (SGR state persists across rows).
+- Seat/welcome/help/closing are centered blocks; welcome/closing
+  paragraphs wrap and the block re-centers.
+- Too-small frames show the centered resize notice, as before.
+
+**Bugs the rewrite caught (all in the new code, found by the pty
+harness before shipping):**
+- The caret was painted *on top of* the next wrapped selector row
+  (English scheme, wrapped hand): fixed by inserting the caret row
+  and shifting the rows below.
+- A mid-word clip leaves the opening SGR escape open; the old
+  per-line model reset implicitly, the positioned one does not —
+  fixed with the per-cell reset above (and the `clip_cells` unit
+  test pins the exact clip).
+
+**Verification (independently re-run by the orchestrator):**
+- Full bar green: build, `cargo test` (7 groups ok, 299 lib +
+  integration + 22 serde + doctest), `cargo test --release` (7
+  groups), `cargo clippy --all-targets` with and without
+  `--features repl-ui` (zero warnings), `cargo fmt --check`,
+  `cargo doc --no-deps` (zero warnings), demo, sim (1000 games, zero
+  panics/rejections), `cargo test --features repl-ui` (7 groups),
+  `cargo test --features repl-ui --example repl` (6/6, incl. the new
+  `clip_cells` tests), plain `cargo run --example repl` (hint,
+  exit 2), `--auto --seed 7` full 16-hand match.
+- **pty virtual-screen checks** (new harness replays the actual
+  escape stream into a grid with wrap off and asserts no write past
+  the window edge): zero overflows across 80x24, 60x20, 44x24,
+  44x18 (fits exactly), 44x14 (notice), `--tiles english` 80x24 and
+  60x20, and the full frame set: seat, welcome, deal board,
+  mid-game board, deep board (full rivers, melds, 8-tile hand),
+  claims frame (hand + `[pung] [pass]` selector), terminal reveal
+  (exhaustion draw), closing.
+- **Live resize** 50x15 -> 110x30 mid-match: the next redraw
+  re-lays out at the new size (rivers spread to 110, note back to
+  one line, hand re-centered, full help line restored). A
+  crossterm probe confirmed `Event::Resize` arrives from a pty
+  `TIOCSWINSZ`.
+
+**Follow-up (stage 3, not started):** claim-flash highlight,
+scrolling event log, tenpai readout, wall progress bar — all
+client-side.
