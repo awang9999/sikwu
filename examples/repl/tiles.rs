@@ -1,13 +1,17 @@
 //! Tile glyphs and colors for the REPL — client-side presentation only.
 //!
-//! Two selectable schemes (`--tiles <scheme>`):
+//! Three selectable schemes (`--tiles <scheme>`):
 //!
-//! - `emoji` (default): the Unicode Mahjong Tiles block (🀀–🀩) — the
+//! - `box` (default): box-drawn tiles. The concealed hand renders as a
+//!   row of 3×4-cell tiles (`┌──┐ / │5m│ / └──┘`); rivers, melds, and
+//!   the feed use compact two-cell codes (`5m`, `E`, `Rd`, `Sp`).
+//!   Every glyph is ASCII or box-drawing, so the cell widths are exact
+//!   on every terminal — no font-dependent width, no caret drift.
+//! - `emoji`: the Unicode Mahjong Tiles block (🀀–🀩) — the
 //!   *real tile pictures*, with the proper mahjong coloring baked into
-//!   each glyph (🀇 is the actual 1-of-characters tile, 🀄 the red
-//!   dragon). Requires a terminal whose font covers the block (most
-//!   desktop fonts do via Noto Color Emoji); if the tiles print as
-//!   boxes, switch schemes with `--tiles english`.
+//!   each glyph. Requires a terminal whose font covers the block; the
+//!   block's cell width is font-dependent (1 or 2 cells), so the
+//!   selector caret is guaranteed aligned only under `box`.
 //! - `english`: bracketed labels in plain English — `[5 char]`,
 //!   `[2 bamboo]`, `[3 dots]`, `[east]`, `[red dragon]` — which render
 //!   in any terminal, colored by suit: characters red, bamboo green,
@@ -15,7 +19,7 @@
 //!   green, 白 dim, winds bold, flowers magenta).
 //!
 //! The engine's stable names (`1d`, `5s`, `E`, …) are the wire format
-//! and stay untouched (NFR-4) — both schemes are pure presentation.
+//! and stay untouched (NFR-4) — the schemes are pure presentation.
 
 use crossterm::style::Stylize;
 use sikwu::tile::{Flower, Honor, Suit, TileId, TileKind};
@@ -24,19 +28,178 @@ use sikwu::tile::{Flower, Honor, Suit, TileId, TileKind};
 /// never affected).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
+    /// Box-drawn tiles (the default): a 3×4-cell tile for the hand,
+    /// compact codes elsewhere. Exact widths on every terminal.
+    Box,
     /// The Unicode Mahjong Tiles block — the real tile pictures.
     Emoji,
     /// Bracketed English labels: `[5 char]`, `[2 bamboo]`, `[3 dots]`.
     English,
 }
 
-/// One tile kind as a presentation string under the scheme.
+/// One tile kind as a presentation string under the scheme (the
+/// box scheme yields its compact code).
 pub fn tile(kind: TileKind, scheme: Scheme) -> String {
     match scheme {
+        Scheme::Box => code(kind),
         Scheme::Emoji => emoji(kind).to_string(),
         Scheme::English => english(kind),
     }
 }
+
+/// The compact display code of a tile kind — the box scheme's mini
+/// tiles and the feed: suited tiles ride the wire suit letters
+/// (`m`/`s`/`p`), winds their letter, dragons `Rd`/`Gd`/`Wd`,
+/// flowers two-letter names. Distinct for every kind.
+pub fn code(kind: TileKind) -> String {
+    match kind {
+        TileKind::Suited(s, rank) => format!(
+            "{}{}",
+            rank,
+            match s {
+                Suit::Characters => 'm',
+                Suit::Bamboo => 's',
+                Suit::Dots => 'p',
+            }
+        ),
+        TileKind::Honor(honor) => match honor {
+            Honor::East => "E".into(),
+            Honor::South => "S".into(),
+            Honor::West => "W".into(),
+            Honor::North => "N".into(),
+            Honor::Red => "Rd".into(),
+            Honor::Green => "Gd".into(),
+            Honor::White => "Wd".into(),
+        },
+        TileKind::Flower(f) => flower_code(f).to_string(),
+    }
+}
+
+/// The compact code of a flower (two letters, in exposure-table
+/// order).
+pub fn flower_code(f: Flower) -> &'static str {
+    match f {
+        Flower::Spring => "Sp",
+        Flower::Summer => "Su",
+        Flower::Autumn => "Au",
+        Flower::Winter => "Wi",
+        Flower::Plum => "Pl",
+        Flower::Orchid => "Or",
+        Flower::Chrysanthemum => "Ch",
+        Flower::Bamboo => "Ba",
+    }
+}
+
+/// A compact code colored like a real tile (the mini tile of the box
+/// scheme and the feed tile of every scheme): characters red, bamboo
+/// green, dots blue, 中 red-bold / 發 green-bold / 白 dim, winds bold,
+/// flowers magenta.
+pub fn code_styled(kind: TileKind) -> String {
+    colorize(kind, code(kind))
+}
+
+/// A colored flower code.
+pub fn flower_styled(f: &Flower) -> String {
+    flower_code(*f).to_string().magenta().to_string()
+}
+
+/// The tile the feed shows for a step, under the scheme (box and
+/// english use the compact codes; emoji uses the glyph).
+pub fn feed_tile(kind: TileKind, scheme: Scheme) -> String {
+    match scheme {
+        Scheme::Emoji => emoji(kind).to_string(),
+        Scheme::Box | Scheme::English => code_styled(kind),
+    }
+}
+
+/// One exposed meld as a compact bracketed string under the scheme
+/// (`[chow 4m 5m 6m]`, `[pung 8s]`, `[kong 4p]`, `[ckong 4p]` — a
+/// concealed kong's tile as `??` when it is hidden from the viewer).
+pub fn meld_str(meld: &sikwu::observation::MeldView, scheme: Scheme) -> String {
+    let t = |k: TileKind| match scheme {
+        Scheme::Emoji => emoji(k).to_string(),
+        _ => code_styled(k),
+    };
+    match meld.kind {
+        sikwu::meld::MeldKind::Chow(chow) => {
+            let [a, b, c] = chow.tiles();
+            format!("[chow {} {} {}]", t(a), t(b), t(c))
+        }
+        sikwu::meld::MeldKind::Pung => {
+            let t = meld.tile.map(t).unwrap_or_else(|| "??".to_string());
+            format!("[pung {}]", t)
+        }
+        sikwu::meld::MeldKind::Kong { concealed } => {
+            let t = meld.tile.map(t).unwrap_or_else(|| "??".to_string());
+            format!("[{}kong {}]", if concealed { "c" } else { "" }, t)
+        }
+    }
+}
+
+// -------------------------------------------------------------------
+// The box scheme
+// -------------------------------------------------------------------
+
+/// How a box tile is emphasized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emphasis {
+    /// A plain tile (dim border, colored code).
+    Plain,
+    /// The tile just drawn (bold border).
+    Drawn,
+    /// The tile under the selector (bold border, underlined code).
+    Selected,
+}
+
+/// A box-drawn hand tile: exactly 3 rows × 4 cells, ASCII +
+/// box-drawing only (exact width on every terminal).
+/// The suit/honor color of a tile's code, applied to a plain string
+/// (so the padded inner of a box tile keeps the right color).
+fn colorize(kind: TileKind, s: String) -> String {
+    match kind {
+        TileKind::Suited(Suit::Characters, _) => s.red().to_string(),
+        TileKind::Suited(Suit::Bamboo, _) => s.green().to_string(),
+        TileKind::Suited(Suit::Dots, _) => s.blue().to_string(),
+        TileKind::Honor(honor) => match honor {
+            Honor::Red => s.red().bold().to_string(),
+            Honor::Green => s.green().bold().to_string(),
+            Honor::White => s.grey().to_string(),
+            _ => s.white().bold().to_string(),
+        },
+        TileKind::Flower(_) => s.magenta().to_string(),
+    }
+}
+
+pub fn box_tile(kind: TileKind, emphasis: Emphasis) -> Vec<String> {
+    // The inner is padded to the tile's 2 cells (a 1-letter code like
+    // `E` gets a leading space so it sits centered).
+    let c = code(kind);
+    let inner = if c.len() == 1 { format!(" {c}") } else { c };
+    let (top, bottom, side, label) = match emphasis {
+        Emphasis::Plain => (
+            "┌──┐".dim().to_string(),
+            "└──┘".dim().to_string(),
+            "│".dim().to_string(),
+            colorize(kind, inner),
+        ),
+        Emphasis::Drawn => (
+            "┌──┐".bold().to_string(),
+            "└──┘".bold().to_string(),
+            "│".bold().to_string(),
+            colorize(kind, inner).bold().to_string(),
+        ),
+        Emphasis::Selected => (
+            "┌──┐".yellow().bold().to_string(),
+            "└──┘".yellow().bold().to_string(),
+            "│".yellow().bold().to_string(),
+            colorize(kind, inner).underlined().to_string(),
+        ),
+    };
+    vec![top, format!("{side}{label}{side}"), bottom]
+}
+
+/// The width of one box tile (4 cells) — the hand's big-tile width.
+pub const BOX_TILE_W: usize = 4;
 
 /// A run of tile IDs, space-joined under the scheme.
 pub fn tiles(ids: &[TileId], scheme: Scheme) -> String {
@@ -70,10 +233,11 @@ pub fn tile_lines(ids: &[TileId], scheme: Scheme, max: usize) -> Vec<String> {
 }
 
 /// The display width of one tile under the scheme (for wrapping): the
-/// mahjong emoji are full-width (2 cells) in most terminals; the
-/// English labels are their own length.
+/// box tile is a fixed 4 cells, the mahjong emoji are full-width (2
+/// cells) in most terminals, the English labels are their own length.
 pub fn tile_width(kind: TileKind, scheme: Scheme) -> usize {
     match scheme {
+        Scheme::Box => BOX_TILE_W,
         Scheme::Emoji => 2,
         Scheme::English => label(kind).len(),
     }
@@ -263,6 +427,13 @@ const DOTS: [&str; 9] = [
     "[9 dots]",
 ];
 
+/// The plain English label of a tile without its brackets (`5 char`,
+/// `east`, `red dragon`) — the meld/selector labels embed it inside
+/// their own brackets.
+pub fn bare_label(kind: TileKind) -> &'static str {
+    label(kind).trim_matches(|c| c == '[' || c == ']')
+}
+
 /// The plain label of a tile under the `English` scheme.
 fn label(kind: TileKind) -> &'static str {
     match kind {
@@ -352,6 +523,61 @@ fn emoji(kind: TileKind) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codes_are_distinct() {
+        let mut seen = std::collections::HashSet::new();
+        for k in TileKind::all() {
+            let c = code(k);
+            assert!(seen.insert(c.clone()), "duplicate code {c:?}");
+            assert!((1..=2).contains(&c.len()), "code {c:?} is 1-2 letters");
+        }
+    }
+
+    #[test]
+    fn box_tile_is_three_rows_of_four_cells() {
+        let k = TileKind::Honor(Honor::East);
+        for e in [Emphasis::Plain, Emphasis::Drawn, Emphasis::Selected] {
+            let rows = box_tile(k, e);
+            assert_eq!(rows.len(), 3);
+            for row in &rows {
+                assert_eq!(cells(row), 4, "row {row:?} must be 4 cells");
+            }
+        }
+        // the code rides the middle row
+        let rows = box_tile(k, Emphasis::Plain);
+        assert!(rows[1].contains('E'));
+    }
+
+    #[test]
+    fn meld_str_shapes() {
+        use sikwu::meld::{Chow, MeldKind};
+        use sikwu::observation::MeldView;
+        use sikwu::tile::TileKind::Suited;
+        let chow = MeldView {
+            by: sikwu::hand::Seat::East,
+            kind: MeldKind::Chow(
+                Chow::try_new([
+                    Suited(Suit::Characters, 4),
+                    Suited(Suit::Characters, 5),
+                    Suited(Suit::Characters, 6),
+                ])
+                .unwrap(),
+            ),
+            tile: Some(Suited(Suit::Characters, 5)),
+            source: Some(sikwu::hand::Seat::South),
+        };
+        let s = meld_str(&chow, Scheme::Box);
+        // styled (the codes are colored) but exactly "[chow 4m 5m 6m]"
+        assert_eq!(cells(&s), 15);
+        let ck = MeldView {
+            by: sikwu::hand::Seat::West,
+            kind: MeldKind::Kong { concealed: true },
+            tile: None,
+            source: None,
+        };
+        assert!(meld_str(&ck, Scheme::Box).contains("??"), "hidden tile");
+    }
 
     #[test]
     fn english_labels_are_distinct() {

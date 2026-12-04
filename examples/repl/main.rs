@@ -12,11 +12,14 @@
 //!
 //! The interactive experience is an alternate-screen TUI (crossterm,
 //! behind the `repl-ui` feature, so the engine crate itself builds
-//! without any terminal dependency): a fixed board frame, redrawn
-//! whole on every state change, with your hand as the selector — an
-//! underbracket under the chosen tile, moved with ←/→ and played with
-//! ⏎. Tiles render as the Unicode Mahjong Tiles 🀀–🀩 by default, or
-//! as bracketed English labels (`--tiles english`): a client-side
+//! without any terminal dependency): the table — north across the top,
+//! west left, east right, you at the bottom, each seat with its score,
+//! river, and melds, the event feed in the middle — redrawn whole on
+//! every state change, with your hand as the selector: a row of
+//! box-drawn tiles (the default `box` scheme) with an underbracket
+//! under the chosen tile, moved with ←/→ and played with ⏎. Tiles can
+//! also render as the Unicode Mahjong Tiles 🀀–🀩 (`--tiles emoji`) or
+//! bracketed English labels (`--tiles english`): a client-side
 //! presentation layer over the stable wire names (`1m`, `5s`, `E`, …),
 //! which are never changed.
 //!
@@ -25,7 +28,8 @@
 //! cargo run --example repl --features repl-ui -- --seat W     # take the West seat
 //! cargo run --example repl --features repl-ui -- --seed 123   # different walls/AI dice
 //! cargo run --example repl --features repl-ui -- --auto       # four AIs play a full one-East match (line mode)
-//! cargo run --example repl --features repl-ui -- --tiles english  # bracketed labels instead of the 🀀–🀩 tile pictures
+//! cargo run --example repl --features repl-ui -- --tiles emoji    # the 🀀–🀩 tile pictures
+//! cargo run --example repl --features repl-ui -- --tiles english  # bracketed labels
 //! ```
 //!
 //! `--auto` is deterministic: the same seed replays the identical

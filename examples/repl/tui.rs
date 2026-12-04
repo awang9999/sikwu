@@ -1,33 +1,48 @@
-//! Stage 2 of the REPL's TUI effort: the alternate-screen terminal
-//! UI with full-frame redraws.
+//! Stage 2d of the REPL's TUI effort: the alternate-screen terminal
+//! UI as a *table* — the four seats laid out by cardinal direction
+//! (north across the top, west left, east right, you at the bottom),
+//! with the event feed in the middle of the table.
 //!
 //! The layout is *positioned*, not streamed: line wrap is disabled,
 //! and every element is drawn at an absolute (col, row) computed from
-//! the current window size (top-anchored board, bottom-anchored
-//! action area, the feed filling the gap). A resize re-measures the
-//! window and the next redraw re-lays out every element at its new
-//! position — nothing can reflow and shift a neighbour.
+//! the current window size (the table top-anchored, the action area
+//! bottom-anchored, the feed filling the middle). A resize
+//! re-measures the window and the next redraw re-lays out every
+//! element at its new position — nothing can reflow and shift a
+//! neighbour.
 //!
 //! ```text
-//!           ═══ hand 1 · round wind East · dealer East · wall 73 live / 9 dead ═══
+//!        hand 1 · round East · dealer East · wall 77 live / 10 dead
 //!
-//!     E   🀟            S   🀗            W   🀜            N   🀙
-//!           scores (pts):  E 0  S 0  W 0  N 0
-//!   ────────────────────────────────────────────────────────────
-//!     West: discards 🀜
-//!     North: discards 🀙
-//!     it's your turn — a head draw · discard one of your 14 tiles
-//!           🀛 🀝 🀟 🀟 🀡 🀐 🀕 🀘 🀘 🀌 🀀 🀂 🀄 🀅
-//!            ^
+//!                     north · 0 pts
+//!                       5m  7d  3s
+//!
+//!  west · 0 pts                         east · 0 pts
+//!    8s  E                               4p
+//!
+//!              South: discards 8s
+//!              you: discards 5m
+//!
+//!                you (east) · 0 pts
+//!   it's your turn — the deal (14 tiles) · discard one of your 14 tiles
+//!                 ┌──┐┌──┐┌──┐┌──┐┌──┐┌──┐ ... ┌──┐
+//!                 │5m││7d││7d││9d││1s││6s│ ... │E │
+//!                 └──┘└──┘└──┘└──┘└──┘└──┘ ... └──┘
+//!                     ^
 //!   ←/→ choose · ⏎ play · type a command · h help · q quit
 //! ```
 //!
 //! The underbracketed row is the interactive selector:
 //! - on your turn it is your hand — the tiles in canonical order with
-//!   the drawn tile shown last and bold — plus the in-turn kongs and
-//!   `tsumo` when legal;
+//!   the drawn tile emphasized and moved last — plus the in-turn kongs
+//!   and `tsumo` when legal;
 //! - in a claims phase it is your claim options (`[win]`, `[pung]`,
 //!   `[chow …]`, `[pass]`, …).
+//!
+//! Under the `box` scheme (the default) the hand is a row of 3×4-cell
+//! box-drawn tiles with compact codes elsewhere (`5m`, `E`, `Rd`);
+//! the box drawing + ASCII widths are exact on every terminal, so the
+//! caret always sits under the selected tile.
 //!
 //! ←/→ move the underbracket, ⏎ plays the selected move. You can also
 //! type a command directly (`d 5m`, `tsumo`, `pass`, `kong c 4s`, …)
@@ -53,7 +68,7 @@ use crossterm::terminal::{
 };
 
 use crate::repl::{self, Repl};
-use crate::tiles::{self, Scheme};
+use crate::tiles::{self, Emphasis, Scheme};
 use sikwu::command::{Command, KongKind};
 use sikwu::engine::Engine;
 use sikwu::event::EventKind;
@@ -168,7 +183,7 @@ impl Repl {
 }
 
 // ---------------------------------------------------------------------
-// The selector row
+// The selector
 // ---------------------------------------------------------------------
 
 /// What a selector entry is; its label and colors are derived at draw
@@ -187,11 +202,22 @@ enum ItemKind {
     Pass,
 }
 
+/// How the hand tiles render in the selector (and the claims-phase
+/// hand): the 3-row box tile (only under the `box` scheme, when the
+/// whole hand fits on one row) or a single-line glyph/label/code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TileMode {
+    /// A 3×4-cell box-drawn tile.
+    Big,
+    /// A single line (glyph, label, or compact code).
+    Mini,
+}
+
 /// One selectable entry: a legal command plus its presentation.
 struct SelItem {
     cmd: Command,
     kind: ItemKind,
-    /// The drawn tile, shown bold (client-side annotation).
+    /// The drawn tile, emphasized (client-side annotation).
     drawn: bool,
 }
 
@@ -213,79 +239,144 @@ impl SelItem {
         }
     }
 
-    /// The display width in cells (the mahjong emoji are full-width,
-    /// so 2 in the `emoji` scheme).
-    fn width(&self, scheme: Scheme) -> usize {
-        match &self.kind {
-            ItemKind::Tile(tile) => tiles::tile_width(*tile, scheme),
-            ItemKind::Kong(kind, tile) => match kind {
-                KongKind::Concealed | KongKind::Open => 7 + tiles::tile_width(*tile, scheme),
-                KongKind::Added => 8 + tiles::tile_width(*tile, scheme),
-            },
-            ItemKind::Tsumo => "[tsumo]".len(),
-            ItemKind::Win => "[win]".len(),
-            ItemKind::Pung => "[pung]".len(),
-            ItemKind::Pass => "[pass]".len(),
-            ItemKind::Chow(run) => {
-                9 + run
-                    .iter()
-                    .map(|t| tiles::tile_width(*t, scheme))
-                    .sum::<usize>()
-            }
-        }
-    }
-
-    /// The styled label for one frame (the selection underlined, the
-    /// drawn tile bold).
-    fn render(&self, scheme: Scheme, selected: bool) -> String {
-        let s = match &self.kind {
-            ItemKind::Tile(tile) => tiles::tile(*tile, scheme),
-            ItemKind::Kong(kind, tile) => {
-                let prefix = match kind {
-                    KongKind::Concealed | KongKind::Open => "[kong ",
-                    KongKind::Added => "[+kong ",
-                };
-                format!("{prefix}{}", tiles::tile(*tile, scheme))
-                    .cyan()
-                    .to_string()
-            }
-            ItemKind::Tsumo => "[tsumo]".green().bold().to_string(),
-            ItemKind::Win => "[win]".red().bold().to_string(),
-            ItemKind::Pung => "[pung]".yellow().to_string(),
-            ItemKind::Chow(run) => format!(
-                "[chow {} {} {}]",
-                tiles::tile(run[0], scheme),
-                tiles::tile(run[1], scheme),
-                tiles::tile(run[2], scheme)
-            )
-            .yellow()
-            .to_string(),
-            ItemKind::Pass => "[pass]".grey().to_string(),
+    /// The tile as a one-line label under the scheme (the mini tile
+    /// of the box scheme, the emoji glyph, the english label) — the
+    /// drawn tile bold, the selection underlined.
+    fn tile_label(kind: TileKind, scheme: Scheme, drawn: bool, selected: bool) -> String {
+        let s = match scheme {
+            Scheme::Box => tiles::code_styled(kind),
+            other => tiles::tile(kind, other),
         };
-        let s = if self.drawn { s.bold().to_string() } else { s };
+        let s = if drawn { s.bold().to_string() } else { s };
         if selected {
             s.underlined().to_string()
         } else {
             s
         }
     }
+
+    /// The kong entry's label under the scheme.
+    fn kong_label(kind: KongKind, tile: TileKind, scheme: Scheme) -> String {
+        let t: String = match scheme {
+            Scheme::Box => tiles::code_styled(tile),
+            Scheme::Emoji => tiles::tile(tile, scheme),
+            Scheme::English => tiles::bare_label(tile).to_string(),
+        };
+        let prefix = match kind {
+            KongKind::Concealed | KongKind::Open => "[kong ",
+            KongKind::Added => "[+kong ",
+        };
+        format!("{prefix}{t}]").cyan().to_string()
+    }
+
+    /// The chow entry's label under the scheme.
+    fn chow_label(run: &[TileKind; 3], scheme: Scheme) -> String {
+        let t = |k: TileKind| -> String {
+            match scheme {
+                Scheme::Box => tiles::code_styled(k),
+                Scheme::Emoji => tiles::tile(k, scheme),
+                Scheme::English => tiles::bare_label(k).to_string(),
+            }
+        };
+        format!("[chow {} {} {}]", t(run[0]), t(run[1]), t(run[2]))
+            .yellow()
+            .to_string()
+    }
+
+    /// The entry's rows for one frame: the box big tile is three
+    /// rows, everything else one (the selection underlined, the drawn
+    /// tile bold).
+    fn rows(&self, scheme: Scheme, mode: TileMode, selected: bool) -> Vec<String> {
+        match &self.kind {
+            ItemKind::Tile(tile) => match (scheme, mode) {
+                (Scheme::Box, TileMode::Big) => {
+                    let emphasis = if selected {
+                        Emphasis::Selected
+                    } else if self.drawn {
+                        Emphasis::Drawn
+                    } else {
+                        Emphasis::Plain
+                    };
+                    tiles::box_tile(*tile, emphasis)
+                }
+                _ => vec![Self::tile_label(*tile, scheme, self.drawn, selected)],
+            },
+            ItemKind::Kong(kind, tile) => {
+                let s = Self::kong_label(*kind, *tile, scheme);
+                vec![if selected {
+                    s.underlined().to_string()
+                } else {
+                    s
+                }]
+            }
+            ItemKind::Tsumo => {
+                let s = "[tsumo]".green().bold().to_string();
+                vec![if selected {
+                    s.underlined().to_string()
+                } else {
+                    s
+                }]
+            }
+            ItemKind::Win => {
+                let s = "[win]".red().bold().to_string();
+                vec![if selected {
+                    s.underlined().to_string()
+                } else {
+                    s
+                }]
+            }
+            ItemKind::Pung => {
+                let s = "[pung]".yellow().to_string();
+                vec![if selected {
+                    s.underlined().to_string()
+                } else {
+                    s
+                }]
+            }
+            ItemKind::Chow(run) => {
+                let s = Self::chow_label(run, scheme);
+                vec![if selected {
+                    s.underlined().to_string()
+                } else {
+                    s
+                }]
+            }
+            ItemKind::Pass => {
+                let s = "[pass]".grey().to_string();
+                vec![if selected {
+                    s.underlined().to_string()
+                } else {
+                    s
+                }]
+            }
+        }
+    }
+
+    /// The display width in cells — measured from the entry's own
+    /// first row (styled text counts its plain cells), so it can
+    /// never drift out of sync with the rendering.
+    fn width(&self, scheme: Scheme, mode: TileMode) -> usize {
+        tiles::cells(&self.rows(scheme, mode, false)[0])
+    }
 }
 
-/// The interactive strip: the legal commands as a selectable row,
-/// wrapped to fit, with the underbracket directly beneath the
-/// selected entry.
+/// The interactive strip: the legal commands as a selectable block,
+/// wrapped to fit, with the caret on its own row directly beneath
+/// the row holding the selection.
 struct Selector {
     items: Vec<SelItem>,
     selected: usize,
     scheme: Scheme,
+    mode: TileMode,
 }
 
 impl Selector {
-    fn new(commands: Vec<Command>, scheme: Scheme) -> Selector {
+    fn new(commands: Vec<Command>, scheme: Scheme, mode: TileMode) -> Selector {
         Selector {
             items: commands.into_iter().map(SelItem::from_cmd).collect(),
             selected: 0,
             scheme,
+            mode,
         }
     }
 
@@ -307,17 +398,20 @@ impl Selector {
         self.items.iter().map(|item| item.cmd).collect()
     }
 
-    /// The entries laid out at `wrap` cells per row (greedy), plus the
-    /// caret's position within the layout: `(row, col)` — the row
-    /// beneath which the caret sits, and the caret's starting column
-    /// relative to the first row's column.
+    /// The entries laid out at `wrap` cells per row (greedy), plus
+    /// the caret's position: `(row, col)` — the row index at which
+    /// the caret's own row is inserted (directly beneath the row
+    /// holding the selection), and the caret's starting column
+    /// relative to the block's first column. Short entries are
+    /// vertically centered within a row of taller ones (a 1-row kong
+    /// label sits mid-way through a 3-row tile row).
     fn layout(&self, wrap: usize) -> (Vec<String>, Option<(usize, usize)>) {
         let wrap = wrap.max(1);
         // Greedy wrap: an item starts a new row if it would not fit.
         let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
         let mut cur = 0usize;
         for i in 0..self.items.len() {
-            let w = self.items[i].width(self.scheme);
+            let w = self.items[i].width(self.scheme, self.mode);
             if cur > 0 && cur + 1 + w > wrap {
                 rows.push(Vec::new());
                 cur = 0;
@@ -325,31 +419,41 @@ impl Selector {
             cur = if cur == 0 { w.min(wrap) } else { cur + 1 + w };
             rows.last_mut().expect("at least one row").push(i);
         }
-        let texts: Vec<String> = rows
-            .iter()
-            .map(|line| {
-                let mut row = String::new();
+        let mut block: Vec<String> = Vec::new();
+        let mut caret = None;
+        for line in &rows {
+            let rh = line
+                .iter()
+                .map(|&i| self.items[i].rows(self.scheme, self.mode, false).len())
+                .max()
+                .unwrap_or(0);
+            for r in 0..rh {
+                let mut s = String::new();
                 for (j, &i) in line.iter().enumerate() {
                     if j > 0 {
-                        row.push(' ');
+                        s.push(' ');
                     }
-                    row.push_str(&self.items[i].render(self.scheme, i == self.selected));
+                    let item_rows = self.items[i].rows(self.scheme, self.mode, i == self.selected);
+                    let off = (rh - item_rows.len()) / 2;
+                    if r >= off && r < off + item_rows.len() {
+                        s.push_str(&item_rows[r - off]);
+                    } else {
+                        s.push_str(&" ".repeat(self.items[i].width(self.scheme, self.mode)));
+                    }
                 }
-                row
-            })
-            .collect();
-        let mut caret = None;
-        for (r, line) in rows.iter().enumerate() {
+                block.push(s);
+            }
             if let Some(pos) = line.iter().position(|&i| i == self.selected) {
                 let mut col = 0usize;
                 for &j in line.iter().take(pos) {
-                    col += self.items[j].width(self.scheme) + 1;
+                    col += self.items[j].width(self.scheme, self.mode) + 1;
                 }
-                caret = Some((r, col));
-                break;
+                // The caret's own row is inserted directly beneath
+                // this row's block (the rows below shift down).
+                caret = Some((block.len() - 1, col));
             }
         }
-        (texts, caret)
+        (block, caret)
     }
 
     /// The caret mark: one caret per cell for narrow entries, a
@@ -524,6 +628,16 @@ fn cell_centered(row: usize, text: String, w: usize) -> Cell {
     Cell::new(w.saturating_sub(tiles::cells(&text)) / 2, row, text)
 }
 
+/// A cell right-aligned to `w - 2` (the margin on the right is two
+/// cells, mirroring the left margin of the table).
+fn cell_right(row: usize, text: &str, w: usize) -> Cell {
+    Cell::new(
+        w.saturating_sub(2 + tiles::cells(text)),
+        row,
+        text.to_string(),
+    )
+}
+
 /// A paragraph block starting at `top`: each paragraph wraps to
 /// `w - 4` cells (blank line between paragraphs), and every line is
 /// centered on the window. Styled text is safe — the escape
@@ -595,94 +709,195 @@ impl Repl {
         ]);
     }
 
-    /// The board section of a game frame, top-anchored: the header
-    /// (row 0, centered), the four rivers as columns across the full
-    /// width, the scores (centered), and the full-width separator.
-    /// Returns the cells and the separator's row (the feed starts
-    /// below it).
-    fn board_cells(&self, engine: &Engine) -> (Vec<Cell>, usize) {
+    // -----------------------------------------------------------------
+    // The table
+    // -----------------------------------------------------------------
+
+    /// The seat's discard river as mini tiles under the scheme.
+    fn river_str(&self, ids: &[TileId]) -> String {
+        ids.iter()
+            .map(|id| match self.glyphs {
+                Scheme::Emoji => tiles::tile(id.kind(), self.glyphs),
+                _ => tiles::code_styled(id.kind()),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The seat's exposed melds as compact bracketed strings, in
+    /// completion order.
+    fn melds_str(&self, melds: &[MeldView], seat: Seat) -> String {
+        melds
+            .iter()
+            .filter(|m| m.by == seat)
+            .map(|m| tiles::meld_str(m, self.glyphs))
+            .collect::<Vec<_>>()
+            .join("  ")
+    }
+
+    /// A seat's table label: name, score, and its exposed flowers
+    /// (`north · 0 pts · Sp Au`).
+    fn seat_label(&self, obs: &sikwu::observation::Observation, seat: Seat, you: bool) -> String {
+        let name = if you {
+            format!("you ({:?})", seat).bold().to_string()
+        } else {
+            format!("{:?}", seat).to_lowercase().dim().to_string()
+        };
+        let pts = format!("{}", obs.scores[seat.index()].to_json()).bold();
+        let mut label = format!("{} · {pts} pts", name);
+        if !obs.flowers[seat.index()].is_empty() {
+            label.push_str(" · ");
+            label.push_str(
+                &obs.flowers[seat.index()]
+                    .iter()
+                    .map(tiles::flower_styled)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        label
+    }
+
+    /// The table, top-anchored: the header (row 0), the opposite seat
+    /// (north) across the top, the two side seats (west left, east
+    /// right) — each with its score, river, and melds — and the free
+    /// row the feed zone starts at. Everything below that row belongs
+    /// to the frame's bottom block (the feed fills the middle).
+    fn table_top(&self, engine: &Engine) -> (Vec<Cell>, usize) {
         let obs = engine.observe(self.viewer());
         let w = self.term_w;
         let mut cells = Vec::new();
+        let mut r = 0usize;
 
         // The header wraps (centered) on narrow windows.
         let header = format!(
-            "═══ hand {} · round wind {:?} · dealer {:?} · wall {} live / {} dead ═══",
+            "hand {} · round {:?} · dealer {:?} · wall {} live / {} dead",
             self.hand_no,
             obs.round_wind,
             obs.dealer,
             obs.wall.live_remaining,
             obs.wall.dead_remaining
         );
-        let header_lines = tiles::wrap_cells(&header, w.saturating_sub(4), 0);
-        for (i, hl) in header_lines.iter().enumerate() {
-            cells.push(cell_centered(i, hl.clone().bold().to_string(), w));
+        for line in tiles::wrap_cells(&header, w.saturating_sub(4), 0) {
+            cells.push(cell_centered(r, line.bold().to_string(), w));
+            r += 1;
         }
-        let header_rows = header_lines.len();
+        r += 1; // the gap under the header
 
-        // The rivers: four columns across the full width.
-        let col_w = (w.saturating_sub(7)) / 4;
-        let mut river_rows = 0usize;
-        for index in 0..4 {
-            let seat = Seat::from_index(index).expect("a seat index is in 0..4");
-            let col = 1 + index * (col_w + 1);
-            let river = tiles::tile_lines(&obs.rivers[index], self.glyphs, col_w);
-            cells.push(Cell::new(
-                col,
-                header_rows + 1,
-                repl::seat_short(seat).white().bold().to_string(),
-            ));
-            for (i, row) in river.iter().enumerate() {
-                cells.push(Cell::new(col, header_rows + 2 + i, row.clone()));
+        let north = Seat::North;
+        let west = Seat::West;
+        let east = Seat::East;
+        let wrap = w.saturating_sub(4);
+        let half = wrap / 2;
+
+        // The opposite seat (top, centered): label, river, melds.
+        cells.push(cell_centered(r, self.seat_label(&obs, north, false), w));
+        r += 1;
+        let n_river = self.river_str(&obs.rivers[north.index()]);
+        if !n_river.is_empty() {
+            for line in tiles::wrap_cells(&n_river, wrap, 0) {
+                cells.push(cell_centered(r, line, w));
+                r += 1;
             }
-            river_rows = river_rows.max(river.len());
         }
+        let n_melds = self.melds_str(&obs.melds, north);
+        if !n_melds.is_empty() {
+            for line in tiles::wrap_cells(&n_melds, wrap, 0) {
+                cells.push(cell_centered(r, line, w));
+                r += 1;
+            }
+        }
+        r += 1; // the gap under the opposite seat
 
-        let scores_row = header_rows + 2 + river_rows;
-        let s = &self.match_.scores;
-        cells.push(cell_centered(
-            scores_row,
-            format!(
-                "scores (pts):  E {}  S {}  W {}  N {}",
-                s[0].to_json(),
-                s[1].to_json(),
-                s[2].to_json(),
-                s[3].to_json()
-            ),
-            w,
-        ));
-        let sep_row = scores_row + 1;
-        cells.push(Cell::new(0, sep_row, "─".repeat(w).dim().to_string()));
-        (cells, sep_row)
+        // The side seats (left and right on the same rows).
+        let w_label = self.seat_label(&obs, west, false);
+        let e_label = self.seat_label(&obs, east, false);
+        cells.push(Cell::new(2, r, w_label));
+        cells.push(cell_right(r, &e_label, w));
+        r += 1;
+        let w_river = self.river_str(&obs.rivers[west.index()]);
+        let e_river = self.river_str(&obs.rivers[east.index()]);
+        if !w_river.is_empty() || !e_river.is_empty() {
+            let w_lines: Vec<String> = if w_river.is_empty() {
+                Vec::new()
+            } else {
+                tiles::wrap_cells(&w_river, half, 0)
+            };
+            let e_lines: Vec<String> = if e_river.is_empty() {
+                Vec::new()
+            } else {
+                tiles::wrap_cells(&e_river, half, 0)
+            };
+            for i in 0..w_lines.len().max(e_lines.len()) {
+                if i < w_lines.len() {
+                    cells.push(Cell::new(2, r + i, w_lines[i].clone()));
+                }
+                if i < e_lines.len() {
+                    cells.push(cell_right(r + i, &e_lines[i], w));
+                }
+            }
+            r += w_lines.len().max(e_lines.len());
+        }
+        let w_melds = self.melds_str(&obs.melds, west);
+        let e_melds = self.melds_str(&obs.melds, east);
+        if !w_melds.is_empty() || !e_melds.is_empty() {
+            let w_lines: Vec<String> = if w_melds.is_empty() {
+                Vec::new()
+            } else {
+                tiles::wrap_cells(&w_melds, half, 0)
+            };
+            let e_lines: Vec<String> = if e_melds.is_empty() {
+                Vec::new()
+            } else {
+                tiles::wrap_cells(&e_melds, half, 0)
+            };
+            for i in 0..w_lines.len().max(e_lines.len()) {
+                if i < w_lines.len() {
+                    cells.push(Cell::new(2, r + i, w_lines[i].clone()));
+                }
+                if i < e_lines.len() {
+                    cells.push(cell_right(r + i, &e_lines[i], w));
+                }
+            }
+            r += w_lines.len().max(e_lines.len());
+        }
+        r += 1; // the gap before the middle of the table
+
+        (cells, r)
     }
 
-    /// The recent feed lines, placed in the row region `top..=bottom`
-    /// (bottom-aligned: the most recent line sits lowest, next to the
-    /// action area).
+    /// The recent feed lines, centered in the row region
+    /// `top..=bottom` (the middle of the table), bottom-aligned: the
+    /// most recent line sits lowest, next to the action area. Each
+    /// line takes one row (its first wrapped line).
     fn feed_cells(&self, top: usize, bottom: usize) -> Vec<Cell> {
         if bottom < top {
             return Vec::new();
         }
         let space = bottom - top + 1;
-        let mut wrapped: Vec<String> = Vec::new();
-        for line in &self.feed {
-            for wline in tiles::wrap_cells(&format!("  {line}"), self.term_w, 2) {
-                wrapped.push(wline);
-            }
-        }
-        let start = wrapped.len().saturating_sub(space);
-        let rows = &wrapped[start..];
+        let lines: Vec<String> = self
+            .feed
+            .iter()
+            .map(|line| {
+                tiles::wrap_cells(line, self.term_w.saturating_sub(4), 0)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let start = lines.len().saturating_sub(space);
+        let rows = &lines[start..];
         let first = bottom + 1 - rows.len();
         rows.iter()
             .enumerate()
-            .map(|(i, line)| Cell::new(0, first + i, line.clone().dim().to_string()))
+            .map(|(i, line)| cell_centered(first + i, line.clone().dim().to_string(), self.term_w))
             .collect()
     }
 
-    /// The human's prompt frame: the board (top-anchored), the feed
-    /// (the middle gap), and the bottom-anchored action area: a
-    /// flashed error, the note, the hand (claims phase only — on your
-    /// turn the selector *is* the hand), melds, flowers, the
+    /// The human's prompt frame: the table (top-anchored), the feed
+    /// (the middle), and the bottom-anchored action area: the "you"
+    /// label, a flashed error, the note, the hand (claims phase only —
+    /// on your turn the selector *is* the hand), your melds, the
     /// selector, and the key help.
     fn draw_select_frame(
         &self,
@@ -695,38 +910,43 @@ impl Repl {
     ) {
         let w = self.term_w;
         let h = self.term_h;
-        let (board, sep_row) = self.board_cells(engine);
+        let (table, feed_top) = self.table_top(engine);
+        let obs = engine.observe(self.viewer());
 
         // Measure the bottom stack (top to bottom) before placing it.
         let wrap = w.saturating_sub(4);
         let (sel_rows, caret) = sel.layout(wrap);
-        let block_h = sel_rows.len() + usize::from(caret.is_some());
         let note_wrap = tiles::wrap_cells(note, wrap, 0);
         let note_rows = note_wrap.len().min(2);
-        let hand_rows = if hand_is_selector {
-            Vec::new()
+        let (hand_rows, hand_big) = if hand_is_selector {
+            (Vec::new(), false)
         } else {
             self.hand_rows(engine, wrap)
         };
-        let obs = engine.observe(self.viewer());
         let yours: Vec<&MeldView> = obs.melds.iter().filter(|m| m.by == self.viewer()).collect();
-        let flowers = &obs.flowers[self.viewer().index()];
-        let bottom_h = usize::from(error.is_some())
+        let bottom_h = 1 // the "you" label
+            + usize::from(error.is_some())
             + note_rows
             + hand_rows.len()
             + usize::from(!yours.is_empty())
-            + usize::from(!flowers.is_empty())
-            + block_h
-            + 1;
-        let need_h = sep_row + 2 + bottom_h;
-        if w < MIN_W || need_h > h {
+            + sel_rows.len()
+            + usize::from(caret.is_some())
+            + 1; // the status row
+        if w < MIN_W || feed_top + 1 + bottom_h > h {
             self.draw_notice();
             return;
         }
 
-        let bottom_top = h - bottom_h;
-        let mut cells = board;
+        let bottom_top = h - 1 - bottom_h;
+        let mut cells = table;
         let mut r = bottom_top;
+        // The "you" label, with the dealer marker when you deal.
+        let mut you_label = self.seat_label(&obs, self.viewer(), true);
+        if obs.dealer == self.viewer() {
+            you_label.push_str(" · dealer");
+        }
+        cells.push(cell_centered(r, you_label, w));
+        r += 1;
         if let Some(err) = error {
             cells.push(Cell::new(2, r, err.as_str().red().to_string()));
             r += 1;
@@ -735,38 +955,25 @@ impl Repl {
             cells.push(Cell::new(2, r, nline.clone()));
             r += 1;
         }
-        for hrow in &hand_rows {
-            cells.push(Cell::new(2, r, hrow.clone().dim().to_string()));
-            r += 1;
+        if hand_big {
+            // A 3-row block of box tiles, centered.
+            for hrow in &hand_rows {
+                cells.push(cell_centered(r, hrow.clone(), w));
+                r += 1;
+            }
+        } else if !hand_rows.is_empty() {
+            for hrow in &hand_rows {
+                cells.push(Cell::new(2, r, hrow.clone().dim().to_string()));
+                r += 1;
+            }
         }
         if !yours.is_empty() {
-            cells.push(Cell::new(
-                2,
-                r,
-                format!(
-                    "your melds: {}",
-                    yours
-                        .iter()
-                        .map(|m| repl::meld_str(m, self.glyphs))
-                        .collect::<Vec<_>>()
-                        .join("  |  ")
-                ),
-            ));
-            r += 1;
-        }
-        if !flowers.is_empty() {
-            cells.push(Cell::new(
-                2,
-                r,
-                format!(
-                    "your flowers: {}",
-                    flowers
-                        .iter()
-                        .map(|f| tiles::tile(TileKind::Flower(*f), self.glyphs))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                ),
-            ));
+            let melds = yours
+                .iter()
+                .map(|m| tiles::meld_str(m, self.glyphs))
+                .collect::<Vec<_>>()
+                .join("  ");
+            cells.push(Cell::new(2, r, melds));
             r += 1;
         }
         // The selector block, centered. The caret occupies its own
@@ -779,7 +986,7 @@ impl Repl {
             cells.push(Cell::new(block_col, r + row_off, srow.clone()));
         }
         if let Some((cr, cc)) = caret {
-            let cw = sel.items[sel.selected].width(self.glyphs);
+            let cw = sel.items[sel.selected].width(self.glyphs, sel.mode);
             cells.push(Cell::new(
                 block_col + cc,
                 r + cr + 1,
@@ -801,48 +1008,72 @@ impl Repl {
                 + "   ⏎ submit · esc clear".dim().to_string().as_str()
         };
         cells.push(Cell::new(1, h - 1, status));
-        // The feed fills the gap between the separator and the
-        // bottom block.
-        cells.extend(self.feed_cells(sep_row + 1, bottom_top.saturating_sub(1)));
+        // The feed fills the middle of the table.
+        cells.extend(self.feed_cells(feed_top, bottom_top.saturating_sub(1)));
         self.draw(&cells);
     }
 
-    /// The hand rows for the claims-phase view (the plain hand, the
-    /// drawn tile not set apart — no discard is on offer), wrapped to
-    /// `wrap` cells, at most two rows.
-    fn hand_rows(&self, engine: &Engine, wrap: usize) -> Vec<String> {
+    /// The hand rows for the claims-phase view: under the box scheme
+    /// (when the hand fits on one row) a 3-row block of box tiles
+    /// (the drawn tile emphasized); otherwise the compact
+    /// "your hand (n): …" lines.
+    fn hand_rows(&self, engine: &Engine, wrap: usize) -> (Vec<String>, bool) {
         let obs = engine.observe(self.viewer());
-        let prefix = format!("your hand ({}): ", obs.hand.len());
-        let avail = wrap.saturating_sub(tiles::cells(&prefix));
-        let rows = tiles::tile_lines(&obs.hand, self.glyphs, avail);
-        rows.into_iter()
-            .take(2)
-            .enumerate()
-            .map(|(i, row)| {
-                if i == 0 {
-                    format!("{prefix}{row}")
+        let n = obs.hand.len();
+        let big =
+            self.glyphs == Scheme::Box && n * tiles::BOX_TILE_W + (n.saturating_sub(1)) <= wrap;
+        if big {
+            let drawn = self.drawn_tile(engine);
+            let mut rows: Vec<String> = vec![String::new(); 3];
+            for (i, id) in obs.hand.iter().enumerate() {
+                let emphasis = if Some(id.kind()) == drawn {
+                    Emphasis::Drawn
                 } else {
-                    format!("{}{row}", " ".repeat(prefix.len()))
+                    Emphasis::Plain
+                };
+                let t = tiles::box_tile(id.kind(), emphasis);
+                for r in 0..3 {
+                    if i > 0 {
+                        rows[r].push(' ');
+                    }
+                    rows[r].push_str(&t[r]);
                 }
-            })
-            .collect()
+            }
+            (rows, true)
+        } else {
+            let prefix = format!("your hand ({}): ", n);
+            let avail = wrap.saturating_sub(tiles::cells(&prefix));
+            let mut rows = tiles::tile_lines(&obs.hand, self.glyphs, avail);
+            rows.truncate(2);
+            let rows = rows
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    if i == 0 {
+                        format!("{prefix}{row}")
+                    } else {
+                        format!("{}{row}", " ".repeat(prefix.len()))
+                    }
+                })
+                .collect();
+            (rows, false)
+        }
     }
 
-    /// The terminal frame: the board (top-anchored), the feed, the
+    /// The terminal frame: the table (top-anchored), the feed, the
     /// reveal (bottom-anchored), and the next-hand prompt.
     fn draw_terminal_frame(&self, engine: &Engine, outcome: &Outcome) {
         let w = self.term_w;
         let h = self.term_h;
-        let (board, sep_row) = self.board_cells(engine);
+        let (table, feed_top) = self.table_top(engine);
         let reveal = self.terminal_lines(engine, outcome);
         let bottom_h = reveal.len() + 1;
-        let need_h = sep_row + 2 + bottom_h;
-        if w < MIN_W || need_h > h {
+        if w < MIN_W || feed_top + 1 + bottom_h > h {
             self.draw_notice();
             return;
         }
-        let bottom_top = h - bottom_h;
-        let mut cells = board;
+        let bottom_top = h - 1 - bottom_h;
+        let mut cells = table;
         for (i, row) in reveal.iter().enumerate() {
             cells.push(Cell::new(1, bottom_top + i, row.clone()));
         }
@@ -851,7 +1082,7 @@ impl Repl {
             h - 1,
             "⏎ next hand · q end the match".dim().to_string(),
         ));
-        cells.extend(self.feed_cells(sep_row + 1, bottom_top.saturating_sub(1)));
+        cells.extend(self.feed_cells(feed_top, bottom_top.saturating_sub(1)));
         self.draw(&cells);
     }
 
@@ -894,7 +1125,7 @@ impl Repl {
                         let melds: Vec<String> = hand
                             .melds
                             .iter()
-                            .map(|m| repl::meld_str(m, self.glyphs))
+                            .map(|m| tiles::meld_str(m, self.glyphs))
                             .collect();
                         let plain = if melds.is_empty() {
                             format!(
@@ -907,7 +1138,7 @@ impl Repl {
                                 "    {}'s hand: {}  +  {}",
                                 repl::seat_short(hand.winner),
                                 tiles::tiles(&hand.hand, self.glyphs),
-                                melds.join("  |  ")
+                                melds.join("  ")
                             )
                         };
                         out.extend(styled_wrap(plain, self.term_w, 4, |s| s));
@@ -1066,7 +1297,10 @@ impl Repl {
         };
         let mut note = format!("it's your turn — {label} · discard one of your {n} tiles");
         if self.drawn_tile(engine).is_some() {
-            note.push_str(" · bold = the tile you just drew");
+            note.push_str(match self.glyphs {
+                Scheme::Box => " · bold border = the tile you just drew",
+                _ => " · bold = the tile you just drew",
+            });
         }
         note
     }
@@ -1095,7 +1329,9 @@ impl Repl {
 
     /// The in-turn selector: the hand as discards (canonical order,
     /// the drawn tile moved last — the way the table shows it), then
-    /// the in-turn kongs and `tsumo` when legal.
+    /// the in-turn kongs and `tsumo` when legal. The hand renders as
+    /// 3-row box tiles when the box scheme is active and the whole
+    /// hand fits on one row; otherwise as a single line.
     fn build_hand_selector(&self, engine: &Engine, seat: Seat) -> Selector {
         let commands = engine.legal_commands(seat);
         let drawn = self.drawn_tile(engine);
@@ -1111,7 +1347,14 @@ impl Repl {
                 discards.push(item);
             }
         }
-        let mut sel = Selector::new(discards, self.glyphs);
+        let wrap = self.term_w.saturating_sub(4);
+        let big = self.glyphs == Scheme::Box
+            && discards.len() * tiles::BOX_TILE_W + discards.len().saturating_sub(1) <= wrap;
+        let mut sel = Selector::new(
+            discards,
+            self.glyphs,
+            if big { TileMode::Big } else { TileMode::Mini },
+        );
         for item in &mut sel.items {
             if let ItemKind::Tile(tile) = item.kind {
                 item.drawn = Some(tile) == drawn;
@@ -1222,7 +1465,7 @@ impl Repl {
                         }
                         if Some(seat) == self.human {
                             let note = self.claims_note(engine);
-                            let mut sel = Selector::new(commands, self.glyphs);
+                            let mut sel = Selector::new(commands, self.glyphs, TileMode::Mini);
                             let Some(cmd) = self.selector_loop(engine, &note, &mut sel, false)
                             else {
                                 self.quit = true;
@@ -1303,10 +1546,13 @@ impl Repl {
     fn welcome(&mut self) -> bool {
         let seat = self.human.expect("the seat is chosen before the welcome");
         let scheme_note = match self.glyphs {
-            Scheme::Emoji => {
-                "  tile glyphs: emoji (if they print as boxes, restart with --tiles english)"
+            Scheme::Box => {
+                "tile glyphs: box (compact codes 5m, E, Rd — restart with --tiles emoji or --tiles english)"
             }
-            Scheme::English => "  tile glyphs: english labels",
+            Scheme::Emoji => {
+                "tile glyphs: emoji (if they print as boxes, restart with --tiles box)"
+            }
+            Scheme::English => "tile glyphs: english labels",
         };
         loop {
             let w = self.term_w;
@@ -1325,7 +1571,7 @@ impl Repl {
                     }
                 ),
                 "the other three seats are legal-command AIs".to_string(),
-                scheme_note.trim_start().to_string(),
+                scheme_note.to_string(),
                 "the engine is authoritative: every move is offered from legal_commands and checked by apply (F1)"
                     .dim()
                     .to_string(),
@@ -1392,7 +1638,7 @@ impl Repl {
         }
         r += 1;
         for line in tiles::wrap_cells(
-            "the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the bold tile is the one you just drew, shown last) plus the in-turn kongs and tsumo; in a claims phase it is your claim options.",
+            "the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the emphasized tile is the one you just drew, shown last) plus the in-turn kongs and tsumo; in a claims phase it is your claim options.",
             w.saturating_sub(4),
             2,
         ) {

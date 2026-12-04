@@ -7,15 +7,15 @@
 //! reuses (the AIs, `apply_step`, the free-form parser, the glyph
 //! helpers) is `pub(crate)`.
 //!
-//! Tile glyphs and colors live in [`crate::tiles`]: `emoji` (the
-//! default) is the Unicode Mahjong Tiles block 🀀–🀩 — the actual tile
-//! pictures, with the real mahjong coloring when the terminal font
-//! supports them; `english` is bracketed labels such as `[5 char]`,
-//! `[2 bamboo]`, `[3 dots]` — char red, bamboo green, dots blue — for
-//! terminals without the block. Both are selectable with
-//! `--tiles <emoji|english>`. Either way the stable wire names
-//! (`1d`…`9m`, `E`, `R`, `Spring`, …) never change; the engine and
-//! its wire format are untouched.
+//! Tile glyphs and colors live in [`crate::tiles`]: `box` (the
+//! default) is box-drawn tiles — a 3×4-cell tile for the hand
+//! (`┌──┐/│5m│/└──┘`) and compact codes (`5m`, `E`, `Rd`) for rivers,
+//! melds, and the feed; its widths are exact on every terminal. `emoji`
+//! is the Unicode Mahjong Tiles block 🀀–🀩 (the actual tile pictures);
+//! `english` is bracketed labels such as `[5 char]`, `[2 bamboo]`,
+//! `[3 dots]`. Selectable with `--tiles <box|emoji|english>`. Either
+//! way the stable wire names (`1d`…`9m`, `E`, `R`, `Spring`, …) never
+//! change; the engine and its wire format are untouched.
 
 use crate::tiles::{self, Scheme};
 use sikwu::Match;
@@ -130,7 +130,7 @@ pub(crate) fn meld_str(view: &MeldView, scheme: Scheme) -> String {
 pub(crate) fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat, scheme: Scheme) -> String {
     let current = engine.observe(seat).current_discard;
     match cmd {
-        Command::Discard { tile, .. } => format!("discards {}", tiles::tile(*tile, scheme)),
+        Command::Discard { tile, .. } => format!("discards {}", tiles::feed_tile(*tile, scheme)),
         Command::Tsumo { .. } => "declares a tsumo".to_string(),
         Command::Win { .. } => {
             let kind = if current.is_some() {
@@ -142,20 +142,23 @@ pub(crate) fn cmd_feed(cmd: &Command, engine: &Engine, seat: Seat, scheme: Schem
         }
         Command::Pung { .. } => {
             let tile = current
-                .map(|(_, id)| tiles::tile(id.kind(), scheme))
+                .map(|(_, id)| tiles::feed_tile(id.kind(), scheme))
                 .unwrap_or_default();
             format!("pungs {tile}")
         }
         Command::Chow { run, .. } => format!(
             "chows {} {} {}",
-            tiles::tile(run[0], scheme),
-            tiles::tile(run[1], scheme),
-            tiles::tile(run[2], scheme)
+            tiles::feed_tile(run[0], scheme),
+            tiles::feed_tile(run[1], scheme),
+            tiles::feed_tile(run[2], scheme)
         ),
         Command::Kong { kind, tile, .. } => match kind {
             KongKind::Concealed => "declares a concealed kong".to_string(),
-            KongKind::Added => format!("adds a kong to the {} pung", tiles::tile(*tile, scheme)),
-            KongKind::Open => format!("kongs the discarded {}", tiles::tile(*tile, scheme)),
+            KongKind::Added => format!(
+                "adds a kong to the {} pung",
+                tiles::feed_tile(*tile, scheme)
+            ),
+            KongKind::Open => format!("kongs the discarded {}", tiles::feed_tile(*tile, scheme)),
         },
         Command::Pass { .. } => "passes".to_string(),
     }
@@ -239,7 +242,7 @@ impl Repl {
                 println!(
                     "  {:?} just discarded {} — claims are open",
                     from,
-                    tiles::tile(discard.kind(), self.glyphs)
+                    tiles::feed_tile(discard.kind(), self.glyphs)
                 );
             }
             sikwu::phase::PhasePublic::RobKongClaims { konger, tile } => {
@@ -537,7 +540,7 @@ impl Repl {
                 if let EventKind::FlowerExposed { by, flower } = &event.kind {
                     println!(
                         "  deal: {by:?} exposes {}",
-                        tiles::tile(TileKind::Flower(*flower), self.glyphs)
+                        tiles::feed_tile(TileKind::Flower(*flower), self.glyphs)
                     );
                 }
             }
@@ -684,12 +687,15 @@ fn parse_seed(text: &str) -> Option<u64> {
 
 fn usage() -> ! {
     println!(
-        "usage: sikwu-repl [--auto] [--seat <E|S|W|N>] [--seed <u64>] [--stay] [--tiles <emoji|english>]"
+        "usage: sikwu-repl [--auto] [--seat <E|S|W|N>] [--seed <u64>] [--stay] [--tiles <box|emoji|english>]"
     );
     println!("  (no flags: interactive — you + three legal-command AIs)");
     println!("  --stay: dealer_stays_on_draw = true (the FR-R1 default);");
     println!("          without it the dealer rotates on draws, so matches finish fast");
     println!("  --tiles: how tiles render (client-side only):");
+    println!(
+        "          box     box-drawn tiles: a 3×4 tile per hand tile, compact codes (5m, E) — the default"
+    );
     println!("          emoji   the Unicode mahjong tiles 🀀–🀩 (the real tile pictures);");
     println!("          english bracketed labels: [5 char], [2 bamboo], [3 dots]");
     std::process::exit(2);
@@ -698,6 +704,7 @@ fn usage() -> ! {
 /// Parse the `--tiles` value.
 fn parse_tiles(text: &str) -> Option<Scheme> {
     match text {
+        "box" => Some(Scheme::Box),
         "emoji" => Some(Scheme::Emoji),
         "english" => Some(Scheme::English),
         _ => None,
@@ -710,7 +717,7 @@ pub fn run() {
     let mut cli_seat: Option<Seat> = None;
     let mut seed = DEFAULT_SEED;
     let mut stay_on_draw = false;
-    let mut scheme = Scheme::Emoji;
+    let mut scheme = Scheme::Box;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
