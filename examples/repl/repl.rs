@@ -193,6 +193,12 @@ pub(crate) struct Repl {
     /// Shown set apart from the sorted hand while the human holds the
     /// turn; `None` until the first such step of a hand.
     pub(crate) last_drawn: Option<TileKind>,
+    /// The seat and tile of the last applied discard of this hand —
+    /// the table's middle shows it as a full tile (the public
+    /// observation carries it only while a claims phase is open, so
+    /// the ordinary discard is tracked here, client-side).
+    pub(crate) last_discard: Option<(Seat, TileKind)>,
+
     /// The tile presentation scheme (`--tiles`, client-side only).
     pub(crate) glyphs: Scheme,
     /// The CLI seed (the TUI's welcome frame).
@@ -330,6 +336,9 @@ impl Repl {
         self.snapshot_human(engine);
         let is_pass = matches!(cmd, Command::Pass { .. });
         let step = engine.apply(cmd)?;
+        if let Command::Discard { tile, .. } = &cmd {
+            self.last_discard = Some((seat, *tile));
+        }
         self.note_drawn(engine);
         // A step that emits the terminal event must leave the phase
         // terminal (the same public check the sim makes).
@@ -528,10 +537,12 @@ impl Repl {
             let wind = setup.round_wind;
             let (mut engine, deal) = Engine::begin_hand(setup)
                 .unwrap_or_else(|e| panic!("the match's setup must always be valid: {e}"));
-            // A fresh hand: no tile has been drawn yet, and the
-            // previous hand's baseline is gone.
+            // A fresh hand: no tile has been drawn and nothing has
+            // been discarded yet, and the previous hand's baseline is
+            // gone.
             self.prev_hand.clear();
             self.last_drawn = None;
+            self.last_discard = None;
             println!(
                 "\n══ hand {} — dealer {dealer:?}, round wind {wind:?} ══",
                 self.hand_no
@@ -776,6 +787,7 @@ pub fn run() {
         hand_no: 0,
         prev_hand: Vec::new(),
         last_drawn: None,
+        last_discard: None,
         glyphs: scheme,
         seed,
         feed: Vec::new(),

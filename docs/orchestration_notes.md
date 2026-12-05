@@ -2271,3 +2271,57 @@ Verification:
   checksum `0x000000000002b7bc` unchanged, plain repl hint + exit
   2, `--auto --seed 7` full 16-hand match.
 - No src/, wire, serde, event, or engine behavior changes.
+
+## 2026-12-04 — Card-table board landed (board tiles, vertical side rivers, wall square, two fit tiers)
+
+The user's requested board redesign is implemented and verified:
+rivers and melds as board tiles, side rivers growing vertically, the
+last discard as a full labelled tile in the middle, and the remaining
+wall as a square of tile marks that loses one mark per draw.
+
+- `tiles.rs`: new card helpers — `board_tile` (matches the in-hand
+  tile; `None` → blank `??` tile for hidden kongs), `board_tile_rows`
+  / `board_tile_width`, `river_tile_rows` (horizontal tile rows),
+  `river_tile_wall` (vertical tile wall, down then right; a single
+  partial column is only as tall as its tiles), `wall_grid(n, max_rows)`
+  (the remaining wall: a `ceil(sqrt(n))` square that flattens to a
+  squarish rectangle when capped — always exactly `n` marks),
+  `meld_group` / `meld_tile_rows` (melds as labelled tile groups),
+  `river_chip` / `river_chip_wall` (2-row bordered chips and their
+  vertical wall — the compact tier's side rivers), and
+  ANSI-aware `wrap_cells` (escapes stay attached to their styled
+  characters). Old chip helpers removed. Unit tests cover each.
+- `repl.rs`: client-side `last_discard: Option<(Seat, TileKind)>` —
+  the public `current_discard` only lives while a claims phase is
+  open, so the middle's full discard tile is tracked across steps
+  (stored by kind; the observation's `TileId` is mapped with `.kind()`).
+- `tui.rs`: the table is now `card_table` → `card_table_pass`
+  (self-contained: all cells + height, `Err((w, h))` = required size).
+  Two tiers, chosen per frame:
+  - card tier: every river as board tiles, melds as tile groups;
+  - compact tier: top/bottom rivers as one line of suit-colored
+    compact codes, side rivers as vertical chip walls, melds as
+    compact text — serves short windows (a full late game renders on
+    80×24).
+  Geometry: the header lives in the top border (one saved row); the
+  side-strip width is a fixed point over label rows (≤ 2), side meld
+  rows, and the wall's columns per tier (tile wall 3 rows/tile, chip
+  wall 2); the wall square is capped by the center's budget; when the
+  width cannot afford the side columns the pass searches taller
+  heights before reporting a size; when neither tier fits the smaller
+  requirement is shown (`draw_notice_req`). The zone's padding is
+  saturating (a capped square can be narrower than the `wall N`
+  label). The old `Table` struct / `river_rows` / `feed_cells` are
+  gone; the feed (last up-to-3 lines) fills the spare middle rows.
+- Verified (pty virtual screen, zero overflows, zero panics):
+  80×24 full two-hand run (seeds 1, 42, 7) including the terminal
+  frame — 0 resize notices; 100×34 and 80×40 full runs — 0 notices;
+  60×20 — 3 notices late game (needs 60×22, two rows); 44×24 deal
+  frame fits; 44×18 / 44×14 show the required-size notice; live
+  resize 50×15 → 110×30 re-lays out cleanly; `--tiles english` 80×24
+  full run 0 notices; emoji 80×24 full run 0 notices.
+- Full bar green: fmt, clippy 0 (both feature modes), tests (7
+  groups + 17 example tests, `--release` 7), doc 0, demo, sim
+  checksum `0x000000000002b7bc` unchanged, plain repl hint + exit
+  2, `--auto --seed 7` full 16-hand match.
+- No src/, wire, serde, event, or engine behavior changes.

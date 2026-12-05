@@ -205,87 +205,302 @@ pub fn box_tile(kind: TileKind, emphasis: Emphasis) -> Vec<String> {
 /// The width of one box tile (4 cells) — the hand's big-tile width.
 pub const BOX_TILE_W: usize = 4;
 
-/// One river tile: a 2-row × 4-cell bordered chip (`╭4p╮` / `╰──╯`) —
-/// the hand's 3-row box tile shrunk by a row so a whole river stays
-/// compact. The border is dim; the code keeps its suit color.
-pub fn river_chip(kind: TileKind) -> [String; 2] {
-    let c = code(kind);
-    let inner = if c.len() == 1 { format!(" {c}") } else { c };
-    [
-        format!("{}{}{}", "╭".dim(), colorize(kind, inner), "╮".dim()),
-        format!("{}{}{}", "╰".dim(), "──".dim(), "╯".dim()),
-    ]
+/// One *board* tile for a river or a meld under the scheme — exactly
+/// the in-hand tile's rendering: the box scheme gets the 3-row ×
+/// 4-cell bordered tile, the emoji scheme the Mahjong glyph, the
+/// English scheme the bracketed label. `kind` is `None` for a
+/// concealed kong the viewer cannot see — a blank `??` tile (the
+/// public observation carries no hidden kind, FR-K4).
+pub fn board_tile(kind: Option<TileKind>, scheme: Scheme) -> Vec<String> {
+    let Some(kind) = kind else {
+        return match scheme {
+            Scheme::Box => vec![
+                "┌──┐".dim().to_string(),
+                "│??│".dim().to_string(),
+                "└──┘".dim().to_string(),
+            ],
+            _ => vec!["??".dim().to_string()],
+        };
+    };
+    match scheme {
+        Scheme::Box => box_tile(kind, Emphasis::Plain),
+        Scheme::Emoji | Scheme::English => vec![tile(kind, scheme)],
+    }
 }
 
-/// A river as rows of bordered chips: the chips touch (no joining
-/// space — a solid wall of tiles), at most `wrap` display cells per
-/// row (a chip is 4 cells wide). Each chip row yields a pair of
-/// display rows (top row, bottom row).
-pub fn river_chip_rows(ids: &[TileId], wrap: usize) -> Vec<(String, String)> {
-    let per = (wrap / 4).max(1);
-    ids.chunks(per)
-        .map(|chunk| {
-            let (mut top, mut bot) = (String::new(), String::new());
-            for id in chunk {
-                let chip = river_chip(id.kind());
-                top.push_str(&chip[0]);
-                bot.push_str(&chip[1]);
+/// The display rows one board tile occupies under the scheme (the box
+/// tile is 3 rows, the glyph/label one).
+pub fn board_tile_rows(scheme: Scheme) -> usize {
+    match scheme {
+        Scheme::Box => 3,
+        Scheme::Emoji | Scheme::English => 1,
+    }
+}
+
+/// The display width of one board tile under the scheme (the box tile
+/// is fixed at 4, the glyph 2, the English label its own length, the
+/// `??` placeholder its scheme's minimum).
+pub fn board_tile_width(kind: Option<TileKind>, scheme: Scheme) -> usize {
+    match kind {
+        Some(k) => tile_width(k, scheme),
+        None => match scheme {
+            Scheme::Box => BOX_TILE_W,
+            _ => 2,
+        },
+    }
+}
+
+/// A river as rows of board tiles under the scheme: the tiles are
+/// space-joined and greedily wrapped to at most `wrap` display cells.
+/// Each tile row yields [`board_tile_rows`] display rows (3 for the
+/// box scheme). An empty river yields no rows.
+pub fn river_tile_rows(ids: &[TileId], scheme: Scheme, wrap: usize) -> Vec<String> {
+    let rows_per = board_tile_rows(scheme);
+    let mut out: Vec<String> = Vec::new();
+    let mut rows: Vec<String> = vec![String::new(); rows_per];
+    let mut used = 0usize;
+    let mut any = false;
+    for id in ids {
+        let t = board_tile(Some(id.kind()), scheme);
+        let tw = board_tile_width(Some(id.kind()), scheme);
+        let next = if any { used + 1 + tw } else { tw };
+        if next > wrap && any {
+            out.extend(std::mem::take(&mut rows));
+            rows = vec![String::new(); rows_per];
+            used = 0;
+            any = false;
+        }
+        for r in 0..rows_per {
+            if any {
+                rows[r].push(' ');
             }
-            (top, bot)
-        })
+            rows[r].push_str(&t[r]);
+        }
+        used = if any { used + 1 + tw } else { tw };
+        any = true;
+    }
+    if any {
+        out.extend(rows);
+    }
+    out
+}
+
+/// A river as a *vertical* wall of board tiles: columns of
+/// `per_col` tiles each, filled down then right (column 0 holds the
+/// first discards). The wall is `per_col` × [`board_tile_rows`] display
+/// rows tall; each column occupies `width + 1` cells, where `width` is
+/// the widest board tile in the wall (tiles are left-aligned in their
+/// column). Returns the display rows and the wall's total width in
+/// cells; an empty river yields no rows and zero width.
+pub fn river_tile_wall(ids: &[TileId], scheme: Scheme, per_col: usize) -> (Vec<String>, usize) {
+    if ids.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let per_col = per_col.max(1);
+    let rows_per = board_tile_rows(scheme);
+    let width = ids
+        .iter()
+        .map(|id| board_tile_width(Some(id.kind()), scheme))
+        .max()
+        .unwrap_or(2)
+        .max(2);
+    let tiles: Vec<Vec<String>> = ids
+        .iter()
+        .map(|id| board_tile(Some(id.kind()), scheme))
+        .collect();
+    // A single column is only as tall as its tiles; multiple
+    // columns are as tall as a full column (the first ones are
+    // always full).
+    let cols = tiles.len().div_ceil(per_col);
+    let height = (if cols <= 1 { tiles.len() } else { per_col }) * rows_per;
+    let mut out: Vec<String> = vec![String::new(); height];
+    for (c, col) in tiles.chunks(per_col).enumerate() {
+        let slot = c * (width + 1);
+        for (i, t) in col.iter().enumerate() {
+            let layer = i * rows_per;
+            for r in 0..rows_per {
+                let row = &mut out[layer + r];
+                let cur = cells(row);
+                if cur < slot {
+                    row.push_str(&" ".repeat(slot - cur));
+                }
+                let w = cells(&t[r]);
+                if w < width {
+                    row.push_str(&" ".repeat(width - w));
+                }
+                row.push_str(&t[r]);
+            }
+        }
+    }
+    let total_w = (tiles.len().div_ceil(per_col).saturating_sub(1)) * (width + 1) + width;
+    (out, total_w)
+}
+
+/// The remaining wall as a square grid of tile marks (`▯`): the side
+/// is `ceil(sqrt(n))` and the grid fills row-major, so the square
+/// loses exactly one tile each time a draw shrinks the wall. The
+/// marks are plain characters — the caller styles them (dim). An
+/// empty wall yields no rows.
+/// One river chip: a 2-row × 4-cell bordered tile carrying the
+/// suit-colored compact code, top row `╭4p╮`, bottom row `╰──╯`.
+/// The compact tier's side walls stack these vertically.
+fn river_chip(kind: TileKind) -> [String; 2] {
+    let code = code_styled(kind);
+    let cw = cells(&code);
+    let pad_l = (4 - 2 - cw) / 2;
+    let pad_r = 4 - 2 - cw - pad_l;
+    let top = format!(
+        "{}{}{}{}{}",
+        "╭".dim(),
+        " ".repeat(pad_l),
+        code,
+        " ".repeat(pad_r),
+        "╮".dim()
+    );
+    let bottom = format!("{}{}{}", "╰".dim(), "──".dim(), "╯".dim());
+    [top, bottom]
+}
+
+/// A river as a *vertical wall of bordered chips*: columns of
+/// `per_col` chips each, filled down then right (column 0 holds the
+/// first discards). Each chip is the 2-row [`river_chip`]
+/// (`╭4p╮` / `╰──╯`), so the wall is `2 × per_col` display rows
+/// tall (a single partial column is only as tall as its chips); each
+/// column occupies 5 cells. Returns the display rows and the wall's
+/// total width in cells; an empty river returns `(Vec::new(), 0)`.
+/// The compact card tier's side walls use this half-height wall.
+pub fn river_chip_wall(ids: &[TileId], per_col: usize) -> (Vec<String>, usize) {
+    if ids.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let per_col = per_col.max(1);
+    let cols = ids.len().div_ceil(per_col);
+    let height = (if cols <= 1 { ids.len() } else { per_col }) * 2;
+    let mut out: Vec<String> = vec![String::new(); height];
+    for (i, id) in ids.iter().enumerate() {
+        let chip = river_chip(id.kind());
+        let col = i / per_col;
+        let in_col = i % per_col;
+        for (r, c) in chip.iter().enumerate() {
+            let row = in_col * 2 + r;
+            if in_col > 0 {
+                out[row].push(' ');
+            }
+            out[row].push_str(c);
+        }
+        let _ = col;
+    }
+    (out, cols * 5 - 1)
+}
+
+/// The remaining wall as a grid of `▯` marks: a `ceil(sqrt(n))` ×
+/// `ceil(sqrt(n))` square, filled row-major, so it loses exactly one
+/// mark per draw — capped at `max_rows` tall (a squarish rectangle)
+/// when the window is too short for the full square. The mark count
+/// is always exactly `n`. The marks are plain characters for the
+/// caller to style; an empty wall yields no rows.
+pub fn wall_grid(n: usize, max_rows: usize) -> Vec<String> {
+    if n == 0 || max_rows == 0 {
+        return Vec::new();
+    }
+    let side = (n as f64).sqrt().ceil() as usize;
+    let rows = side.min(max_rows).max(1);
+    let cols = n.div_ceil(rows);
+    (0..rows)
+        .map(|r| "▯".repeat((cols * (r + 1)).min(n) - r * cols))
         .collect()
 }
 
-/// Pack two rivers into *shared* chip rows: the left river grows from
-/// the left edge, the right river from the right edge, and the two
-/// meet in the middle — like the two side seats on a physical table.
-/// Each chip row holds at most `wrap / 4` chips in total, so a long
-/// pair of rivers is always as short as or shorter than packing each
-/// river in half the width.
-///
-/// Each entry is one chip row: the left part (top, bottom display
-/// rows) and the right part (top, bottom display rows). Both parts
-/// are in river order; either may be empty for a row.
-pub fn river_chip_rows_shared(
-    left: &[TileId],
-    right: &[TileId],
+/// One exposed meld as board tiles: the dim meld word plus the
+/// tiles' display rows and the group's width in cells (the tiles
+/// space-joined). A concealed kong the viewer cannot see renders
+/// `??` tiles (FR-K4).
+pub fn meld_group(
+    meld: &sikwu::observation::MeldView,
+    scheme: Scheme,
+) -> (String, Vec<String>, usize) {
+    let (word, kinds) = match &meld.kind {
+        sikwu::meld::MeldKind::Chow(chow) => {
+            let [a, b, c] = chow.tiles();
+            ("chow", vec![Some(a), Some(b), Some(c)])
+        }
+        sikwu::meld::MeldKind::Pung => ("pung", vec![meld.tile, meld.tile, meld.tile]),
+        sikwu::meld::MeldKind::Kong { concealed } => {
+            let word = if *concealed { "ckong" } else { "kong" };
+            (word, vec![meld.tile; 4])
+        }
+    };
+    let rows_per = board_tile_rows(scheme);
+    let tiles: Vec<Vec<String>> = kinds.iter().map(|k| board_tile(*k, scheme)).collect();
+    let width = tiles.iter().map(|t| cells(&t[0])).sum::<usize>() + (kinds.len() - 1);
+    let mut rows = Vec::with_capacity(rows_per);
+    for r in 0..rows_per {
+        let mut line = String::new();
+        for (i, t) in tiles.iter().enumerate() {
+            if i > 0 {
+                line.push(' ');
+            }
+            line.push_str(&t[r]);
+        }
+        rows.push(line);
+    }
+    (word.to_string(), rows, width)
+}
+
+/// A seat's exposed melds as board tiles: the meld groups are joined
+/// (two cells between groups) and greedily wrapped into group rows of
+/// at most `wrap` cells. Each group row yields `board_tile_rows` + 1
+/// display rows: the label row (each group's word centered in its
+/// slot) above the tile rows. An empty meld list yields no rows.
+pub fn meld_tile_rows(
+    melds: &[sikwu::observation::MeldView],
+    scheme: Scheme,
     wrap: usize,
-) -> Vec<((String, String), (String, String))> {
-    let per = (wrap / 4).max(1);
-    let lt: Vec<String> = left
-        .iter()
-        .map(|id| river_chip(id.kind())[0].clone())
-        .collect();
-    let lb: Vec<String> = left
-        .iter()
-        .map(|id| river_chip(id.kind())[1].clone())
-        .collect();
-    let rt: Vec<String> = right
-        .iter()
-        .map(|id| river_chip(id.kind())[0].clone())
-        .collect();
-    let rb: Vec<String> = right
-        .iter()
-        .map(|id| river_chip(id.kind())[1].clone())
-        .collect();
-    let total = lt.len() + rt.len();
-    let rows = total.div_ceil(per);
+) -> Vec<String> {
+    if melds.is_empty() {
+        return Vec::new();
+    }
+    let rows_per = board_tile_rows(scheme);
+    let groups: Vec<(String, Vec<String>, usize)> =
+        melds.iter().map(|m| meld_group(m, scheme)).collect();
+    // Pack the group indices into group rows (two cells between groups).
+    let mut group_rows: Vec<Vec<usize>> = Vec::new();
+    let mut cur: Vec<usize> = Vec::new();
+    let mut used = 0usize;
+    for (i, g) in groups.iter().enumerate() {
+        let next = if cur.is_empty() { g.2 } else { used + 2 + g.2 };
+        if next > wrap && !cur.is_empty() {
+            group_rows.push(std::mem::take(&mut cur));
+            used = 0;
+        }
+        used = if cur.is_empty() { g.2 } else { used + 2 + g.2 };
+        cur.push(i);
+    }
+    if !cur.is_empty() {
+        group_rows.push(cur);
+    }
     let mut out = Vec::new();
-    for i in 0..rows {
-        let lo = i * per;
-        let hi = (lo + per).min(total);
-        // Slot order is the left chips first, then the right chips, so
-        // every row's left chips sit before its right chips and both
-        // rivers keep their discard order.
-        let l_from = lo.min(lt.len());
-        let l_to = hi.min(lt.len());
-        let r_from = lo.saturating_sub(lt.len());
-        let r_to = hi.saturating_sub(lt.len()).min(rt.len());
-        let l_top: String = lt[l_from..l_to].join("");
-        let l_bot: String = lb[l_from..l_to].join("");
-        let r_top: String = rt[r_from..r_to].join("");
-        let r_bot: String = rb[r_from..r_to].join("");
-        out.push(((l_top, l_bot), (r_top, r_bot)));
+    for gr in group_rows {
+        let mut rows: Vec<String> = vec![String::new(); rows_per + 1];
+        for &i in &gr {
+            let (word, grows, w) = &groups[i];
+            let wc = cells(word);
+            let pad_l = w.saturating_sub(wc) / 2;
+            let pad_r = w.saturating_sub(wc) - pad_l;
+            rows[0].push_str(&" ".repeat(pad_l));
+            rows[0].push_str(&word.as_str().dim().to_string());
+            rows[0].push_str(&" ".repeat(pad_r));
+            for r in 1..=rows_per {
+                if i > 0 {
+                    rows[r].push_str("  ");
+                }
+                rows[r].push_str(&grows[r - 1]);
+            }
+            if i < gr.len() - 1 {
+                rows[0].push_str("  ");
+            }
+        }
+        out.extend(rows);
     }
     out
 }
@@ -378,13 +593,15 @@ pub fn cells(s: &str) -> usize {
     w
 }
 
-/// Greedily wrap a plain line to at most `width` cells. The string is
-/// expected to already carry its leading indentation (which stays on
-/// the first line); `indent` is the number of spaces prefixed to each
-/// continuation line (counted toward `width`). Wraps at word
+/// Greedily wrap a styled line to at most `width` cells. The string
+/// is expected to already carry its leading indentation (which stays
+/// on the first line); `indent` is the number of spaces prefixed to
+/// each continuation line (counted toward `width`). Wraps at word
 /// boundaries where possible; a single word wider than the line is
-/// hard-split. A line that already fits is returned as-is; the empty
-/// string yields one empty line.
+/// hard-split. A word is a maximal run of non-space text in which ANSI
+/// escape sequences stay attached to the characters they style, so
+/// wrapping never strands an escape. A line that already fits is
+/// returned as-is; the empty string yields one empty line.
 pub fn wrap_cells(s: &str, width: usize, indent: usize) -> Vec<String> {
     let avail = width.saturating_sub(indent);
     if cells(s) <= width {
@@ -396,26 +613,75 @@ pub fn wrap_cells(s: &str, width: usize, indent: usize) -> Vec<String> {
         .unwrap_or(s.len());
     let (lead, rest) = s.split_at(lead_end);
 
+    // Tokens: single spaces and words (escapes ride along with their
+    // characters; a sequence is `ESC` followed by bytes up to the
+    // final alphabetic one — crossterm's SGR and cursor sequences all
+    // terminate that way).
+    let mut tokens: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut in_esc = false;
+    for c in rest.chars() {
+        if in_esc {
+            word.push(c);
+            if c.is_ascii_alphabetic() {
+                in_esc = false;
+            }
+            continue;
+        }
+        if c == '\x1b' {
+            word.push(c);
+            in_esc = true;
+        } else if c == ' ' {
+            if !word.is_empty() {
+                tokens.push(std::mem::take(&mut word));
+            }
+            tokens.push(" ".to_string());
+        } else {
+            word.push(c);
+        }
+    }
+    if !word.is_empty() {
+        tokens.push(word);
+    }
+
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut w = 0usize;
-    for piece in rest.split_inclusive(' ') {
-        // A piece is a word, optionally followed by its space.
-        let (word, _space) = match piece.strip_suffix(' ') {
-            Some(word) => (word, true),
-            None => (piece, false),
-        };
-        if word.is_empty() {
+    let mut pending_space = false;
+    for tok in &tokens {
+        if tok == " " {
+            // A joining space is held back until the next word is
+            // placed (a flush drops it).
+            if cur.is_empty() || pending_space {
+                continue;
+            }
+            pending_space = true;
             continue;
         }
-        let ww = cells(word);
-        if ww > avail {
-            // A word wider than the whole line: flush, then hard-split.
+        let tw = cells(tok);
+        if tw > avail {
+            // A word wider than the whole line: flush, then
+            // hard-split character by character (an escape opens and
+            // closes around the characters it styles).
             if !cur.is_empty() {
                 lines.push(std::mem::take(&mut cur));
                 w = 0;
             }
-            for c in word.chars() {
+            pending_space = false;
+            let mut in_esc = false;
+            for c in tok.chars() {
+                if in_esc {
+                    cur.push(c);
+                    if c.is_ascii_alphabetic() {
+                        in_esc = false;
+                    }
+                    continue;
+                }
+                if c == '\x1b' {
+                    in_esc = true;
+                    cur.push(c);
+                    continue;
+                }
                 let cw = if is_wide(c) { 2 } else { 1 };
                 if w + cw > avail && !cur.is_empty() {
                     lines.push(std::mem::take(&mut cur));
@@ -426,19 +692,18 @@ pub fn wrap_cells(s: &str, width: usize, indent: usize) -> Vec<String> {
             }
             continue;
         }
-        // The joining space counts toward the width.
-        if w + 1 + ww > avail && !cur.is_empty() {
+        let join = usize::from(pending_space);
+        if w + join + tw > avail && !cur.is_empty() {
             lines.push(std::mem::take(&mut cur));
             w = 0;
         }
-        if w == 0 {
-            cur = word.to_string();
-            w = ww;
-        } else {
+        if pending_space && w > 0 {
             cur.push(' ');
-            cur.push_str(word);
-            w += 1 + ww;
+            w += 1;
         }
+        pending_space = false;
+        cur.push_str(tok);
+        w += tw;
     }
     if !cur.is_empty() || lines.is_empty() {
         lines.push(cur);
@@ -613,6 +878,33 @@ fn emoji(kind: TileKind) -> char {
 mod tests {
     use super::*;
 
+    /// `str::find` returns a byte offset — `│` is three bytes in
+    /// UTF-8 — so the character (cell) position of the first match
+    /// is the number of characters before it.
+    fn find_chars(hay: &str, needle: &str) -> Option<usize> {
+        let b = hay.find(needle)?;
+        Some(hay[..b].chars().count())
+    }
+
+    /// Strip the basic SGR escapes a styled row carries (the box
+    /// tile borders are dimmed), leaving the plain glyphs.
+    fn plain(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' && chars.peek() == Some(&'[') {
+                for c2 in chars.by_ref() {
+                    if c2.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     #[test]
     fn codes_are_distinct() {
         let mut seen = std::collections::HashSet::new();
@@ -706,6 +998,29 @@ mod tests {
     }
 
     #[test]
+    fn wrap_cells_keeps_ansi_escapes_attached() {
+        // A styled label wraps at word boundaries without stranding
+        // an escape sequence.
+        let styled = format!(
+            "{} {} {}",
+            "south".blue(),
+            "· 120.75 pts".bold(),
+            "Au".magenta()
+        );
+        let lines = wrap_cells(&styled, 14, 0);
+        assert!(lines.len() >= 2, "must wrap: {lines:?}");
+        for l in &lines {
+            assert!(cells(l) <= 14, "{l:?} too wide");
+            // a stranded escape fragment would show up as literal
+            // `[Nm` text in the plain rendering
+            assert!(!plain(l).contains('['), "dangling escape in {l:?}");
+        }
+        // the words all survive, in order
+        let joined: String = lines.iter().map(|l| plain(l)).collect::<Vec<_>>().join(" ");
+        assert_eq!(joined, "south · 120.75 pts Au");
+    }
+
+    #[test]
     fn clip_cells_trims_to_width_keeping_style() {
         let s = "\x1b[1mhello world\x1b[0m";
         // The cut lands mid-word: the leading style survives, the
@@ -733,48 +1048,184 @@ mod tests {
     }
 
     #[test]
-    fn river_chip_rows_shared_meet_in_the_middle() {
-        let ids = TileId::all();
-        // 11 + 19 chips with room for 9 per row: 30 slots in 4 rows;
-        // the second row starts after the left river is exhausted.
-        let left = &ids[0..11];
-        let right = &ids[40..59];
-        let rows = river_chip_rows_shared(left, right, 36);
-        let per = 36 / 4;
-        assert_eq!(rows.len(), (11usize + 19).div_ceil(per));
-        let mut l_seen = 0usize;
-        let mut r_seen = 0usize;
-        for ((l_top, l_bot), (r_top, r_bot)) in &rows {
-            let l_n = cells(l_top) / 4;
-            let r_n = cells(r_top) / 4;
-            assert!(l_n + r_n <= per, "row exceeds capacity");
-            assert_eq!(cells(l_bot) / 4, l_n);
-            assert_eq!(cells(r_bot) / 4, r_n);
-            // both parts keep river order: the left part is the next
-            // `l_n` left chips, the right part the next `r_n` right chips
-            for i in 0..l_n {
-                assert!(l_top.contains(code(left[l_seen + i].kind()).as_str()));
-            }
-            l_seen += l_n;
-            r_seen += r_n;
-        }
-        assert_eq!(l_seen, 11);
-        assert_eq!(r_seen, 19);
-        // every chip row is exactly 4 cells per chip, tops and bots aligned
-        for ((l_top, l_bot), (r_top, r_bot)) in &rows {
-            assert_eq!(cells(l_top), cells(l_bot));
-            assert_eq!(cells(r_top), cells(r_bot));
-        }
+    fn board_tile_matches_the_in_hand_tile() {
+        // The box board tile is the plain in-hand tile, 3 rows × 4 cells.
+        let t = board_tile(Some(TileKind::Honor(Honor::East)), Scheme::Box);
+        assert_eq!(t.len(), 3);
+        assert_eq!(cells(&t[0]), 4);
+        assert_eq!(cells(&t[1]), 4);
+        assert_eq!(cells(&t[2]), 4);
+        assert!(t[1].contains("E"));
+        // The emoji board tile is the bare glyph (2 cells, 1 row).
+        let t = board_tile(Some(TileKind::Honor(Honor::East)), Scheme::Emoji);
+        assert_eq!(t.len(), 1);
+        assert_eq!(cells(&t[0]), 2);
+        // A hidden kong is a blank ?? tile in every scheme.
+        let t = board_tile(None, Scheme::Box);
+        assert_eq!(t.len(), 3);
+        assert!(t[1].contains("??"));
+        assert_eq!(
+            board_tile(None, Scheme::Emoji),
+            vec!["??".dim().to_string()]
+        );
+        assert_eq!(board_tile_width(None, Scheme::Box), BOX_TILE_W);
     }
 
     #[test]
-    fn river_chip_rows_shared_handles_empty_sides() {
-        let ids = TileId::all();
-        // an empty left river leaves the right river the full width
-        let rows = river_chip_rows_shared(&ids[0..0], &ids[0..7], 28);
-        assert_eq!(rows.len(), 1);
-        let ((l_top, _), (r_top, _)) = &rows[0];
-        assert!(l_top.is_empty());
-        assert_eq!(cells(r_top) / 4, 7);
+    fn river_tile_rows_wrap_box_tiles() {
+        let all = TileId::all();
+        // Nine tiles with distinct codes (1p 2p 3p 4p 1s 2s 1m 2m E).
+        let ids: Vec<TileId> = [0, 4, 8, 12, 36, 40, 72, 76, 108].map(|i| all[i]).to_vec();
+        // 9 box tiles at 5 cells each (4 + the joining space) need 44
+        // cells for 9 on one row — a 30-cell wrap holds 6 + 3.
+        let rows = river_tile_rows(&ids, Scheme::Box, 30);
+        assert_eq!(rows.len(), 6, "two tile rows of 3 display rows");
+        for row in &rows {
+            assert!(cells(row) <= 30, "{row:?} too wide");
+        }
+        // each tile row's three display rows are aligned
+        assert_eq!(cells(&rows[0]), cells(&rows[1]));
+        assert_eq!(cells(&rows[1]), cells(&rows[2]));
+        assert_eq!(cells(&rows[3]), cells(&rows[4]));
+        assert_eq!(cells(&rows[4]), cells(&rows[5]));
+        // river order is kept (the first tile's box is at the left edge)
+        assert!(plain(&rows[1]).starts_with(&format!("│{}│", code(ids[0].kind()))));
+        assert!(river_tile_rows(&ids[0..0], Scheme::Box, 30).is_empty());
+    }
+
+    #[test]
+    fn river_chip_wall_grows_down_then_right() {
+        // Five distinct tiles, three per column: two columns (3 + 2)
+        // and six display rows (3 chips × 2 rows each).
+        let all = TileId::all();
+        // Five distinct tiles (1p 2p 3p 1s 2s).
+        let ids: Vec<TileId> = [0, 4, 8, 36, 40].map(|i| all[i]).to_vec();
+        let (rows, width) = river_chip_wall(&ids, 3);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(width, 2 * 5 - 1);
+        // Column 0 holds the first discards: chip 0 on the top row,
+        // chip 2 at row 4 of the same column.
+        assert!(rows[0].contains(code(ids[0].kind()).as_str()));
+        assert!(rows[4].contains(code(ids[2].kind()).as_str()));
+        // Chip 3 (the fourth discard) starts column 1 on the top row.
+        assert!(rows[0].contains(code(ids[3].kind()).as_str()));
+        // A single partial column is only as tall as its chips.
+        let (rows1, width1) = river_chip_wall(&ids[..2], 3);
+        assert_eq!(rows1.len(), 4);
+        assert_eq!(width1, 4);
+        // An empty river yields nothing.
+        let (rows0, width0) = river_chip_wall(&[], 3);
+        assert!(rows0.is_empty());
+        assert_eq!(width0, 0);
+    }
+
+    #[test]
+    fn river_tile_wall_grows_down_then_right() {
+        let all = TileId::all();
+        // Seven tiles with distinct codes (1p 2p 3p 1s 2s 1m E).
+        let ids: Vec<TileId> = [0, 4, 8, 36, 40, 72, 108].map(|i| all[i]).to_vec();
+        // 7 tiles, 2 per column: 4 columns, 6 display rows (box).
+        let (rows, width) = river_tile_wall(&ids, Scheme::Box, 2);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(width, 4 * 5 - 1);
+        for row in &rows {
+            assert!(cells(row) <= width);
+        }
+        // column 0 (the first two tiles) starts at the left edge
+        assert!(plain(&rows[1]).starts_with(&format!("│{}│", code(ids[0].kind()))));
+        // the third tile (column 1, top) sits 5 cells right of the first
+        assert_eq!(
+            find_chars(&plain(&rows[1]), &format!("│{}│", code(ids[2].kind()))),
+            Some(5)
+        );
+        // the wall keeps river order down the columns
+        assert!(plain(&rows[4]).contains(&format!("│{}│", code(ids[1].kind()))));
+        assert!(river_tile_wall(&ids[0..0], Scheme::Box, 2) == (Vec::new(), 0));
+    }
+
+    #[test]
+    fn wall_grid_loses_one_tile_per_draw() {
+        assert!(wall_grid(0, 100).is_empty());
+        let s = wall_grid(67, 100);
+        assert_eq!(s.len(), 9, "a 9-side square, 9 rows");
+        assert_eq!(cells(&s[0]), 8, "cols = ceil(67/9)");
+        assert_eq!(cells(&s[8]), 3, "the last row is partial");
+        let total: usize = s.iter().map(|r| cells(r)).sum();
+        assert_eq!(total, 67);
+        // a draw shrinks the square by exactly one mark
+        let s2 = wall_grid(66, 100);
+        let total2: usize = s2.iter().map(|r| cells(r)).sum();
+        assert_eq!(total2, 66);
+        // a perfect square is exact
+        let s = wall_grid(16, 100);
+        assert_eq!(s.len(), 4);
+        assert!(s.iter().all(|r| cells(r) == 4));
+    }
+
+    #[test]
+    fn wall_grid_caps_at_max_rows() {
+        // 67 tiles would be a 9×8 square; capped at 4 rows it
+        // flattens to a 4×17 rectangle — still exactly 67 marks.
+        let s = wall_grid(67, 4);
+        assert_eq!(s.len(), 4);
+        assert_eq!(cells(&s[0]), 17, "cols = ceil(67/4)");
+        assert_eq!(cells(&s[3]), 16, "the last row is partial");
+        let total: usize = s.iter().map(|r| cells(r)).sum();
+        assert_eq!(total, 67);
+        // a cap larger than the square is a no-op
+        assert_eq!(wall_grid(67, 9), wall_grid(67, 100));
+        // a zero cap yields no rows
+        assert!(wall_grid(67, 0).is_empty());
+    }
+
+    #[test]
+    fn meld_tile_rows_render_groups_with_labels() {
+        use sikwu::hand::Seat;
+        use sikwu::meld::{Chow, MeldKind};
+        use sikwu::observation::MeldView;
+        use sikwu::tile::{Suit, TileKind::Suited};
+        let chow = MeldView {
+            by: Seat::East,
+            kind: MeldKind::Chow(
+                Chow::try_new([
+                    Suited(Suit::Characters, 4),
+                    Suited(Suit::Characters, 5),
+                    Suited(Suit::Characters, 6),
+                ])
+                .unwrap(),
+            ),
+            tile: Some(Suited(Suit::Characters, 5)),
+            source: None,
+        };
+        let pung = MeldView {
+            by: Seat::East,
+            kind: MeldKind::Pung,
+            tile: Some(Suited(Suit::Dots, 8)),
+            source: None,
+        };
+        let rows = meld_tile_rows(&[chow.clone(), pung.clone()], Scheme::Box, 40);
+        assert_eq!(rows.len(), 4, "label row + 3 tile rows, one group row");
+        for row in &rows {
+            assert!(cells(row) <= 40, "{row:?} too wide");
+        }
+        // the label row carries both words, the tile rows both groups
+        assert!(rows[0].contains("chow"));
+        assert!(rows[0].contains("pung"));
+        assert!(rows[2].contains("8p"));
+        // a narrow wrap splits the groups onto their own rows
+        let rows = meld_tile_rows(&[chow, pung], Scheme::Box, 15);
+        assert_eq!(rows.len(), 8);
+        // hidden kong: blank tiles, no panic
+        let ck = MeldView {
+            by: Seat::West,
+            kind: MeldKind::Kong { concealed: true },
+            tile: None,
+            source: None,
+        };
+        let (word, grows, width) = meld_group(&ck, Scheme::Box);
+        assert_eq!(word, "ckong");
+        assert_eq!(width, 4 * 4 + 3);
+        assert!(grows[1].contains("??"));
+        assert!(meld_tile_rows(&[], Scheme::Box, 40).is_empty());
     }
 }

@@ -1,36 +1,53 @@
 //! Stage 2d of the REPL's TUI effort: the alternate-screen terminal
-//! UI as a *table* — a bordered rectangle with the three opponents
-//! laid out relative to you (the opposite seat across the top, the
-//! left-hand seat on the left, the right-hand seat on the right),
-//! you across the bottom, and the event feed in the middle of the
-//! table. Every seat — including yours — shows its score, river, and
-//! exposed melds. Under the box scheme (the default) each river is a
-//! wall of small bordered tiles (`╭4p╮` / `╰──╯`); the two side
-//! rivers grow toward the middle and meet there, so the table reads
-//! like a physical mahjong table.
+//! UI as a *card table* — a bordered rectangle in which the rivers
+//! and melds are rendered as tiles: under the box scheme (the
+//! default) the same 3×4-cell bordered tiles as in hand. The three
+//! opponents sit relative to you (the opposite seat across the top,
+//! the left-hand seat on the left, the right-hand seat on the
+//! right), you across the bottom, and the middle holds the last
+//! discard as a full tile labelled with its discarding seat, beside
+//! the remaining wall as a square of tile marks that loses one tile
+//! each time a draw shrinks the wall. The two side seats' rivers
+//! grow vertically: columns of tiles, filled down and then toward
+//! the middle. Every seat — including yours — shows its score, river,
+//! and exposed melds, so the table reads like a physical mahjong
+//! table.
+//!
+//! The table has two tiers, chosen per frame:
+//! - the *card tier* — every river as full board tiles and every
+//!   meld as tile groups; the richest board, served while it fits;
+//! - the *compact tier* — the top and bottom rivers as one line of
+//!   suit-colored compact codes, the side rivers as vertical walls
+//!   of 2-row bordered chips (`╭4p╮`/`╰──╯`), the melds as compact
+//!   text; served when the card tier outgrows the window. This keeps
+//!   a full late game (rivers of ~20 tiles) on a 80×24 terminal.
 //!
 //! The layout is *positioned*, not streamed: line wrap is disabled,
 //! and every element is drawn at an absolute (col, row) computed from
-//! the current window size (the table top-anchored, the action area
-//! bottom-anchored, the feed filling the middle). A resize
+//! the current window size (the table bottom-anchored above the
+//! action area, the feed filling the spare middle rows). A resize
 //! re-measures the window and the next redraw re-lays out every
 //! element at its new position — nothing can reflow and shift a
-//! neighbour.
+//! neighbour. When neither tier fits, the frame shows the resize
+//! notice with the size the table needs.
 //!
 //! ```text
 //! ┌──────────────────────────────────────────────────────────────┐
-//! │          hand 1 · round East · dealer East · wall 77 live     │
-//! │                      west · 0 pts                            │
-//! │                    ╭8s╮╭ E╮                                 │
-//! │                    ╰──╯╰──╯                                 │
-//! │  south · 0 pts                                 north · 0 pts │
-//! │  ╭5m╮╭7d╮╭3s╮                                      ╭4p╮     │
-//! │  ╰──╯╰──╯╰──╯                                      ╰──╯     │
-//! │                  South: discards 8s                        │
-//! │                  you: discards 5m                          │
-//! │                you (east) · 0 pts                          │
-//! │                    ╭5m╮╭7d╮╭3s╮                           │
-//! │                    ╰──╯╰──╯╰──╯                           │
+//!  south · 0 pts     hand 1 · round East · dealer East   north · 0 pts
+//!                        west · 0 pts                            │
+//!                       ┌──┐ ┌──┐ ┌──┐                         │
+//!                       │8s│ │ E│ │9m│                         │
+//!                       └──┘ └──┘ └──┘                         │
+//!  ┌──┐                 wall 67          west · discards        │
+//!  │5m│              ▯▯▯▯▯▯▯▯▯           ┌──┐                   │
+//!  └──┘              ▯▯▯▯▯▯▯▯▯           │8s│                   │
+//!  ┌──┐              ▯▯▯▯▯▯▯▯▯           └──┘                   │
+//!  │7d│              ▯▯▯▯▯▯▯▯▯                                    │
+//!  └──┘                                                        │
+//!                    you (east) · 0 pts                         │
+//!                       ┌──┐ ┌──┐ ┌──┐                         │
+//!                       │5m│ │7d│ │3s│                         │
+//!                       └──┘ └──┘ └──┘                         │
 //! └──────────────────────────────────────────────────────────────┘
 //!   it's your turn — the deal (14 tiles) · discard one of your 14 tiles
 //!                 ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ... ┌──┐
@@ -643,21 +660,6 @@ impl Cell {
     }
 }
 
-/// A cell centered horizontally on `row` (the margin is even on both
-/// sides).
-/// The table's geometry, computed from the public observation: the
-/// top part (top border, header, the opposite seat, the two side
-/// seats — absolute rows `0..top_h-1`, so the feed zone starts at
-/// row `top_h`) and the bottom part (your seat and the bottom
-/// border — rows relative to its own top, to be bottom-anchored
-/// directly above the action area).
-struct Table {
-    top: Vec<Cell>,
-    top_h: usize,
-    bottom: Vec<Cell>,
-    bottom_h: usize,
-}
-
 fn cell_centered(row: usize, text: String, w: usize) -> Cell {
     Cell::new(w.saturating_sub(tiles::cells(&text)) / 2, row, text)
 }
@@ -743,31 +745,42 @@ impl Repl {
         ]);
     }
 
+    /// The resize notice with the card table's required size: the
+    /// table reports how big the window must be to hold the rivers,
+    /// melds, and the wall square as tiles.
+    fn draw_notice_req(&self, rw: usize, rh: usize) {
+        let w = self.term_w;
+        let h = self.term_h;
+        let top = h.saturating_sub(6) / 2;
+        self.draw(&[
+            cell_centered(
+                top,
+                "the terminal is too small for the card table"
+                    .bold()
+                    .to_string(),
+                w,
+            ),
+            cell_centered(
+                top + 2,
+                format!(
+                    "you have {} × {} — the table needs about {} × {}",
+                    w, h, rw, rh
+                ),
+                w,
+            ),
+            cell_centered(
+                top + 3,
+                "make the window bigger — the frame returns when it fits"
+                    .dim()
+                    .to_string(),
+                w,
+            ),
+        ]);
+    }
+
     // -----------------------------------------------------------------
     // The table
     // -----------------------------------------------------------------
-
-    /// The seat's discard river as mini tiles under the scheme.
-    fn river_str(&self, ids: &[TileId]) -> String {
-        ids.iter()
-            .map(|id| match self.glyphs {
-                Scheme::Emoji => tiles::tile(id.kind(), self.glyphs),
-                _ => tiles::code_styled(id.kind()),
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
-    /// The seat's exposed melds as compact bracketed strings, in
-    /// completion order.
-    fn melds_str(&self, melds: &[MeldView], seat: Seat) -> String {
-        melds
-            .iter()
-            .filter(|m| m.by == seat)
-            .map(|m| tiles::meld_str(m, self.glyphs))
-            .collect::<Vec<_>>()
-            .join("  ")
-    }
 
     /// A seat's table label: name, score, and its exposed flowers
     /// (`north · 0 pts · Sp Au`). The direction word is blue (like
@@ -794,248 +807,498 @@ impl Repl {
         label
     }
 
-    /// A seat's discard river as display rows: under the box scheme,
-    /// rows of 2-row bordered chips (each chip row takes two display
-    /// rows, the chips touching); under the other schemes, the
-    /// space-joined tiles wrapped to the width.
-    fn river_rows(&self, ids: &[TileId], wrap: usize) -> Vec<String> {
-        if ids.is_empty() {
+    /// The side seat's melds as board tiles when the widest meld
+    /// group fits the strip width, otherwise the compact bracketed
+    /// text wrapped to the strip width (the tiles would spill into
+    /// the middle, where the opposite seat and your seat live).
+    fn meld_rows(&self, melds: &[MeldView], scheme: Scheme, wrap: usize) -> Vec<String> {
+        if melds.is_empty() {
             return Vec::new();
         }
-        if self.glyphs == Scheme::Box {
-            let mut out = Vec::new();
-            for (top, bot) in tiles::river_chip_rows(ids, wrap) {
-                out.push(top);
-                out.push(bot);
-            }
-            out
+        let widest = melds
+            .iter()
+            .map(|m| tiles::meld_group(m, scheme).2)
+            .max()
+            .unwrap_or(0);
+        if widest <= wrap {
+            tiles::meld_tile_rows(melds, scheme, wrap)
         } else {
-            tiles::wrap_cells(&self.river_str(ids), wrap, 0)
+            let text = melds
+                .iter()
+                .map(|m| tiles::meld_str(m, scheme))
+                .collect::<Vec<_>>()
+                .join("  ");
+            tiles::wrap_cells(&text, wrap, 0)
         }
     }
 
-    /// The table: a bordered rectangle with the header inside, the
-    /// three *opponents* relative to the viewer — the opposite seat
-    /// across the top, the left-hand seat on the left, the right-hand
-    /// seat on the right — each with its score, its river as bordered
-    /// chips, and its melds; and your seat across the bottom (label,
-    /// river, melds) with the bottom border. The viewer is always at
-    /// the bottom, so every seat is shown exactly once, no matter
-    /// which seat the viewer holds. The feed fills the middle, and
-    /// the action area sits below the bottom border.
-    fn table(&self, engine: &Engine) -> Table {
+    /// A river as compact code line(s) — the compact tier's top and
+    /// bottom rivers: the space-joined suit-colored codes wrapped to
+    /// `wrap` cells, one display row per line.
+    /// A seat's exposed melds as compact text line(s) — the compact
+    /// tier's melds: the bracketed meld strings joined with two
+    /// spaces and wrapped to `wrap` cells.
+    fn meld_text_rows(&self, melds: &[MeldView], scheme: Scheme, wrap: usize) -> Vec<String> {
+        if melds.is_empty() {
+            return Vec::new();
+        }
+        let text = melds
+            .iter()
+            .map(|m| tiles::meld_str(m, scheme))
+            .collect::<Vec<_>>()
+            .join("  ");
+        tiles::wrap_cells(&text, wrap.max(4), 0)
+    }
+
+    fn river_code_rows(&self, ids: &[sikwu::tile::TileId], wrap: usize) -> Vec<String> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let text = ids
+            .iter()
+            .map(|id| tiles::code_styled(id.kind()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        tiles::wrap_cells(&text, wrap.max(4), 0)
+    }
+
+    /// The table's middle: the last discard as a full board tile,
+    /// labelled with its discarding seat, beside the remaining wall
+    /// as a square of tile marks that loses one tile per draw. The
+    /// label row carries the wall count (centered over the square)
+    /// and the discard label (centered over the tile); the tile sits
+    /// centered under its label. The rows are plain styled strings —
+    /// the caller centers each on the window.
+    fn zone_rows(
+        &self,
+        last: Option<(Seat, TileKind)>,
+        wall_n: usize,
+        square: Vec<String>,
+        scheme: Scheme,
+    ) -> Vec<String> {
+        if square.is_empty() && last.is_none() {
+            return Vec::new();
+        }
+        let tile = last.map(|(_, kind)| tiles::board_tile(Some(kind), scheme));
+        let label_right = match last {
+            Some((seat, _)) => {
+                let dir = format!("{:?}", seat).to_lowercase().blue().to_string();
+                format!("{dir} {}", "· discards".dim())
+            }
+            None => String::new(),
+        };
+        let width_left = square.first().map(|s| tiles::cells(s)).unwrap_or(0);
+        let tile_w = tile.as_ref().map(|t| tiles::cells(&t[0])).unwrap_or(0);
+        let right_w = tiles::cells(&label_right).max(tile_w);
+        let gap = usize::from(tile.is_some()) * 2;
+        let height = 1 + square.len().max(tile.as_ref().map_or(0, |t| t.len()));
+        let mut out = vec![String::new(); height];
+        if width_left > 0 {
+            // The label can be wider than a small square: it simply
+            // spills out symmetrically (saturating, no underflow).
+            let label = format!("wall {wall_n}").dim().to_string();
+            let pad = width_left.saturating_sub(tiles::cells(&label)) / 2;
+            out[0].push_str(&" ".repeat(pad));
+            out[0].push_str(&label);
+        }
+        if gap > 0 {
+            out[0].push_str(&" ".repeat(gap));
+        }
+        if !label_right.is_empty() {
+            let pad = (right_w - tiles::cells(&label_right)) / 2;
+            out[0].push_str(&" ".repeat(pad));
+            out[0].push_str(&label_right);
+        }
+        // The body rows: the square on the left, the tile on the
+        // right (centered under its label).
+        for (i, row) in square.iter().enumerate() {
+            let pad = width_left.saturating_sub(tiles::cells(row)) / 2;
+            out[i + 1].push_str(&" ".repeat(pad));
+            out[i + 1].push_str(&row.as_str().dim().to_string());
+            if gap > 0 {
+                out[i + 1].push_str(&" ".repeat(gap));
+            }
+            if let Some(t) = &tile {
+                if i < t.len() {
+                    let pad = (right_w - tiles::cells(&t[i])) / 2;
+                    out[i + 1].push_str(&" ".repeat(pad));
+                    out[i + 1].push_str(&t[i]);
+                }
+            }
+        }
+        // An empty wall leaves the tile rows under the label alone.
+        if square.is_empty() {
+            if let Some(t) = &tile {
+                for (i, row) in t.iter().enumerate() {
+                    let pad = (right_w - tiles::cells(row)) / 2;
+                    out[i + 1].push_str(&" ".repeat(pad));
+                    out[i + 1].push_str(row);
+                }
+            }
+        }
+        out
+    }
+
+    /// The card table: a bordered rectangle in which every river and
+    /// meld is rendered as board tiles — the same tiles as in hand.
+    /// The three opponents sit relative to the viewer (opposite
+    /// across the top, the left-hand and right-hand seats in the
+    /// side strips, the viewer across the bottom). The side seats'
+    /// rivers are vertical walls of tiles: columns of tiles, filled
+    /// down and then toward the middle. The middle holds the last
+    /// discard as a full tile labelled with its discarding seat and
+    /// the remaining wall as a square of tile marks that loses one
+    /// tile per draw; the recent feed fills the spare middle rows.
+    ///
+    /// Returns the table's cells (absolute rows `0..th-1`, the
+    /// bottom border on row `th-1`) and the total height, or the
+    /// required window size when the table cannot fit.
+    /// The card table for the current window (see
+    /// [`card_table_at`](Repl::card_table_at)).
+    fn card_table(
+        &self,
+        engine: &Engine,
+        action_h: usize,
+    ) -> Result<(Vec<Cell>, usize), (usize, usize)> {
+        // Tier one: every river and meld as full board tiles — the
+        // richest board, needing the taller windows.
+        let t1 = self.card_table_pass(engine, action_h, self.term_w, self.term_h, true);
+        if let Ok(t) = t1 {
+            return Ok(t);
+        }
+        // Tier two: the top and bottom rivers as compact code lines
+        // (one display row each); the side rivers, melds, zone and
+        // hand stay tiles. Serves the shorter windows.
+        let t2 = self.card_table_pass(engine, action_h, self.term_w, self.term_h, false);
+        if let Ok(t) = t2 {
+            return Ok(t);
+        }
+        // Neither fits: report the smaller requirement — the compact
+        // tier needs the less height, and that is the more useful
+        // number to show.
+        match (t1, t2) {
+            (Err((w1, h1)), Err((w2, h2))) => Err(if h1 <= h2 { (w1, h1) } else { (w2, h2) }),
+            _ => unreachable!("both passes returned Err above"),
+        }
+    }
+
+    fn card_table_pass(
+        &self,
+        engine: &Engine,
+        action_h: usize,
+        w: usize,
+        h: usize,
+        card_rivers: bool,
+    ) -> Result<(Vec<Cell>, usize), (usize, usize)> {
         let obs = engine.observe(self.viewer());
-        let w = self.term_w;
-        let wrap = w.saturating_sub(4);
-        let half = wrap / 2;
+        let scheme = self.glyphs;
+        let rows_per = tiles::board_tile_rows(scheme);
+        // One tile plus the joining space, in display cells — the
+        // English labels are long, so the stride is conservative
+        // (the fit check must never underestimate the row count).
+        let wall_stride = if card_rivers {
+            match scheme {
+                Scheme::Box => 5,
+                Scheme::Emoji => 3,
+                Scheme::English => 16,
+            }
+        } else {
+            // The compact tier's side walls are bordered chips:
+            // 4 cells plus the joining gap, in every scheme.
+            5
+        };
+        // Display rows per tile in the side wall: full board tiles in
+        // the card tier, 2-row chips in the compact tier.
+        let side_rows_per = if card_rivers { rows_per } else { 2 };
+        let melds_of = |s: Seat| -> Vec<MeldView> {
+            obs.melds.iter().filter(|m| m.by == s).cloned().collect()
+        };
 
         // The table is relative to the viewer: the viewer is always
-        // at the bottom, so the three columns are the opponents —
+        // at the bottom, so the three other seats are the opponents —
         // opposite across the top, left-hand on the left, right-hand
         // on the right (turns proceed counter-clockwise, so the
-        // right-hand seat is the one that plays just before the
-        // viewer).
+        // right-hand seat plays just before the viewer).
         let you = self.viewer();
         let opposite = Seat::from_index((you.index() + 2) % 4).expect("a seat index is in 0..4");
         let left = Seat::from_index((you.index() + 1) % 4).expect("a seat index is in 0..4");
         let right = Seat::from_index((you.index() + 3) % 4).expect("a seat index is in 0..4");
 
-        let mut top = Vec::new();
-        let mut r = 0usize;
+        let n_l = obs.rivers[left.index()].len();
+        let n_r = obs.rivers[right.index()].len();
+        let wall_n = obs.wall.live_remaining;
+        // The last discard: the live claims-phase discard when one is
+        // open, else the client-tracked ordinary last discard.
+        let last = obs
+            .current_discard
+            .map(|(s, id)| (s, id.kind()))
+            .or(self.last_discard);
 
-        // The top border.
-        top.push(Cell::new(
-            0,
-            r,
-            format!("┌{}┐", "─".repeat(w.saturating_sub(2))),
-        ));
-        r += 1;
+        let hi = h.saturating_sub(2 + action_h);
+        // The side strips' width is a fixed point: the wall's column
+        // count depends on the rows left for it, which depend on the
+        // side labels and melds, which depend on the strip width —
+        // and the labels want at most two rows.
+        let label_of = |s: Seat| self.seat_label(&obs, s, false);
+        let mut strip_cols = 1usize;
+        let mut per_col = 1usize;
+        for _ in 0..16 {
+            let strip_w = strip_cols * wall_stride - 1;
+            let cw = w.saturating_sub(4 + 2 * strip_w);
+            if cw < 21 {
+                // Too narrow for this many columns: the final check
+                // below reports the smallest height that fits.
+                break;
+            }
+            let label_rows = tiles::wrap_cells(&label_of(left), strip_w, 0)
+                .len()
+                .max(tiles::wrap_cells(&label_of(right), strip_w, 0).len());
+            if label_rows > 2 {
+                // Too narrow for a two-row label: widen the strip.
+                strip_cols += 1;
+                continue;
+            }
+            let m_side = if card_rivers {
+                self.meld_rows(&melds_of(left), scheme, strip_w)
+                    .len()
+                    .max(self.meld_rows(&melds_of(right), scheme, strip_w).len())
+            } else {
+                self.meld_text_rows(&melds_of(left), scheme, strip_w)
+                    .len()
+                    .max(self.meld_text_rows(&melds_of(right), scheme, strip_w).len())
+            };
+            let avail = hi.saturating_sub(label_rows + m_side);
+            per_col = (avail / side_rows_per).max(1);
+            let cols_needed = n_l.max(n_r).div_ceil(per_col).max(1);
+            if cols_needed <= strip_cols {
+                break;
+            }
+            strip_cols = cols_needed;
+        }
+        // The final geometry (the loop's last iteration), checked for
+        // real: the rendered rows can only be fewer than estimated.
+        let strip_w = strip_cols * wall_stride - 1;
+        let cw = w.saturating_sub(4 + 2 * strip_w);
+        if cw < 21 {
+            // The side walls need more columns than this width can
+            // afford: report the smallest *height* that fits the
+            // table at this width (a taller window buys the side
+            // walls more rows per column, so fewer columns).
+            let mut needed = None;
+            for hc in (h + 1)..=96 {
+                if self
+                    .card_table_pass(engine, action_h, w, hc, card_rivers)
+                    .is_ok()
+                {
+                    needed = Some(hc);
+                    break;
+                }
+            }
+            return Err(match needed {
+                Some(hc) => (w, hc),
+                None => (21 + 4 + 2 * strip_w, h),
+            });
+        }
+        if n_l.max(n_r).div_ceil(per_col) > strip_cols {
+            return Err((w, h + 1));
+        }
+        // The top and bottom seats: their rivers (full board tiles in
+        // the card tier, compact code lines in the compact tier) and
+        // their melds (tile groups while they fit, compact text
+        // otherwise).
+        let (opp_river, you_river): (Vec<String>, Vec<String>) = if card_rivers {
+            (
+                tiles::river_tile_rows(&obs.rivers[opposite.index()], scheme, cw),
+                tiles::river_tile_rows(&obs.rivers[you.index()], scheme, cw),
+            )
+        } else {
+            (
+                self.river_code_rows(&obs.rivers[opposite.index()], cw),
+                self.river_code_rows(&obs.rivers[you.index()], cw),
+            )
+        };
+        let (m_op, m_you) = if card_rivers {
+            (
+                self.meld_rows(&melds_of(opposite), scheme, cw),
+                self.meld_rows(&melds_of(you), scheme, cw),
+            )
+        } else {
+            (
+                self.meld_text_rows(&melds_of(opposite), scheme, cw),
+                self.meld_text_rows(&melds_of(you), scheme, cw),
+            )
+        };
+        let (m_l, m_r) = if card_rivers {
+            (
+                self.meld_rows(&melds_of(left), scheme, strip_w),
+                self.meld_rows(&melds_of(right), scheme, strip_w),
+            )
+        } else {
+            (
+                self.meld_text_rows(&melds_of(left), scheme, strip_w),
+                self.meld_text_rows(&melds_of(right), scheme, strip_w),
+            )
+        };
+        let label_l = tiles::wrap_cells(&label_of(left), strip_w, 0);
+        let label_r = tiles::wrap_cells(&label_of(right), strip_w, 0);
+        let label_rows = label_l.len().max(label_r.len());
+        // The wall square is capped by the center's budget: it stays
+        // a square while there is room, then flattens to a squarish
+        // rectangle (still exactly `n` marks, still losing one per
+        // draw) as the rivers and melds grow.
+        // The center's budget, without the zone: the opposite label,
+        // your label, and the rivers and melds (the header lives in
+        // the top border; the content may touch the bottom border).
+        let base = 1 + opp_river.len() + m_op.len() + 1 + you_river.len() + m_you.len();
+        let max_square = if wall_n > 0 {
+            hi.saturating_sub(base + 1)
+        } else {
+            0
+        };
+        let wall_rows = tiles::wall_grid(wall_n, max_square);
+        let zone_h = if wall_rows.is_empty() && last.is_none() {
+            0
+        } else {
+            1 + wall_rows.len().max(rows_per)
+        };
+        let wall_h = {
+            let wall_tiles = n_l.max(n_r);
+            if wall_tiles == 0 {
+                0
+            } else {
+                let cols = wall_tiles.div_ceil(per_col);
+                (if cols <= 1 { wall_tiles } else { per_col }) * side_rows_per
+            }
+        };
+        let side_h = label_rows + wall_h + m_l.len().max(m_r.len());
+        let center_h =
+            1 + opp_river.len() + m_op.len() + zone_h + 1 + you_river.len() + m_you.len();
+        let interior_h = center_h.max(side_h);
+        if interior_h > hi {
+            return Err((w, interior_h + 2 + action_h));
+        }
 
-        // The vertical borders run down every inner row (the content
-        // never touches the outer two columns).
-        let mut borders = Vec::new();
-
-        // The header (centered; wraps on narrow windows).
+        let mut cells = Vec::new();
+        // The top border carries the hand header (one saved row).
         let header = format!(
-            "hand {} · round {:?} · dealer {:?} · wall {} live / {} dead",
-            self.hand_no,
-            obs.round_wind,
-            obs.dealer,
-            obs.wall.live_remaining,
-            obs.wall.dead_remaining
-        );
-        for line in tiles::wrap_cells(&header, wrap, 0) {
-            top.push(cell_centered(r, line.bold().to_string(), w));
+            "hand {} · round {:?} · dealer {:?}",
+            self.hand_no, obs.round_wind, obs.dealer
+        )
+        .bold()
+        .to_string();
+        let border_w = w.saturating_sub(2);
+        let hw = tiles::cells(&header);
+        let left_pad = border_w.saturating_sub(hw) / 2;
+        cells.push(Cell::new(
+            0,
+            0,
+            format!(
+                "┌{}{}{}",
+                "─".repeat(left_pad),
+                header,
+                "─".repeat(border_w.saturating_sub(left_pad + hw))
+            ),
+        ));
+        let mut r = 1usize;
+        // The opposite seat (centered): label, river, melds.
+        cells.push(cell_centered(r, self.seat_label(&obs, opposite, false), w));
+        r += 1;
+        for row in &opp_river {
+            cells.push(cell_centered(r, row.clone(), w));
             r += 1;
         }
-
-        // The opposite seat (top, centered): label, river, melds.
-        top.push(cell_centered(r, self.seat_label(&obs, opposite, false), w));
-        r += 1;
-        for row in self.river_rows(&obs.rivers[opposite.index()], wrap) {
-            top.push(cell_centered(r, row, w));
+        for row in &m_op {
+            cells.push(cell_centered(r, row.clone(), w));
             r += 1;
         }
-        let n_melds = self.melds_str(&obs.melds, opposite);
-        if !n_melds.is_empty() {
-            for line in tiles::wrap_cells(&n_melds, wrap, 0) {
-                top.push(cell_centered(r, line, w));
-                r += 1;
-            }
+        // The middle: the last discard + the (capped) wall square.
+        for row in self.zone_rows(last, wall_n, wall_rows, scheme) {
+            cells.push(cell_centered(r, row, w));
+            r += 1;
         }
-
-        // The side seats (left and right on the same rows): labels,
-        // rivers, and melds on matching row pairs.
-        top.push(Cell::new(2, r, self.seat_label(&obs, left, false)));
-        top.push(cell_right(r, &self.seat_label(&obs, right, false), w));
-        r += 1;
-        if self.glyphs == Scheme::Box {
-            // Shared chip rows: the two rivers grow toward the middle
-            // and meet, so a long pair of rivers is two chip rows
-            // instead of three.
-            let shared = tiles::river_chip_rows_shared(
-                &obs.rivers[left.index()],
-                &obs.rivers[right.index()],
-                w.saturating_sub(4),
-            );
-            for (i, ((l_top, l_bot), (r_top, r_bot))) in shared.iter().enumerate() {
-                let row = r + 2 * i;
-                if !l_top.is_empty() {
-                    top.push(Cell::new(2, row, l_top.clone()));
-                    top.push(Cell::new(2, row + 1, l_bot.clone()));
-                }
-                if !r_top.is_empty() {
-                    top.push(cell_right(row, r_top, w));
-                    top.push(cell_right(row + 1, r_bot, w));
-                }
-            }
-            r += 2 * shared.len();
-        } else {
-            // Plain-text rivers under the other schemes, each in half
-            // the width.
-            let l_river = self.river_rows(&obs.rivers[left.index()], half);
-            let r_river = self.river_rows(&obs.rivers[right.index()], half);
-            for i in 0..l_river.len().max(r_river.len()) {
-                if i < l_river.len() {
-                    top.push(Cell::new(2, r + i, l_river[i].clone()));
-                }
-                if i < r_river.len() {
-                    top.push(cell_right(r + i, &r_river[i], w));
-                }
-            }
-            r += l_river.len().max(r_river.len());
+        // Your seat (centered): the feed fills the spare rows between
+        // the middle and your label (the most recent lines, lowest).
+        let you_h = 1 + you_river.len() + m_you.len();
+        let spare = interior_h.saturating_sub((r - 1) + you_h);
+        let feed_n = spare.min(3);
+        let start = self.feed.len().saturating_sub(feed_n);
+        for line in &self.feed[start..] {
+            let first = tiles::wrap_cells(line, w.saturating_sub(8), 0)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            cells.push(cell_centered(r, first.dim().to_string(), w));
+            r += 1;
         }
-        let l_melds = self.melds_str(&obs.melds, left);
-        let r_melds = self.melds_str(&obs.melds, right);
-        let l_lines: Vec<String> = if l_melds.is_empty() {
-            Vec::new()
-        } else {
-            tiles::wrap_cells(&l_melds, half, 0)
-        };
-        let r_lines: Vec<String> = if r_melds.is_empty() {
-            Vec::new()
-        } else {
-            tiles::wrap_cells(&r_melds, half, 0)
-        };
-        for i in 0..l_lines.len().max(r_lines.len()) {
-            if i < l_lines.len() {
-                top.push(Cell::new(2, r + i, l_lines[i].clone()));
-            }
-            if i < r_lines.len() {
-                top.push(cell_right(r + i, &r_lines[i], w));
-            }
-        }
-        r += l_lines.len().max(r_lines.len());
-        // Row `r` is where the feed zone starts.
-        for row in 1..r {
-            borders.push(Cell::new(0, row, "│"));
-            borders.push(Cell::new(w - 1, row, "│"));
-        }
-
-        // The bottom part: your seat (label, river, melds) and the
-        // bottom border — rows relative to its own top.
-        let mut bottom = Vec::new();
-        let mut br = 0usize;
         let mut you_label = self.seat_label(&obs, you, true);
         if obs.dealer == you {
             you_label.push_str(" · dealer");
         }
-        bottom.push(cell_centered(br, you_label, w));
-        br += 1;
-        for row in self.river_rows(&obs.rivers[you.index()], wrap) {
-            bottom.push(cell_centered(br, row, w));
-            br += 1;
+        cells.push(cell_centered(r, you_label, w));
+        r += 1;
+        for row in &you_river {
+            cells.push(cell_centered(r, row.clone(), w));
+            r += 1;
         }
-        let y_melds = self.melds_str(&obs.melds, you);
-        if !y_melds.is_empty() {
-            for line in tiles::wrap_cells(&y_melds, wrap, 0) {
-                bottom.push(cell_centered(br, line, w));
-                br += 1;
-            }
+        for row in &m_you {
+            cells.push(cell_centered(r, row.clone(), w));
+            r += 1;
         }
-        // The bottom part's inner rows (all but the bottom border)
-        // get the vertical borders too.
-        for row in 0..br {
-            borders.push(Cell::new(0, row, "│"));
-            borders.push(Cell::new(w - 1, row, "│"));
+        // The side strips: labels at the top, the vertical tile
+        // wall, the melds below — alongside the center content.
+        for (i, line) in label_l.iter().enumerate() {
+            cells.push(Cell::new(2, 1 + i, line.clone()));
         }
-        bottom.push(Cell::new(
+        let (l_wall, _) = if card_rivers {
+            tiles::river_tile_wall(&obs.rivers[left.index()], scheme, per_col)
+        } else {
+            tiles::river_chip_wall(&obs.rivers[left.index()], per_col)
+        };
+        for (i, row) in l_wall.iter().enumerate() {
+            cells.push(Cell::new(2, 1 + label_l.len() + i, row.clone()));
+        }
+        for (i, row) in m_l.iter().enumerate() {
+            cells.push(Cell::new(
+                2,
+                1 + label_l.len() + l_wall.len() + i,
+                row.clone(),
+            ));
+        }
+        for (i, line) in label_r.iter().enumerate() {
+            cells.push(cell_right(1 + i, line, w));
+        }
+        let (r_wall, _) = if card_rivers {
+            tiles::river_tile_wall(&obs.rivers[right.index()], scheme, per_col)
+        } else {
+            tiles::river_chip_wall(&obs.rivers[right.index()], per_col)
+        };
+        for (i, row) in r_wall.iter().enumerate() {
+            cells.push(cell_right(1 + label_r.len() + i, row, w));
+        }
+        for (i, row) in m_r.iter().enumerate() {
+            cells.push(cell_right(1 + label_r.len() + r_wall.len() + i, row, w));
+        }
+        // The vertical borders through every inner row, and the
+        // bottom border.
+        for row in 1..=interior_h {
+            cells.push(Cell::new(0, row, "│"));
+            cells.push(Cell::new(w - 1, row, "│"));
+        }
+        cells.push(Cell::new(
             0,
-            br,
+            1 + interior_h,
             format!("└{}┘", "─".repeat(w.saturating_sub(2))),
         ));
-        br += 1;
-
-        // Attach the vertical borders: the top part holds the borders
-        // for its inner rows (1..=top_h-1), the bottom part holds the
-        // rest (its rows 0..=bottom_h-2).
-        let (tb, rest) = borders.split_at((r - 1) * 2);
-        top.extend(tb.iter().cloned());
-        bottom.extend(rest.iter().cloned());
-
-        Table {
-            top,
-            top_h: r,
-            bottom,
-            bottom_h: br,
-        }
+        Ok((cells, interior_h + 2))
     }
 
-    /// The recent feed lines, centered in the row region
-    /// `top..=bottom` (the middle of the table), bottom-aligned: the
-    /// most recent line sits lowest, next to the action area. Each
-    /// line takes one row (its first wrapped line).
-    fn feed_cells(&self, top: usize, bottom: usize) -> Vec<Cell> {
-        if bottom < top {
-            return Vec::new();
-        }
-        let space = bottom - top + 1;
-        let lines: Vec<String> = self
-            .feed
-            .iter()
-            .map(|line| {
-                tiles::wrap_cells(line, self.term_w.saturating_sub(4), 0)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default()
-            })
-            .collect();
-        let start = lines.len().saturating_sub(space);
-        let rows = &lines[start..];
-        let first = bottom + 1 - rows.len();
-        rows.iter()
-            .enumerate()
-            .map(|(i, line)| cell_centered(first + i, line.clone().dim().to_string(), self.term_w))
-            .collect()
-    }
-
-    /// The human's prompt frame: the table (a bordered rectangle —
-    /// the three opponents relative to you across the top, left, and
-    /// right; your seat across the bottom, with your river and
-    /// melds), the feed (the middle), and the bottom-anchored action
-    /// area: a flashed error, the note, the hand (claims phase only —
-    /// on your turn the selector *is* the hand), the selector, and
-    /// the key help.
+    /// The human's prompt frame: the card table (the three
+    /// opponents relative to you — opposite across the top, the side
+    /// seats' rivers as vertical tile walls — your seat across the
+    /// bottom; the last discard and the shrinking wall square in the
+    /// middle), and the bottom-anchored action area: a flashed
+    /// error, the note, the hand (claims phase only — on your turn
+    /// the selector *is* the hand), the selector, and the key help.
     fn draw_select_frame(
         &self,
         engine: &Engine,
@@ -1047,7 +1310,6 @@ impl Repl {
     ) {
         let w = self.term_w;
         let h = self.term_h;
-        let table = self.table(engine);
 
         // Measure the action area (below the table) before placing it.
         let wrap = w.saturating_sub(4);
@@ -1065,21 +1327,26 @@ impl Repl {
             + sel_rows.len()
             + usize::from(caret.is_some())
             + 1; // the status row
-        let bottom_total = table.bottom_h + action_h;
-        if w < MIN_W || table.top_h + bottom_total > h {
+        let (mut cells, th) = match self.card_table(engine, action_h) {
+            Ok(t) => t,
+            Err((rw, rh)) => {
+                self.draw_notice_req(rw, rh);
+                return;
+            }
+        };
+        if w < MIN_W || th + action_h > h {
             self.draw_notice();
             return;
         }
-
-        let mut cells = table.top;
-        // The bottom block (the table's bottom part + the action area,
-        // status row included) ends at row h-1.
-        let bottom_top = h - bottom_total;
-        for c in &table.bottom {
-            cells.push(Cell::new(c.col, bottom_top + c.row, c.text.clone()));
-        }
-        // The action area.
-        let mut r = bottom_top + table.bottom_h;
+        // The table is bottom-anchored: its bottom border sits
+        // directly above the action area, which ends at row h-1.
+        let bottom_top = h - action_h;
+        let table_top = bottom_top - th;
+        cells = cells
+            .into_iter()
+            .map(|c| Cell::new(c.col, table_top + c.row, c.text.clone()))
+            .collect();
+        let mut r = bottom_top;
         if let Some(err) = error {
             cells.push(Cell::new(2, r, err.as_str().red().to_string()));
             r += 1;
@@ -1132,13 +1399,6 @@ impl Repl {
                 + "   ⏎ submit · esc clear".dim().to_string().as_str()
         };
         cells.push(Cell::new(1, h - 1, status));
-        // The feed fills the middle of the table; the vertical
-        // borders run through that zone too.
-        cells.extend(self.feed_cells(table.top_h, bottom_top.saturating_sub(1)));
-        for row in table.top_h..bottom_top {
-            cells.push(Cell::new(0, row, "│"));
-            cells.push(Cell::new(w - 1, row, "│"));
-        }
         self.draw(&cells);
     }
 
@@ -1189,37 +1449,40 @@ impl Repl {
         }
     }
 
-    /// The terminal frame: the table (the bordered rectangle with
-    /// your seat across the bottom), the feed (the middle), and the
-    /// bottom-anchored reveal + next-hand prompt.
+    /// The terminal frame: the card table (your seat across the
+    /// bottom, the last discard and the wall square in the middle)
+    /// and the bottom-anchored reveal + next-hand prompt.
     fn draw_terminal_frame(&self, engine: &Engine, outcome: &Outcome) {
         let w = self.term_w;
         let h = self.term_h;
-        let table = self.table(engine);
         let reveal = self.terminal_lines(engine, outcome);
-        let bottom_total = table.bottom_h + reveal.len() + 1;
-        if w < MIN_W || table.top_h + bottom_total > h {
+        let action_h = reveal.len() + 1; // the status row
+        let (mut cells, th) = match self.card_table(engine, action_h) {
+            Ok(t) => t,
+            Err((rw, rh)) => {
+                self.draw_notice_req(rw, rh);
+                return;
+            }
+        };
+        if w < MIN_W || th + action_h > h {
             self.draw_notice();
             return;
         }
-        let bottom_top = h - bottom_total;
-        let mut cells = table.top;
-        for c in &table.bottom {
-            cells.push(Cell::new(c.col, bottom_top + c.row, c.text.clone()));
-        }
+        // The table is bottom-anchored, directly above the reveal.
+        let bottom_top = h - action_h;
+        let table_top = bottom_top - th;
+        cells = cells
+            .into_iter()
+            .map(|c| Cell::new(c.col, table_top + c.row, c.text.clone()))
+            .collect();
         for (i, row) in reveal.iter().enumerate() {
-            cells.push(Cell::new(1, bottom_top + table.bottom_h + i, row.clone()));
+            cells.push(Cell::new(1, bottom_top + i, row.clone()));
         }
         cells.push(Cell::new(
             1,
             h - 1,
             "⏎ next hand · q end the match".dim().to_string(),
         ));
-        cells.extend(self.feed_cells(table.top_h, bottom_top.saturating_sub(1)));
-        for row in table.top_h..bottom_top {
-            cells.push(Cell::new(0, row, "│"));
-            cells.push(Cell::new(w - 1, row, "│"));
-        }
         self.draw(&cells);
     }
 
@@ -1665,9 +1928,11 @@ impl Repl {
             let setup = self.match_.next_setup(wall);
             let (mut engine, deal) = Engine::begin_hand(setup)
                 .unwrap_or_else(|e| panic!("the match's setup must always be valid: {e}"));
-            // A fresh hand: the previous drawn-tile baseline is gone.
+            // A fresh hand: the previous drawn-tile baseline and the
+            // previous hand's last discard are gone.
             self.prev_hand.clear();
             self.last_drawn = None;
+            self.last_discard = None;
 
             for event in &deal {
                 if let EventKind::FlowerExposed { by, flower } = &event.kind {
