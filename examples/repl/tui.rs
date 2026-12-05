@@ -1,9 +1,13 @@
 //! Stage 2d of the REPL's TUI effort: the alternate-screen terminal
-//! UI as a *table* — the three opponents laid out relative to you
-//! (the opposite seat across the top, the left-hand seat on the
-//! left, the right-hand seat on the right), you at the bottom, with
-//! the event feed in the middle of the table. Every seat — including
-//! yours — shows its score, river, and exposed melds.
+//! UI as a *table* — a bordered rectangle with the three opponents
+//! laid out relative to you (the opposite seat across the top, the
+//! left-hand seat on the left, the right-hand seat on the right),
+//! you across the bottom, and the event feed in the middle of the
+//! table. Every seat — including yours — shows its score, river, and
+//! exposed melds. Under the box scheme (the default) each river is a
+//! wall of small bordered tiles (`╭4p╮` / `╰──╯`); the two side
+//! rivers grow toward the middle and meet there, so the table reads
+//! like a physical mahjong table.
 //!
 //! The layout is *positioned*, not streamed: line wrap is disabled,
 //! and every element is drawn at an absolute (col, row) computed from
@@ -14,23 +18,24 @@
 //! neighbour.
 //!
 //! ```text
-//!        hand 1 · round East · dealer East · wall 77 live / 10 dead
-//!
-//!                      west · 0 pts
-//!                        8s  E
-//!
-//!  south · 0 pts                          north · 0 pts
-//!    5m 7d 3s                                4p
-//!
-//!              South: discards 8s
-//!              you: discards 5m
-//!
-//!                you (east) · 0 pts
-//!                      5m 7d 3s
+//! ┌──────────────────────────────────────────────────────────────┐
+//! │          hand 1 · round East · dealer East · wall 77 live     │
+//! │                      west · 0 pts                            │
+//! │                    ╭8s╮╭ E╮                                 │
+//! │                    ╰──╯╰──╯                                 │
+//! │  south · 0 pts                                 north · 0 pts │
+//! │  ╭5m╮╭7d╮╭3s╮                                      ╭4p╮     │
+//! │  ╰──╯╰──╯╰──╯                                      ╰──╯     │
+//! │                  South: discards 8s                        │
+//! │                  you: discards 5m                          │
+//! │                you (east) · 0 pts                          │
+//! │                    ╭5m╮╭7d╮╭3s╮                           │
+//! │                    ╰──╯╰──╯╰──╯                           │
+//! └──────────────────────────────────────────────────────────────┘
 //!   it's your turn — the deal (14 tiles) · discard one of your 14 tiles
-//!                 ┌──┐┌──┐┌──┐┌──┐┌──┐┌──┐ ... ┌──┐
-//!                 │5m││7d││7d││9d││1s││6s│ ... │E │
-//!                 └──┘└──┘└──┘└──┘└──┘└──┘ ... └──┘
+//!                 ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ... ┌──┐
+//!                 │5m│ │7d│ │7d│ │9d│ │1s│ │6s│ ... │E │
+//!                 └──┘ └──┘ └──┘ └──┘ └──┘ └──┘ ... └──┘
 //!                     ^
 //!   ←/→ choose · ⏎ play · type a command · h help · q quit
 //! ```
@@ -621,6 +626,7 @@ fn styled_wrap(
 
 /// One positioned element of a frame: styled text at an absolute
 /// (col, row) on the alternate screen.
+#[derive(Clone)]
 struct Cell {
     col: usize,
     row: usize,
@@ -639,6 +645,19 @@ impl Cell {
 
 /// A cell centered horizontally on `row` (the margin is even on both
 /// sides).
+/// The table's geometry, computed from the public observation: the
+/// top part (top border, header, the opposite seat, the two side
+/// seats — absolute rows `0..top_h-1`, so the feed zone starts at
+/// row `top_h`) and the bottom part (your seat and the bottom
+/// border — rows relative to its own top, to be bottom-anchored
+/// directly above the action area).
+struct Table {
+    top: Vec<Cell>,
+    top_h: usize,
+    bottom: Vec<Cell>,
+    bottom_h: usize,
+}
+
 fn cell_centered(row: usize, text: String, w: usize) -> Cell {
     Cell::new(w.saturating_sub(tiles::cells(&text)) / 2, row, text)
 }
@@ -775,35 +794,40 @@ impl Repl {
         label
     }
 
-    /// The table, top-anchored: the header (row 0), then the three
-    /// *opponents* relative to the viewer — the opposite seat across
-    /// the top, the left-hand seat on the left, the right-hand seat
-    /// on the right — each with its score, river, and melds — and the
-    /// free row the feed zone starts at. The viewer's own seat (its
-    /// river and melds) belongs to the frame's bottom block, so every
-    /// seat is shown exactly once, no matter which seat the viewer
-    /// holds. Everything below the feed zone belongs to that bottom
-    /// block (the feed fills the middle).
-    fn table_top(&self, engine: &Engine) -> (Vec<Cell>, usize) {
+    /// A seat's discard river as display rows: under the box scheme,
+    /// rows of 2-row bordered chips (each chip row takes two display
+    /// rows, the chips touching); under the other schemes, the
+    /// space-joined tiles wrapped to the width.
+    fn river_rows(&self, ids: &[TileId], wrap: usize) -> Vec<String> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        if self.glyphs == Scheme::Box {
+            let mut out = Vec::new();
+            for (top, bot) in tiles::river_chip_rows(ids, wrap) {
+                out.push(top);
+                out.push(bot);
+            }
+            out
+        } else {
+            tiles::wrap_cells(&self.river_str(ids), wrap, 0)
+        }
+    }
+
+    /// The table: a bordered rectangle with the header inside, the
+    /// three *opponents* relative to the viewer — the opposite seat
+    /// across the top, the left-hand seat on the left, the right-hand
+    /// seat on the right — each with its score, its river as bordered
+    /// chips, and its melds; and your seat across the bottom (label,
+    /// river, melds) with the bottom border. The viewer is always at
+    /// the bottom, so every seat is shown exactly once, no matter
+    /// which seat the viewer holds. The feed fills the middle, and
+    /// the action area sits below the bottom border.
+    fn table(&self, engine: &Engine) -> Table {
         let obs = engine.observe(self.viewer());
         let w = self.term_w;
-        let mut cells = Vec::new();
-        let mut r = 0usize;
-
-        // The header wraps (centered) on narrow windows.
-        let header = format!(
-            "hand {} · round {:?} · dealer {:?} · wall {} live / {} dead",
-            self.hand_no,
-            obs.round_wind,
-            obs.dealer,
-            obs.wall.live_remaining,
-            obs.wall.dead_remaining
-        );
-        for line in tiles::wrap_cells(&header, w.saturating_sub(4), 0) {
-            cells.push(cell_centered(r, line.bold().to_string(), w));
-            r += 1;
-        }
-        r += 1; // the gap under the header
+        let wrap = w.saturating_sub(4);
+        let half = wrap / 2;
 
         // The table is relative to the viewer: the viewer is always
         // at the bottom, so the three columns are the opponents —
@@ -815,83 +839,166 @@ impl Repl {
         let opposite = Seat::from_index((you.index() + 2) % 4).expect("a seat index is in 0..4");
         let left = Seat::from_index((you.index() + 1) % 4).expect("a seat index is in 0..4");
         let right = Seat::from_index((you.index() + 3) % 4).expect("a seat index is in 0..4");
-        let wrap = w.saturating_sub(4);
-        let half = wrap / 2;
+
+        let mut top = Vec::new();
+        let mut r = 0usize;
+
+        // The top border.
+        top.push(Cell::new(
+            0,
+            r,
+            format!("┌{}┐", "─".repeat(w.saturating_sub(2))),
+        ));
+        r += 1;
+
+        // The vertical borders run down every inner row (the content
+        // never touches the outer two columns).
+        let mut borders = Vec::new();
+
+        // The header (centered; wraps on narrow windows).
+        let header = format!(
+            "hand {} · round {:?} · dealer {:?} · wall {} live / {} dead",
+            self.hand_no,
+            obs.round_wind,
+            obs.dealer,
+            obs.wall.live_remaining,
+            obs.wall.dead_remaining
+        );
+        for line in tiles::wrap_cells(&header, wrap, 0) {
+            top.push(cell_centered(r, line.bold().to_string(), w));
+            r += 1;
+        }
 
         // The opposite seat (top, centered): label, river, melds.
-        cells.push(cell_centered(r, self.seat_label(&obs, opposite, false), w));
+        top.push(cell_centered(r, self.seat_label(&obs, opposite, false), w));
         r += 1;
-        let n_river = self.river_str(&obs.rivers[opposite.index()]);
-        if !n_river.is_empty() {
-            for line in tiles::wrap_cells(&n_river, wrap, 0) {
-                cells.push(cell_centered(r, line, w));
-                r += 1;
-            }
+        for row in self.river_rows(&obs.rivers[opposite.index()], wrap) {
+            top.push(cell_centered(r, row, w));
+            r += 1;
         }
         let n_melds = self.melds_str(&obs.melds, opposite);
         if !n_melds.is_empty() {
             for line in tiles::wrap_cells(&n_melds, wrap, 0) {
-                cells.push(cell_centered(r, line, w));
+                top.push(cell_centered(r, line, w));
                 r += 1;
             }
         }
-        r += 1; // the gap under the opposite seat
 
-        // The side seats (left and right on the same rows).
-        let w_label = self.seat_label(&obs, left, false);
-        let e_label = self.seat_label(&obs, right, false);
-        cells.push(Cell::new(2, r, w_label));
-        cells.push(cell_right(r, &e_label, w));
+        // The side seats (left and right on the same rows): labels,
+        // rivers, and melds on matching row pairs.
+        top.push(Cell::new(2, r, self.seat_label(&obs, left, false)));
+        top.push(cell_right(r, &self.seat_label(&obs, right, false), w));
         r += 1;
-        let w_river = self.river_str(&obs.rivers[left.index()]);
-        let e_river = self.river_str(&obs.rivers[right.index()]);
-        if !w_river.is_empty() || !e_river.is_empty() {
-            let w_lines: Vec<String> = if w_river.is_empty() {
-                Vec::new()
-            } else {
-                tiles::wrap_cells(&w_river, half, 0)
-            };
-            let e_lines: Vec<String> = if e_river.is_empty() {
-                Vec::new()
-            } else {
-                tiles::wrap_cells(&e_river, half, 0)
-            };
-            for i in 0..w_lines.len().max(e_lines.len()) {
-                if i < w_lines.len() {
-                    cells.push(Cell::new(2, r + i, w_lines[i].clone()));
+        if self.glyphs == Scheme::Box {
+            // Shared chip rows: the two rivers grow toward the middle
+            // and meet, so a long pair of rivers is two chip rows
+            // instead of three.
+            let shared = tiles::river_chip_rows_shared(
+                &obs.rivers[left.index()],
+                &obs.rivers[right.index()],
+                w.saturating_sub(4),
+            );
+            for (i, ((l_top, l_bot), (r_top, r_bot))) in shared.iter().enumerate() {
+                let row = r + 2 * i;
+                if !l_top.is_empty() {
+                    top.push(Cell::new(2, row, l_top.clone()));
+                    top.push(Cell::new(2, row + 1, l_bot.clone()));
                 }
-                if i < e_lines.len() {
-                    cells.push(cell_right(r + i, &e_lines[i], w));
-                }
-            }
-            r += w_lines.len().max(e_lines.len());
-        }
-        let w_melds = self.melds_str(&obs.melds, left);
-        let e_melds = self.melds_str(&obs.melds, right);
-        if !w_melds.is_empty() || !e_melds.is_empty() {
-            let w_lines: Vec<String> = if w_melds.is_empty() {
-                Vec::new()
-            } else {
-                tiles::wrap_cells(&w_melds, half, 0)
-            };
-            let e_lines: Vec<String> = if e_melds.is_empty() {
-                Vec::new()
-            } else {
-                tiles::wrap_cells(&e_melds, half, 0)
-            };
-            for i in 0..w_lines.len().max(e_lines.len()) {
-                if i < w_lines.len() {
-                    cells.push(Cell::new(2, r + i, w_lines[i].clone()));
-                }
-                if i < e_lines.len() {
-                    cells.push(cell_right(r + i, &e_lines[i], w));
+                if !r_top.is_empty() {
+                    top.push(cell_right(row, r_top, w));
+                    top.push(cell_right(row + 1, r_bot, w));
                 }
             }
-            r += w_lines.len().max(e_lines.len());
+            r += 2 * shared.len();
+        } else {
+            // Plain-text rivers under the other schemes, each in half
+            // the width.
+            let l_river = self.river_rows(&obs.rivers[left.index()], half);
+            let r_river = self.river_rows(&obs.rivers[right.index()], half);
+            for i in 0..l_river.len().max(r_river.len()) {
+                if i < l_river.len() {
+                    top.push(Cell::new(2, r + i, l_river[i].clone()));
+                }
+                if i < r_river.len() {
+                    top.push(cell_right(r + i, &r_river[i], w));
+                }
+            }
+            r += l_river.len().max(r_river.len());
         }
-        r += 1; // the gap before the middle of the table
+        let l_melds = self.melds_str(&obs.melds, left);
+        let r_melds = self.melds_str(&obs.melds, right);
+        let l_lines: Vec<String> = if l_melds.is_empty() {
+            Vec::new()
+        } else {
+            tiles::wrap_cells(&l_melds, half, 0)
+        };
+        let r_lines: Vec<String> = if r_melds.is_empty() {
+            Vec::new()
+        } else {
+            tiles::wrap_cells(&r_melds, half, 0)
+        };
+        for i in 0..l_lines.len().max(r_lines.len()) {
+            if i < l_lines.len() {
+                top.push(Cell::new(2, r + i, l_lines[i].clone()));
+            }
+            if i < r_lines.len() {
+                top.push(cell_right(r + i, &r_lines[i], w));
+            }
+        }
+        r += l_lines.len().max(r_lines.len());
+        // Row `r` is where the feed zone starts.
+        for row in 1..r {
+            borders.push(Cell::new(0, row, "│"));
+            borders.push(Cell::new(w - 1, row, "│"));
+        }
 
-        (cells, r)
+        // The bottom part: your seat (label, river, melds) and the
+        // bottom border — rows relative to its own top.
+        let mut bottom = Vec::new();
+        let mut br = 0usize;
+        let mut you_label = self.seat_label(&obs, you, true);
+        if obs.dealer == you {
+            you_label.push_str(" · dealer");
+        }
+        bottom.push(cell_centered(br, you_label, w));
+        br += 1;
+        for row in self.river_rows(&obs.rivers[you.index()], wrap) {
+            bottom.push(cell_centered(br, row, w));
+            br += 1;
+        }
+        let y_melds = self.melds_str(&obs.melds, you);
+        if !y_melds.is_empty() {
+            for line in tiles::wrap_cells(&y_melds, wrap, 0) {
+                bottom.push(cell_centered(br, line, w));
+                br += 1;
+            }
+        }
+        // The bottom part's inner rows (all but the bottom border)
+        // get the vertical borders too.
+        for row in 0..br {
+            borders.push(Cell::new(0, row, "│"));
+            borders.push(Cell::new(w - 1, row, "│"));
+        }
+        bottom.push(Cell::new(
+            0,
+            br,
+            format!("└{}┘", "─".repeat(w.saturating_sub(2))),
+        ));
+        br += 1;
+
+        // Attach the vertical borders: the top part holds the borders
+        // for its inner rows (1..=top_h-1), the bottom part holds the
+        // rest (its rows 0..=bottom_h-2).
+        let (tb, rest) = borders.split_at((r - 1) * 2);
+        top.extend(tb.iter().cloned());
+        bottom.extend(rest.iter().cloned());
+
+        Table {
+            top,
+            top_h: r,
+            bottom,
+            bottom_h: br,
+        }
     }
 
     /// The recent feed lines, centered in the row region
@@ -922,11 +1029,12 @@ impl Repl {
             .collect()
     }
 
-    /// The human's prompt frame: the table (top-anchored — the three
-    /// opponents relative to you), the feed (the middle), and the
-    /// bottom-anchored action area: the "you" label, your river, a
-    /// flashed error, the note, the hand (claims phase only — on your
-    /// turn the selector *is* the hand), your melds, the selector, and
+    /// The human's prompt frame: the table (a bordered rectangle —
+    /// the three opponents relative to you across the top, left, and
+    /// right; your seat across the bottom, with your river and
+    /// melds), the feed (the middle), and the bottom-anchored action
+    /// area: a flashed error, the note, the hand (claims phase only —
+    /// on your turn the selector *is* the hand), the selector, and
     /// the key help.
     fn draw_select_frame(
         &self,
@@ -939,10 +1047,9 @@ impl Repl {
     ) {
         let w = self.term_w;
         let h = self.term_h;
-        let (table, feed_top) = self.table_top(engine);
-        let obs = engine.observe(self.viewer());
+        let table = self.table(engine);
 
-        // Measure the bottom stack (top to bottom) before placing it.
+        // Measure the action area (below the table) before placing it.
         let wrap = w.saturating_sub(4);
         let (sel_rows, caret) = sel.layout(wrap);
         let note_wrap = tiles::wrap_cells(note, wrap, 0);
@@ -952,47 +1059,27 @@ impl Repl {
         } else {
             self.hand_rows(engine, wrap)
         };
-        let yours: Vec<&MeldView> = obs.melds.iter().filter(|m| m.by == self.viewer()).collect();
-        // Your own river (centered, at most two wrapped lines) — the
-        // three columns above are always the opponents, so your
-        // river lives here, no matter which seat you hold.
-        let my_river_lines: Vec<String> = if self
-            .river_str(&obs.rivers[self.viewer().index()])
-            .is_empty()
-        {
-            Vec::new()
-        } else {
-            tiles::wrap_cells(&self.river_str(&obs.rivers[self.viewer().index()]), wrap, 0)
-        };
-        let my_river_rows = my_river_lines.len().min(2);
-        let bottom_h = 1 // the "you" label
-            + my_river_rows
-            + usize::from(error.is_some())
+        let action_h = usize::from(error.is_some())
             + note_rows
             + hand_rows.len()
-            + usize::from(!yours.is_empty())
             + sel_rows.len()
             + usize::from(caret.is_some())
             + 1; // the status row
-        if w < MIN_W || feed_top + 1 + bottom_h > h {
+        let bottom_total = table.bottom_h + action_h;
+        if w < MIN_W || table.top_h + bottom_total > h {
             self.draw_notice();
             return;
         }
 
-        let bottom_top = h - 1 - bottom_h;
-        let mut cells = table;
-        let mut r = bottom_top;
-        // The "you" label, with the dealer marker when you deal.
-        let mut you_label = self.seat_label(&obs, self.viewer(), true);
-        if obs.dealer == self.viewer() {
-            you_label.push_str(" · dealer");
+        let mut cells = table.top;
+        // The bottom block (the table's bottom part + the action area,
+        // status row included) ends at row h-1.
+        let bottom_top = h - bottom_total;
+        for c in &table.bottom {
+            cells.push(Cell::new(c.col, bottom_top + c.row, c.text.clone()));
         }
-        cells.push(cell_centered(r, you_label, w));
-        r += 1;
-        for line in my_river_lines.iter().take(2) {
-            cells.push(cell_centered(r, line.clone(), w));
-            r += 1;
-        }
+        // The action area.
+        let mut r = bottom_top + table.bottom_h;
         if let Some(err) = error {
             cells.push(Cell::new(2, r, err.as_str().red().to_string()));
             r += 1;
@@ -1012,15 +1099,6 @@ impl Repl {
                 cells.push(Cell::new(2, r, hrow.clone().dim().to_string()));
                 r += 1;
             }
-        }
-        if !yours.is_empty() {
-            let melds = yours
-                .iter()
-                .map(|m| tiles::meld_str(m, self.glyphs))
-                .collect::<Vec<_>>()
-                .join("  ");
-            cells.push(Cell::new(2, r, melds));
-            r += 1;
         }
         // The selector block, centered. The caret occupies its own
         // row, inserted directly beneath the row holding the
@@ -1054,8 +1132,13 @@ impl Repl {
                 + "   ⏎ submit · esc clear".dim().to_string().as_str()
         };
         cells.push(Cell::new(1, h - 1, status));
-        // The feed fills the middle of the table.
-        cells.extend(self.feed_cells(feed_top, bottom_top.saturating_sub(1)));
+        // The feed fills the middle of the table; the vertical
+        // borders run through that zone too.
+        cells.extend(self.feed_cells(table.top_h, bottom_top.saturating_sub(1)));
+        for row in table.top_h..bottom_top {
+            cells.push(Cell::new(0, row, "│"));
+            cells.push(Cell::new(w - 1, row, "│"));
+        }
         self.draw(&cells);
     }
 
@@ -1106,29 +1189,37 @@ impl Repl {
         }
     }
 
-    /// The terminal frame: the table (top-anchored), the feed, the
-    /// reveal (bottom-anchored), and the next-hand prompt.
+    /// The terminal frame: the table (the bordered rectangle with
+    /// your seat across the bottom), the feed (the middle), and the
+    /// bottom-anchored reveal + next-hand prompt.
     fn draw_terminal_frame(&self, engine: &Engine, outcome: &Outcome) {
         let w = self.term_w;
         let h = self.term_h;
-        let (table, feed_top) = self.table_top(engine);
+        let table = self.table(engine);
         let reveal = self.terminal_lines(engine, outcome);
-        let bottom_h = reveal.len() + 1;
-        if w < MIN_W || feed_top + 1 + bottom_h > h {
+        let bottom_total = table.bottom_h + reveal.len() + 1;
+        if w < MIN_W || table.top_h + bottom_total > h {
             self.draw_notice();
             return;
         }
-        let bottom_top = h - 1 - bottom_h;
-        let mut cells = table;
+        let bottom_top = h - bottom_total;
+        let mut cells = table.top;
+        for c in &table.bottom {
+            cells.push(Cell::new(c.col, bottom_top + c.row, c.text.clone()));
+        }
         for (i, row) in reveal.iter().enumerate() {
-            cells.push(Cell::new(1, bottom_top + i, row.clone()));
+            cells.push(Cell::new(1, bottom_top + table.bottom_h + i, row.clone()));
         }
         cells.push(Cell::new(
             1,
             h - 1,
             "⏎ next hand · q end the match".dim().to_string(),
         ));
-        cells.extend(self.feed_cells(feed_top, bottom_top.saturating_sub(1)));
+        cells.extend(self.feed_cells(table.top_h, bottom_top.saturating_sub(1)));
+        for row in table.top_h..bottom_top {
+            cells.push(Cell::new(0, row, "│"));
+            cells.push(Cell::new(w - 1, row, "│"));
+        }
         self.draw(&cells);
     }
 
@@ -1621,7 +1712,6 @@ impl Repl {
         loop {
             let w = self.term_w;
             let h = self.term_h;
-            let top = h.saturating_sub(11) / 2;
             let rule = self.rule_line().cyan().to_string();
             let paras = vec![
                 format!(
@@ -1641,7 +1731,19 @@ impl Repl {
                     .to_string(),
                 "⏎ start · q quit".dim().to_string(),
             ];
-            let paras_cells = paragraph_cells(top + 4, w, &paras);
+            // The block height depends on how the paragraphs wrap at
+            // this width, so measure the real cells before centering.
+            let paras_cells = paragraph_cells(0, w, &paras);
+            let block_h = 3 + 1 + paras_cells.last().map(|c| c.row + 1).unwrap_or(0);
+            if w < MIN_W || block_h > h {
+                self.draw_notice();
+                match self.wait_key() {
+                    Some(Key::Q) | Some(Key::Esc) | None => return false,
+                    Some(_) => {}
+                }
+                continue;
+            }
+            let top = (h - block_h) / 2;
             let mut cells = vec![
                 Cell::new(1, top, rule.clone()),
                 cell_centered(
@@ -1653,7 +1755,10 @@ impl Repl {
                 ),
                 Cell::new(1, top + 2, rule),
             ];
-            cells.extend(paras_cells);
+            // Shift the paragraph cells down to the block.
+            for c in paras_cells {
+                cells.push(Cell::new(c.col, c.row + top + 4, c.text));
+            }
             self.draw(&cells);
             match self.wait_key() {
                 Some(Key::Enter) | Some(Key::Char('y')) | Some(Key::Char('Y')) => return true,
@@ -1746,8 +1851,13 @@ impl Repl {
 
         // A vertically centered block: rule, title, rule, paragraph.
         let paras_cells = paragraph_cells(0, w, &body);
-        let block_h = paras_cells.last().map(|c| c.row + 1).unwrap_or(0);
-        let top = h.saturating_sub(3 + block_h) / 2;
+        let block_h = 4 + paras_cells.last().map(|c| c.row + 1).unwrap_or(0);
+        if w < MIN_W || block_h > h {
+            self.draw_notice();
+            let _ = self.wait_key();
+            return;
+        }
+        let top = (h - block_h) / 2;
         let rule = self.rule_line().cyan().to_string();
         let mut cells = vec![
             Cell::new(1, top, rule.clone()),

@@ -205,6 +205,91 @@ pub fn box_tile(kind: TileKind, emphasis: Emphasis) -> Vec<String> {
 /// The width of one box tile (4 cells) — the hand's big-tile width.
 pub const BOX_TILE_W: usize = 4;
 
+/// One river tile: a 2-row × 4-cell bordered chip (`╭4p╮` / `╰──╯`) —
+/// the hand's 3-row box tile shrunk by a row so a whole river stays
+/// compact. The border is dim; the code keeps its suit color.
+pub fn river_chip(kind: TileKind) -> [String; 2] {
+    let c = code(kind);
+    let inner = if c.len() == 1 { format!(" {c}") } else { c };
+    [
+        format!("{}{}{}", "╭".dim(), colorize(kind, inner), "╮".dim()),
+        format!("{}{}{}", "╰".dim(), "──".dim(), "╯".dim()),
+    ]
+}
+
+/// A river as rows of bordered chips: the chips touch (no joining
+/// space — a solid wall of tiles), at most `wrap` display cells per
+/// row (a chip is 4 cells wide). Each chip row yields a pair of
+/// display rows (top row, bottom row).
+pub fn river_chip_rows(ids: &[TileId], wrap: usize) -> Vec<(String, String)> {
+    let per = (wrap / 4).max(1);
+    ids.chunks(per)
+        .map(|chunk| {
+            let (mut top, mut bot) = (String::new(), String::new());
+            for id in chunk {
+                let chip = river_chip(id.kind());
+                top.push_str(&chip[0]);
+                bot.push_str(&chip[1]);
+            }
+            (top, bot)
+        })
+        .collect()
+}
+
+/// Pack two rivers into *shared* chip rows: the left river grows from
+/// the left edge, the right river from the right edge, and the two
+/// meet in the middle — like the two side seats on a physical table.
+/// Each chip row holds at most `wrap / 4` chips in total, so a long
+/// pair of rivers is always as short as or shorter than packing each
+/// river in half the width.
+///
+/// Each entry is one chip row: the left part (top, bottom display
+/// rows) and the right part (top, bottom display rows). Both parts
+/// are in river order; either may be empty for a row.
+pub fn river_chip_rows_shared(
+    left: &[TileId],
+    right: &[TileId],
+    wrap: usize,
+) -> Vec<((String, String), (String, String))> {
+    let per = (wrap / 4).max(1);
+    let lt: Vec<String> = left
+        .iter()
+        .map(|id| river_chip(id.kind())[0].clone())
+        .collect();
+    let lb: Vec<String> = left
+        .iter()
+        .map(|id| river_chip(id.kind())[1].clone())
+        .collect();
+    let rt: Vec<String> = right
+        .iter()
+        .map(|id| river_chip(id.kind())[0].clone())
+        .collect();
+    let rb: Vec<String> = right
+        .iter()
+        .map(|id| river_chip(id.kind())[1].clone())
+        .collect();
+    let total = lt.len() + rt.len();
+    let rows = total.div_ceil(per);
+    let mut out = Vec::new();
+    for i in 0..rows {
+        let lo = i * per;
+        let hi = (lo + per).min(total);
+        // Slot order is the left chips first, then the right chips, so
+        // every row's left chips sit before its right chips and both
+        // rivers keep their discard order.
+        let l_from = lo.min(lt.len());
+        let l_to = hi.min(lt.len());
+        let r_from = lo.saturating_sub(lt.len());
+        let r_to = hi.saturating_sub(lt.len()).min(rt.len());
+        let l_top: String = lt[l_from..l_to].join("");
+        let l_bot: String = lb[l_from..l_to].join("");
+        let r_top: String = rt[r_from..r_to].join("");
+        let r_bot: String = rb[r_from..r_to].join("");
+        out.push(((l_top, l_bot), (r_top, r_bot)));
+    }
+    out
+}
+
 /// A run of tile IDs, space-joined under the scheme.
 pub fn tiles(ids: &[TileId], scheme: Scheme) -> String {
     ids.iter()
@@ -645,5 +730,51 @@ mod tests {
         assert!(lines[1].starts_with("  x"));
         let total: usize = lines.iter().map(|l| l.chars().count() - 2).sum();
         assert_eq!(total, 50);
+    }
+
+    #[test]
+    fn river_chip_rows_shared_meet_in_the_middle() {
+        let ids = TileId::all();
+        // 11 + 19 chips with room for 9 per row: 30 slots in 4 rows;
+        // the second row starts after the left river is exhausted.
+        let left = &ids[0..11];
+        let right = &ids[40..59];
+        let rows = river_chip_rows_shared(left, right, 36);
+        let per = 36 / 4;
+        assert_eq!(rows.len(), (11usize + 19).div_ceil(per));
+        let mut l_seen = 0usize;
+        let mut r_seen = 0usize;
+        for ((l_top, l_bot), (r_top, r_bot)) in &rows {
+            let l_n = cells(l_top) / 4;
+            let r_n = cells(r_top) / 4;
+            assert!(l_n + r_n <= per, "row exceeds capacity");
+            assert_eq!(cells(l_bot) / 4, l_n);
+            assert_eq!(cells(r_bot) / 4, r_n);
+            // both parts keep river order: the left part is the next
+            // `l_n` left chips, the right part the next `r_n` right chips
+            for i in 0..l_n {
+                assert!(l_top.contains(code(left[l_seen + i].kind()).as_str()));
+            }
+            l_seen += l_n;
+            r_seen += r_n;
+        }
+        assert_eq!(l_seen, 11);
+        assert_eq!(r_seen, 19);
+        // every chip row is exactly 4 cells per chip, tops and bots aligned
+        for ((l_top, l_bot), (r_top, r_bot)) in &rows {
+            assert_eq!(cells(l_top), cells(l_bot));
+            assert_eq!(cells(r_top), cells(r_bot));
+        }
+    }
+
+    #[test]
+    fn river_chip_rows_shared_handles_empty_sides() {
+        let ids = TileId::all();
+        // an empty left river leaves the right river the full width
+        let rows = river_chip_rows_shared(&ids[0..0], &ids[0..7], 28);
+        assert_eq!(rows.len(), 1);
+        let ((l_top, _), (r_top, _)) = &rows[0];
+        assert!(l_top.is_empty());
+        assert_eq!(cells(r_top) / 4, 7);
     }
 }
