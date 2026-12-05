@@ -24,12 +24,16 @@
 //!
 //! The layout is *positioned*, not streamed: line wrap is disabled,
 //! and every element is drawn at an absolute (col, row) computed from
-//! the current window size (the table bottom-anchored above the
-//! action area, the feed filling the spare middle rows). A resize
-//! re-measures the window and the next redraw re-lays out every
-//! element at its new position — nothing can reflow and shift a
-//! neighbour. When neither tier fits, the frame shows the resize
-//! notice with the size the table needs.
+//! the current window size. The table's box always spans the *full
+//! terminal height* (top border on row 0, bottom border on the last
+//! row) so the frame never changes shape as the rivers grow; the
+//! content is top-anchored inside it, the feed fills the spare middle
+//! rows, and the action area sits inside the box directly above the
+//! bottom border. A resize re-measures the window and the next
+//! redraw re-lays out every element at its new position — nothing
+//! can reflow and shift a neighbour. When the content cannot fit
+//! above the action area, the frame shows the resize notice with the
+//! size the table needs.
 //!
 //! ```text
 //! ┌──────────────────────────────────────────────────────────────┐
@@ -45,16 +49,13 @@
 //!  │7d│              ▯▯▯▯▯▯▯▯▯                                    │
 //!  └──┘                                                        │
 //!                    you (east) · 0 pts                         │
-//!                       ┌──┐ ┌──┐ ┌──┐                         │
-//!                       │5m│ │7d│ │3s│                         │
-//!                       └──┘ └──┘ └──┘                         │
+//!  it's your turn — the deal (14 tiles) · discard one of your 14│
+//!                 ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ... ┌──┐      │
+//!                 │5m│ │7d│ │7d│ │9d│ │1s│ │6s│ ... │E │      │
+//!                 └──┘ └──┘ └──┘ └──┘ └──┘ └──┘ ... └──┘      │
+//!                     ^                                         │
+//!   ←/→ choose · ⏎ play · type a command · h help · q quit     │
 //! └──────────────────────────────────────────────────────────────┘
-//!   it's your turn — the deal (14 tiles) · discard one of your 14 tiles
-//!                 ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ... ┌──┐
-//!                 │5m│ │7d│ │7d│ │9d│ │1s│ │6s│ ... │E │
-//!                 └──┘ └──┘ └──┘ └──┘ └──┘ └──┘ ... └──┘
-//!                     ^
-//!   ←/→ choose · ⏎ play · type a command · h help · q quit
 //! ```
 //!
 //! The underbracketed row is the interactive selector:
@@ -1278,27 +1279,33 @@ impl Repl {
         for (i, row) in m_r.iter().enumerate() {
             cells.push(cell_right(1 + label_r.len() + r_wall.len() + i, row, w));
         }
-        // The vertical borders through every inner row, and the
-        // bottom border.
-        for row in 1..=interior_h {
+        // The table's box always spans the full terminal height: the
+        // vertical borders run through every row below the header
+        // (the action area sits inside them, placed by the frame
+        // renderers), and the bottom border is the last row. The
+        // content is top-anchored; the spare rows between it and the
+        // action area are the frame's to fill.
+        for row in 1..=h.saturating_sub(2) {
             cells.push(Cell::new(0, row, "│"));
             cells.push(Cell::new(w - 1, row, "│"));
         }
         cells.push(Cell::new(
             0,
-            1 + interior_h,
+            h - 1,
             format!("└{}┘", "─".repeat(w.saturating_sub(2))),
         ));
-        Ok((cells, interior_h + 2))
+        Ok((cells, h))
     }
 
     /// The human's prompt frame: the card table (the three
     /// opponents relative to you — opposite across the top, the side
     /// seats' rivers as vertical tile walls — your seat across the
     /// bottom; the last discard and the shrinking wall square in the
-    /// middle), and the bottom-anchored action area: a flashed
-    /// error, the note, the hand (claims phase only — on your turn
-    /// the selector *is* the hand), the selector, and the key help.
+    /// middle), its box spanning the full terminal height, and the
+    /// action area drawn inside the box above the bottom border: a
+    /// flashed error, the note, the hand (claims phase only — on
+    /// your turn the selector *is* the hand), the selector, and the
+    /// key help.
     fn draw_select_frame(
         &self,
         engine: &Engine,
@@ -1327,26 +1334,21 @@ impl Repl {
             + sel_rows.len()
             + usize::from(caret.is_some())
             + 1; // the status row
-        let (mut cells, th) = match self.card_table(engine, action_h) {
+        let (mut cells, _) = match self.card_table(engine, action_h) {
             Ok(t) => t,
             Err((rw, rh)) => {
                 self.draw_notice_req(rw, rh);
                 return;
             }
         };
-        if w < MIN_W || th + action_h > h {
+        if w < MIN_W {
             self.draw_notice();
             return;
         }
-        // The table is bottom-anchored: its bottom border sits
-        // directly above the action area, which ends at row h-1.
-        let bottom_top = h - action_h;
-        let table_top = bottom_top - th;
-        cells = cells
-            .into_iter()
-            .map(|c| Cell::new(c.col, table_top + c.row, c.text.clone()))
-            .collect();
-        let mut r = bottom_top;
+        // The table's box spans the full terminal height; the action
+        // area is drawn inside it, directly above the bottom border.
+        let action_top = h.saturating_sub(1 + action_h);
+        let mut r = action_top;
         if let Some(err) = error {
             cells.push(Cell::new(2, r, err.as_str().red().to_string()));
             r += 1;
@@ -1398,7 +1400,7 @@ impl Repl {
             format!("> {}", buffer).bold().to_string()
                 + "   ⏎ submit · esc clear".dim().to_string().as_str()
         };
-        cells.push(Cell::new(1, h - 1, status));
+        cells.push(Cell::new(1, h - 2, status));
         self.draw(&cells);
     }
 
@@ -1457,30 +1459,26 @@ impl Repl {
         let h = self.term_h;
         let reveal = self.terminal_lines(engine, outcome);
         let action_h = reveal.len() + 1; // the status row
-        let (mut cells, th) = match self.card_table(engine, action_h) {
+        let (mut cells, _) = match self.card_table(engine, action_h) {
             Ok(t) => t,
             Err((rw, rh)) => {
                 self.draw_notice_req(rw, rh);
                 return;
             }
         };
-        if w < MIN_W || th + action_h > h {
+        if w < MIN_W {
             self.draw_notice();
             return;
         }
-        // The table is bottom-anchored, directly above the reveal.
-        let bottom_top = h - action_h;
-        let table_top = bottom_top - th;
-        cells = cells
-            .into_iter()
-            .map(|c| Cell::new(c.col, table_top + c.row, c.text.clone()))
-            .collect();
+        // The table's box spans the full terminal height; the reveal
+        // is drawn inside it, directly above the bottom border.
+        let reveal_top = h.saturating_sub(1 + action_h);
         for (i, row) in reveal.iter().enumerate() {
-            cells.push(Cell::new(1, bottom_top + i, row.clone()));
+            cells.push(Cell::new(1, reveal_top + i, row.clone()));
         }
         cells.push(Cell::new(
             1,
-            h - 1,
+            h - 2,
             "⏎ next hand · q end the match".dim().to_string(),
         ));
         self.draw(&cells);

@@ -2325,3 +2325,36 @@ wall as a square of tile marks that loses one mark per draw.
   checksum `0x000000000002b7bc` unchanged, plain repl hint + exit
   2, `--auto --seed 7` full 16-hand match.
 - No src/, wire, serde, event, or engine behavior changes.
+
+## 2026-12-04 — Fixed-height board box (full terminal height)
+
+The user noted the board's height changed between frames as the
+vertical side rivers grew, and asked for a fixed display height.
+
+- The table's box now always spans the *full terminal height*:
+  top border on row 0, vertical borders through every inner row,
+  bottom border on the last row. The frame's shape no longer changes
+  as the rivers grow.
+- `card_table_pass` returns `Ok((cells, h))` (the box is always the
+  full window); the content is top-anchored inside it and the fit
+  check is unchanged (content must fit above the action area:
+  `interior_h ≤ h - 2 - action_h`, otherwise the required-size
+  notice).
+- The action area (error/note/hand/selector/caret/status in the
+  select frame; reveal + next-hand hint in the terminal frame) is
+  drawn *inside* the box, directly above the bottom border: action
+  rows at `h-1-action_h .. h-2`, status at `h-2`, bottom border at
+  `h-1`.
+- Docs: module docs + diagram updated (action rows now inside the
+  box); `draw_select_frame` doc updated.
+- Verified (pty virtual screen): 80×24 (seeds 1/42) full runs 0
+  overflows / 0 notices / 0 panics; 100×34 0/0/0; 60×20 0 overflows
+  (3 notices late game, needs 22 rows); english 80×24 0/0/0;
+  44×18 → notices only (no overflow); 44×24 deal fits; live resize
+  50×15 → 110×30 re-lays out at the full new height in the card
+  tier, 0 overflows.
+- Full bar green: fmt, clippy 0 (both feature modes), tests (7
+  groups + 17 example tests, `--release` 7), doc 0, demo, sim
+  checksum `0x000000000002b7bc` unchanged, plain repl hint + exit
+  2, `--auto --seed 7` full 16-hand match.
+- No src/, wire, serde, event, or engine behavior changes.
