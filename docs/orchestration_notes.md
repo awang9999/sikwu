@@ -2211,3 +2211,63 @@ The help frame and the module docs note the preselection.
   scheme. Full bar green: fmt, clippy 0 (both feature modes), tests
   (7 groups + 9 example tests, `--release` 7), doc 0, demo, sim
   checksum `0x000000000002b7bc` unchanged.
+
+## TUI — ASCII table with bordered rivers (2026-07-17)
+
+User request: "It's still difficult to visualize the table and the
+rivers. Is it possible to draw a table in ascii and represent the
+rivers of each player as tiles with borders as well?"
+
+Change (commit `3abdb3a`, client-side only):
+
+- The board is now a bordered table: a full rectangle (top/bottom
+  borders, vertical borders through every inner row including the
+  feed zone) with the header inside, the opposite seat across the
+  top, the side seats left/right, you across the bottom, and the
+  feed in the middle. Every seat shows label (score + flowers),
+  river, and melds.
+- Under the box scheme each river is a wall of small bordered chips
+  (`╭4p╮` / `╰──╯`, 2 display rows per chip row) — `river_chip` and
+  `river_chip_rows` in `tiles.rs`. The two side rivers grow toward
+  the middle and meet there (`river_chip_rows_shared`), which is two
+  rows shorter than half-width packing in the late game.
+- The table is split into a top part and a bottom part (the
+  `Table` struct) because the feed height is only known at
+  frame-layout time; the bottom part is bottom-anchored directly
+  above the action area or the terminal reveal.
+- The `Table` replaces the old `table_top`; both frame renderers
+  draw the feed between the parts and the vertical borders through
+  the feed zone.
+
+Fixes found by the pty virtual-screen harness:
+
+- Bottom-block placement was off by one: the block (now including
+  the status row) must start at `h - bottom_total` and end exactly
+  at the last terminal row; the old arithmetic overlapped the
+  table's bottom part on tight windows (visible as the side seat's
+  meld printed on the `you` label row).
+- The late game (12+ tiles per river) no longer overflows
+  80×24: two decorative gap rows were dropped from the table, and
+  the shared side-river packing saves two more rows when both side
+  rivers are long. A full long hand (seed 1, ~27 board frames, two
+  hands to the wall) now runs with zero resize notices.
+- Pre-existing: the welcome frame overflowed by one row at narrow
+  widths (fixed paragraph-height assumption) — it now measures the
+  real wrapped block, centers it, and falls back to the resize
+  notice; the closing frame gets the same exact-height fit check.
+
+Verification:
+
+- pty virtual screen, zero overflows and zero panics: 80×24 and
+  60×20 (short and full long-hand runs), 44×24, 44×18, 44×14
+  (resize notice only, as it should be), plus the english and
+  emoji schemes at 80×24/60×20. Claim frames, terminal frames, and
+  the mid-game shared-river layout all verified under the harness.
+- Two new unit tests for the chip packing, including the asymmetric
+  case where one river outlives a row (this caught the
+  out-of-range slice panic in `river_chip_rows_shared`).
+- Full bar green: fmt, clippy 0 (both feature modes), tests (7
+  groups + 11 example tests, `--release` 7), doc 0, demo, sim
+  checksum `0x000000000002b7bc` unchanged, plain repl hint + exit
+  2, `--auto --seed 7` full 16-hand match.
+- No src/, wire, serde, event, or engine behavior changes.
