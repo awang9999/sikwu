@@ -2358,3 +2358,89 @@ vertical side rivers grew, and asked for a fixed display height.
   checksum `0x000000000002b7bc` unchanged, plain repl hint + exit
   2, `--auto --seed 7` full 16-hand match.
 - No src/, wire, serde, event, or engine behavior changes.
+
+## 2026-12-05 — Fixed-band / stable-anchor card table (tiers sticky, zone degrades)
+
+The user asked for stable anchors: adding tiles to a river or a meld
+must not move other elements, the viewer's river must stay
+bottom-anchored as the opposite river grows, the wall block must stay
+centered, and melds must occupy fixed spots per seat.
+
+- **Banded geometry.** `card_table_pass` now computes a pure
+  `BandGeo` (iterative over a geometry-only `fit(hc)` check — never
+  recursive through another full pass) and pins every seat's content
+  to a fixed band of the content zone (rows `1..=hi`, `hi =
+  h - 2 - action_h`):
+  - opposite seat: river band rows `1..ro`, meld band rows
+    `1+ro..ro+mo` (worst-case 3 meld groups reserved);
+  - viewer: label row `hi-ro-mo`, river band below it, meld band
+    `hi-mo+1..hi`;
+  - side strips: walls from row 3 down to `hi-mo`, melds in the
+    viewer's meld band;
+  - middle zone: fixed rows `ro+mo+1..hi-ro-mo-1`; the wall block is
+    centered in its top part (a fixed `t` rows), the feed takes a
+    fixed bottom slice of the zone (at most 3 lines, and only when
+    the zone keeps 4+ rows for the wall block).
+  The opposite seat's label and the wall count moved into the top
+  border row (alongside the hand header), freeing two content rows —
+  this is what makes 80×24 fit.
+- **Sticky tier.** The card table tries four passes in preference
+  order — (card tier, wide strip), (card tier, narrow strip),
+  (compact tier, wide strip), (compact tier, narrow strip) — where
+  the strip's `wall_hold` (chips per side without overflow) is 18/20
+  or 10. The pass that rendered the previous board frame leads the
+  order (`Repl::sticky_pass`), so a window like 80×24 whose card
+  tier fits only the deal keeps the compact tier for the whole match
+  instead of flipping tiers every hand; a window resize clears the
+  stickiness so a new size re-picks the richest tier that fits.
+  When nothing fits, the smallest required height over all passes is
+  reported.
+- **Side overflow columns.** River chips beyond the strip's capacity
+  (up to `wall_hold` reserved, 21 absolute max) render in extra
+  column(s) beside the strip — the strip width, and therefore every
+  anchor, stays fixed. The fit check reserves the overflow width at
+  the zone's edges.
+- **Graceful zone degradation.** On the tightest windows the middle
+  zone degrades instead of failing the frame: the wall grid drops
+  out first (the count stays in the top border), then the
+  last-discard tile (the discard stays narrated in the feed). This
+  restored 60×20 to a fully playable window (previously: notices for
+  the whole game).
+- **Underflow fixes.** `hi < 1 + 2ro + 2mo` (band overlap) now
+  returns a fit failure instead of underflowing; `zone_rows` uses
+  saturating padding; the label-less zone (grid only, no discard
+  yet) starts at its first row.
+- **Known limits (documented in module docs):** the bottom band
+  moves one row when the action area's height changes between
+  phases (a claims frame is a row taller than a discard frame); a
+  side seat holding four exposed melds on a very tight window can
+  spill its fourth meld line onto the note row (the bands reserve
+  three — the worst case that still leaves the last-discard tile and
+  feed on 80×24).
+- **Toolchain bump (rust 1.100.1).** New lints forced small fixes:
+  six `needless_range_loop` in test-only code (`src/deal.rs`,
+  `src/engine.rs` — index loops rewritten as iterator loops, no
+  behavior change) and the new cargo `unused_dependencies` check
+  for the example-only `crossterm` optional (allowed via
+  `[lints.cargo]` in `Cargo.toml` with a comment; the dependency
+  stays feature-gated and the library still builds without it).
+- Verified (pty virtual screen, full 45-key runs): 80×24 (seeds
+  1/42), 100×34, 80×40, 60×20 (seeds 1/42), 44×24, english 80×24,
+  emoji 80×24 — all 43 board frames, 0 notices, 0 panics, 0
+  overflows; 44×18 → notices only (genuinely too small); live
+  resize 50×15 → 110×30 re-lays out at the card tier with 0
+  overflows. Anchor stability over 28 consecutive 80×24 frames:
+  side walls fixed at row 3, top/bottom borders and status row
+  fixed, wall block re-centered in a fixed zone as it loses one
+  mark per draw; the only movement is the documented one-row bottom
+  band shift on phase change. Sticky tier confirmed: one pass index
+  per window for the whole match (no flips across the 2-hand
+  seed-42 run).
+- Full bar green: fmt, clippy 0 (both feature modes, on 1.100.1),
+  tests (7 groups + 17 example tests, `--release` 7), doc 0, demo,
+  sim checksum `0x000000000002b7bc` unchanged, plain repl hint +
+  exit 2, `--auto --seed 7` full 16-hand match.
+- Client-side files only (`examples/repl/*`) plus the two
+  toolchain-forced test-code lint fixes in `src/` and the
+  `[lints.cargo]` allow in `Cargo.toml`; no wire, serde, event, or
+  engine behavior changes.
