@@ -3120,8 +3120,8 @@ mod tests {
         assert!(state.players[1..].iter().all(|p| p.flowers.is_empty()));
         // The passes restored the sizes: East 14, the others 13.
         assert_eq!(state.players[0].hand.len(), 14);
-        for seat in 1..4 {
-            assert_eq!(state.players[seat].hand.len(), 13);
+        for player in state.players.iter().skip(1) {
+            assert_eq!(player.hand.len(), 13);
         }
         // East's final replacement was the 1d from the dead zone.
         assert_eq!(
@@ -3201,8 +3201,8 @@ mod tests {
 
         // The passes restored the sizes: East 14, the others 13.
         assert_eq!(state.players[0].hand.len(), 14);
-        for seat in 1..4 {
-            assert_eq!(state.players[seat].hand.len(), 13);
+        for player in state.players.iter().skip(1) {
+            assert_eq!(player.hand.len(), 13);
         }
 
         // 53 head draws + 8 tail draws: head = 53, tail = 135, the
@@ -3480,8 +3480,8 @@ mod tests {
         let state = engine.state();
         // River: the canonical base ID of 5d (kind index 4 → base 16).
         assert_eq!(state.discards[0], vec![TileId(16)]);
-        for seat in 1..4 {
-            assert!(state.discards[seat].is_empty());
+        for river in state.discards.iter().skip(1) {
+            assert!(river.is_empty());
         }
         // East's hand is down to 13; South auto-drew the next head
         // tile (wall index 53 = 5s) and holds 14; the others wait on
@@ -3489,8 +3489,8 @@ mod tests {
         assert_eq!(state.players[0].hand.len(), 13);
         assert_eq!(state.players[1].hand.len(), 14);
         assert_eq!(state.players[1].hand.get(five_s), 1);
-        for seat in 2..4 {
-            assert_eq!(state.players[seat].hand.len(), 13);
+        for player in state.players.iter().skip(2) {
+            assert_eq!(player.hand.len(), 13);
         }
         // Phase: South in turn on the head draw, with the draw
         // recorded (FR-C8 keys off the source; T3.2.3 off the record).

@@ -33,3 +33,9 @@ default = ["serde"]
 serde = ["dep:serde"]
 # Enables the colored CJK tile rendering in `examples/repl`.
 repl-ui = ["dep:crossterm"]
+
+[lints.cargo]
+# The `crossterm` optional is consumed by `examples/repl` (a separate
+# crate), never by the library — allow the cargo
+# `unused_dependencies` check for this example-only dependency.
+unused_dependencies = "allow"

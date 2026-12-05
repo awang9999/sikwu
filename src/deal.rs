@@ -277,8 +277,8 @@ mod tests {
 
         // Dealer 14, the others 13.
         assert_eq!(result.hands[0].len(), 14);
-        for seat in 1..4 {
-            assert_eq!(result.hands[seat].len(), 13, "seat {seat} holds 13");
+        for (seat, hand) in result.hands.iter().enumerate().skip(1) {
+            assert_eq!(hand.len(), 13, "seat {seat} holds 13");
         }
 
         // No flower reached a hand: no passes at all.
@@ -446,8 +446,8 @@ mod tests {
 
         // Replacements restored the sizes: dealer 14, others 13.
         assert_eq!(result.hands[0].len(), 14);
-        for seat in 1..4 {
-            assert_eq!(result.hands[seat].len(), 13, "seat {seat} holds 13");
+        for (seat, hand) in result.hands.iter().enumerate().skip(1) {
+            assert_eq!(hand.len(), 13, "seat {seat} holds 13");
         }
 
         // Conservation: hands (53) + flowers (4) + wall (87) = 144.

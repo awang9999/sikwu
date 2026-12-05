@@ -218,6 +218,15 @@ pub(crate) struct Repl {
     /// sizes every frame to it; `--auto` line mode never reads it.
     pub(crate) term_w: usize,
     pub(crate) term_h: usize,
+    /// The card-table pass that rendered the previous board frame —
+    /// the sticky tier. It leads the pass order so the board's visual
+    /// style stays stable across hands and while the rivers grow (a
+    /// window that fits the card tier at the deal but not after the
+    /// first meld would otherwise flip tiers every hand). Cleared on
+    /// every window resize so the next frame re-picks the richest
+    /// tier that fits the new size. TUI-only; `--auto` never reads
+    /// it.
+    pub(crate) sticky_pass: Option<usize>,
 }
 
 impl Repl {
@@ -796,6 +805,7 @@ pub fn run() {
         last_error: None,
         term_w: 0,
         term_h: 0,
+        sticky_pass: None,
     };
 
     if auto {
