@@ -36,52 +36,56 @@ session reads it first. "Open questions" is the single register the human
 answers from.
 
 - Current task: TUI polish (example-only, `examples/repl/`; the
-  engine in `src/` is frozen) — the full-bleed outer border. User
-  request: the border goes all the way around the edge of the
-  terminal (touching all four sides), and every piece of player
-  state (e.g. "you are East · seed 42 · dealer stays on a draw:
-  no") sits fully INSIDE that border. Landed in `tui.rs` only:
-  * `Repl::outer_box()` — the shared frame border: top border on
-    row 0, bottom on the last row, side borders in columns 0 and
-    w-1. Every static frame (welcome, closing, both resize
-    notices via the shared `draw_notice_lines`, help, seat
-    choice) draws it first and places its content strictly inside
-    (rows 1..h-2); fit checks compare against the inner height
-    (h-2), and blocks drop lines from the bottom when the window
-    is too short rather than printing over a border.
-  * The card-table frame's top border carries ONLY the hand
-    header; the opposite seat's state (score, flowers) moved from
-    the border to row 1 inside the box, and the top bands shift
-    down one row (river/meld bands from row 2, side labels rows
-    2-3, side walls from row 4; the bottom band is untouched).
-  * `cell_centered` now keeps one column of clearance from the
-    border: a line wider than the inner width (w-2) is clipped
-    rather than printed over the border (fitted lines land exactly
-    as before — (inner-tw)/2+1 == (w-tw)/2).
-  * The river band reserves 18 discards in BOTH tiers (the compact
-    tier used 21): the label row costs one band row, and the 21
-    reservation (3 code rows at 60 columns) made the tight 60×20
-    error-flash frame (action_h=7) fail with a spurious resize
-    notice; at 18 the rare exhausted-game overflow spills into
-    the middle zone, matching the card tier's existing behavior.
-  * The welcome title is 41 cells so it fits the inner width of a
-    44-column window; the module-doc diagram was consolidated to
-    one (the previous session had left the old diagram in place
-    with a broken fence balance — fixed).
-  Verification: full bar green (build, 299+1+2+1+22+1 tests,
-  clippy 0, fmt, doc) with the `repl-ui` feature. Pty frames:
-  welcome/notice/help/seat-choice/closing all full-bleed with
-  every state line inside; board: header-only top border, west
-  label in row 1. Full matches (seed 42): 80×24, 100×34, 110×30,
-  120×40 → wall block on all 316 board frames, 0 overflows;
-  60×20 (including the error-flash frame) and 44×24 → graceful
-  degradation, 0 overflows; live resize 50×15 → 110×30 → 60×20 →
-  44×18 → 100×34 → all correct frames, 0 overflows; emoji +
-  english schemes: block on every board frame.
-  Known tight-window limit (pre-existing compact-tier constraint,
-  not a regression): at 44 columns a side river past 12 chips
-  overflows into the center on BOTH sides, and the wall block drops
-  out mid-game (the old wall grid collided the same way).
+  engine in `src/` is frozen) — the hand-result frame. User
+  request: after a hand ends (win / false win / draw), reveal
+  everyone's concealed hand on a dedicated frame and highlight
+  the winning hand in the center. Landed in `tui.rs` only:
+  * `Repl::draw_result_frame` — the new terminal-pause frame
+    (replaces the classic card-table terminal frame). Fits the
+    whole block (result line + all four seat blocks + transfers)
+    in h-3 rows; falls back to the classic frame when it does not
+    fit. `terminal_pause` now takes the `Outcome`.
+  * `Repl::result_cells` — the content: a colored outcome line
+    (red `★ X WINS — N faan (items) — P points`; yellow `✗ X
+    declared a FALSE WIN (no winning shape, or below the minimum
+    faan)`; dim `— draw — the wall ran out, no score change`),
+    then every seat's block (label + concealed hand + melds) —
+    non-winners first in seat order, the (false) winner(s) LAST so
+    the winning hand sits in the lower-middle of the frame — then
+    the transfers/penalty line. Two tiers, chosen by fit like the
+    card table: the rich tier renders the winner's hand as board
+    tiles (the highlighted centerpiece) and the others in compact
+    codes; the compact tier uses compact codes for everyone. A
+    `FalseWin` note reminds that the hand is replayed on the same
+    wall (FR-M4).
+  * Public/private boundary respected: winner hands + melds come
+    from the public terminal reveal (`obs.winner_hands`,
+    `RevealedHand`); non-winner hands from `engine.state()` — a
+    local-REPL convenience a networked client would never have.
+  * `Repl::seat_label` now takes the `Points` explicitly instead
+    of reading `obs.scores`: the card table passes the entering
+    scores (unchanged on-screen), the result frame passes the
+    post-hand scores (entering + the hand's transfers — the match
+    layer records them only after the pause, so the observation
+    still carries the entering values at pause time).
+  * The shared top-border builder `Repl::header_border` (previously
+    inlined in the card-table pass) serves both frames.
+  * Verified (pty virtual screen, full match, seed 12 — hand 1 a
+    nine-fan win by East, the rest draws): 100×34 → winner hand as
+    14 board tiles centered, 0 overflows, 17 result frames;
+    60×20 → compact tier (board tiles don't fit), 0 overflows;
+    44×24 → rich tier fits exactly (22/22 inner rows), post-hand
+    scores in the labels (winner +768, payers −256), 0 overflows.
+- Previous task (landed, commit efe28c3): the full-bleed outer
+  border — verified full bar green (build, tests, clippy 0 both
+  feature modes, fmt, doc); pty: all static frames full-bleed with
+  every state line inside, board frames with the header-only top
+  border; full matches (seed 42) at 80×24 / 100×34 / 110×30 /
+  120×40 / 60×20 / 44×24 + live resize chain, all 0 overflows;
+  emoji + english schemes on every board frame. Known tight-window
+  limit (pre-existing, not a regression): at 44 columns a side
+  river past 12 chips overflows into the center on BOTH sides and
+  the wall block drops out mid-game.
   PREVIOUS (landed as e6aa460): the wall indicator —
   `tiles::tile_back(scheme)` (box: blank 3-row box tile; glyph
   schemes: one dim `▯` row, U+25AF), the `ZoneVariant` ladder
@@ -2533,3 +2537,58 @@ border row.
   modes), fmt, doc 0.
 - Client-side files only (`examples/repl/tui.rs`); no src/, wire,
   serde, event, or engine behavior changes.
+
+## 2026-12-06 — Hand-result frame (reveal every hand; the winner in the center)
+
+The user asked for a winning-hand readout: after a hand is won, show
+everyone's concealed hand, with the winning hand highlighted in the
+center. It generalizes to every terminal outcome (win / false win /
+draw), since the pause after a draw is the natural place to see the
+board as it stood.
+
+- **`Repl::draw_result_frame`** — the new terminal-pause frame,
+  replacing the classic card-table terminal frame (which only
+  revealed the winner's river as chips). The whole block — outcome
+  line, all four seat blocks, the transfers line — must fit in h-3
+  rows (top border, bottom border, prompt row); if it does not, the
+  classic frame is drawn instead (it is still a correct terminal
+  frame, just less informative). `terminal_pause` now takes the
+  `Outcome`.
+- **`Repl::result_cells`** — content, in seat order: a colored
+  outcome line (red `★ X WINS — N faan (items) — P points`; yellow
+  `✗ X declared a FALSE WIN (no winning shape, or below the
+  minimum faan)`; dim `— draw — the wall ran out, no score
+  change`), then each seat's block (label + concealed hand +
+  melds) — non-winners first, the (false) winner(s) LAST so the
+  winning hand lands in the lower-middle of the frame — then the
+  transfers/penalty line (a `FalseWin` adds the "replayed on the
+  same wall" note, FR-M4). Two tiers, chosen by the same fit-first
+  logic as the card table: the RICH tier renders the winner's hand
+  as board tiles (the centerpiece) with the others in compact
+  codes; the COMPACT tier uses compact codes for everyone (still
+  every hand, still readable).
+- **Public/private boundary:** the winner's hand + melds come from
+  the public terminal reveal (`obs.winner_hands`, `RevealedHand` —
+  what the wire carries to every seat); the non-winners' hands come
+  from `engine.state()` — a local-REPL convenience, since a
+  networked client would never see other concealed hands.
+- **`Repl::seat_label` takes `Points` explicitly** instead of
+  reading `obs.scores`: the observation at pause time still carries
+  the hand's ENTERING scores (the match layer records the outcome
+  only after the pause), while the result frame shows the
+  POST-HAND scores (entering + the hand's transfers — exactly what
+  `Match::record` applies). The card table passes the entering
+  scores, so on-screen behavior there is unchanged.
+- **`Repl::header_border`** — the top-border-with-hand-header
+  builder, factored out of the card-table pass; both frames draw
+  the same `┌…hand N · round W · dealer D…┐`.
+- Verified (pty virtual screen, full match, seed 12 — hand 1 a
+  nine-fan win by East with 16 following draws): 100×34 → winner
+  hand as 14 centered board tiles, 0 overflows, 17 result frames;
+  60×20 → compact tier (14 board tiles don't fit 60 columns),
+  0 overflows; 44×24 → rich tier fits exactly (22/22 inner rows),
+  post-hand scores in the labels (winner 768, payers −256),
+  0 overflows. Full bar green with `repl-ui`: build, tests (7
+  groups), clippy 0 (both feature modes), fmt, doc 0.
+- Client-side file only (`examples/repl/tui.rs` + the design note);
+  no src/, wire, serde, event, or engine behavior changes.

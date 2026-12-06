@@ -116,6 +116,12 @@
 //! terminal frame ⏎ (or `y`) starts the next hand and `q`/`n`/Esc
 //! ends the match. The terminal is restored on every exit path, even
 //! a panic (see [`TermGuard`]).
+//!
+//! When a hand ends, the TUI shows a hand-result frame: every
+//! seat's concealed hand revealed, the winner's hand as board tiles
+//! in the center, the outcome line, and the point transfers. When
+//! the window is too small for that frame, the classic terminal
+//! frame (the card table with the reveal lines) serves instead.
 
 use std::io::{self, Write};
 
@@ -136,6 +142,7 @@ use sikwu::event::EventKind;
 use sikwu::hand::Seat;
 use sikwu::observation::MeldView;
 use sikwu::phase::{Outcome, Phase, PhasePublic, TurnSource};
+use sikwu::scoring::payout::Points;
 use sikwu::tile::{TileId, TileKind};
 
 /// The minimum window width at which a game frame is coherent; below
@@ -702,6 +709,16 @@ fn styled_wrap(
         .collect()
 }
 
+/// The canonical ID of a kind's first copy (a kind's copies occupy
+/// the run from that ID — see [`TileId::all`]).
+fn kind_base(kind: TileKind) -> u16 {
+    TileId::all()
+        .iter()
+        .find(|id| id.kind() == kind)
+        .map(|id| id.0)
+        .unwrap_or(0)
+}
+
 // ---------------------------------------------------------------------
 // Frames
 // ---------------------------------------------------------------------
@@ -947,17 +964,63 @@ impl Repl {
     // The table
     // -----------------------------------------------------------------
 
+    /// The frame's top border with the hand header centered (the
+    /// card table and the hand-result frame share it). The header
+    /// degrades to its short form, then to an empty border, as the
+    /// window narrows.
+    fn header_border(&self, obs: &sikwu::observation::Observation, w: usize) -> Cell {
+        let full = format!(
+            "hand {} · round {:?} · dealer {:?}",
+            self.hand_no, obs.round_wind, obs.dealer
+        )
+        .bold()
+        .to_string();
+        let short = format!("hand {} · round {:?}", self.hand_no, obs.round_wind)
+            .bold()
+            .to_string();
+        let border_w = w.saturating_sub(2);
+        let header = if tiles::cells(&full) <= border_w {
+            full
+        } else if tiles::cells(&short) <= border_w {
+            short
+        } else {
+            String::new()
+        };
+        let hw = tiles::cells(&header);
+        let left_pad = (border_w.saturating_sub(hw)) / 2;
+        let right_pad = border_w.saturating_sub(hw).saturating_sub(left_pad);
+        Cell::new(
+            0,
+            0,
+            format!(
+                "┌{}{}{}┐",
+                "─".repeat(left_pad),
+                header,
+                "─".repeat(right_pad)
+            ),
+        )
+    }
+
     /// A seat's table label: name, score, and its exposed flowers
     /// (`north · 0 pts · Sp Au`). The direction word is blue (like
     /// the dots suit); for the human's row "you" stays bold white.
-    fn seat_label(&self, obs: &sikwu::observation::Observation, seat: Seat, you: bool) -> String {
+    /// The score is passed in rather than read from the observation:
+    /// the card table shows the entering scores, the hand-result
+    /// frame the post-hand ones.
+    fn seat_label(
+        &self,
+        obs: &sikwu::observation::Observation,
+        seat: Seat,
+        you: bool,
+        score: Points,
+    ) -> String {
         let dir = format!("{:?}", seat).to_lowercase().blue().to_string();
         let name = if you {
             format!("{} ({})", "you".bold(), dir)
         } else {
             dir
         };
-        let pts = format!("{}", obs.scores[seat.index()].to_json()).bold();
+        let pts = format!("{}", score.to_json()).bold();
         let mut label = format!("{} · {pts} pts", name);
         if !obs.flowers[seat.index()].is_empty() {
             label.push_str(" · ");
@@ -1310,7 +1373,7 @@ impl Repl {
         // minus your meld band), which depend on the strip width —
         // and the labels want at most two rows. The strip never
         // takes the center below 21 columns.
-        let label_of = |s: Seat| self.seat_label(&obs, s, false);
+        let label_of = |s: Seat| self.seat_label(&obs, s, false, obs.scores[s.index()]);
         let max_strip = (w.saturating_sub(4 + 21) / (2 * wall_stride)).max(1);
         // Fit the fixed bands into a window of `hc` rows: the pure
         // geometry — the side strip's fixed point, the bands' sizes,
@@ -1523,44 +1586,14 @@ impl Repl {
         // seat's label in row 1, the side seats' in their strips.
         // (The wall's count lives with the wall back in the middle
         // zone.)
-        let header = format!(
-            "hand {} · round {:?} · dealer {:?}",
-            self.hand_no, obs.round_wind, obs.dealer
-        )
-        .bold()
-        .to_string();
-        let border_w = w.saturating_sub(2);
-        let (header, hw) = {
-            let h0 = tiles::cells(&header);
-            if h0 <= border_w {
-                (header.clone(), h0)
-            } else {
-                let short = format!("hand {} · round {:?}", self.hand_no, obs.round_wind)
-                    .bold()
-                    .to_string();
-                let hs = tiles::cells(&short);
-                if hs <= border_w {
-                    (short, hs)
-                } else {
-                    (String::new(), 0)
-                }
-            }
-        };
-        let left_pad = (border_w.saturating_sub(hw)) / 2;
-        let right_pad = border_w.saturating_sub(hw).saturating_sub(left_pad);
-        cells.push(Cell::new(
-            0,
-            0,
-            format!(
-                "┌{}{}{}┐",
-                "─".repeat(left_pad),
-                header,
-                "─".repeat(right_pad)
-            ),
-        ));
+        cells.push(self.header_border(&obs, w));
         // The opposite seat's state, inside the box: its label
         // pinned to row 1 (the top border no longer carries it).
-        cells.push(cell_centered(1, self.seat_label(&obs, opposite, false), w));
+        cells.push(cell_centered(
+            1,
+            self.seat_label(&obs, opposite, false, obs.scores[opposite.index()]),
+            w,
+        ));
         // The opposite seat, pinned to the top: the river
         // top-anchored in its band, the melds top-anchored in their
         // band — none of these rows moves as tiles are added.
@@ -1651,7 +1684,7 @@ impl Repl {
         // label, then the river and melds top-anchored in their
         // fixed bands — your river does not move as the opposite
         // seat's grows.
-        let mut you_label = self.seat_label(&obs, you, true);
+        let mut you_label = self.seat_label(&obs, you, true, obs.scores[you.index()]);
         if obs.dealer == you {
             you_label.push_str(" · dealer");
         }
@@ -1912,9 +1945,11 @@ impl Repl {
         }
     }
 
-    /// The terminal frame: the card table (your seat across the
-    /// bottom, the wall back and the last discard in the middle)
-    /// and the bottom-anchored reveal + next-hand prompt.
+    /// The classic terminal frame: the card table (your seat across
+    /// the bottom, the wall back and the last discard in the middle)
+    /// and the bottom-anchored reveal + next-hand prompt. Serves as
+    /// the fallback when the hand-result frame's content does not
+    /// fit the window.
     fn draw_terminal_frame(&mut self, engine: &Engine, outcome: &Outcome) {
         let w = self.term_w;
         let h = self.term_h;
@@ -2071,6 +2106,268 @@ impl Repl {
             ));
         }
         out
+    }
+
+    /// The hand-result frame (the terminal pause): every seat's
+    /// concealed hand revealed, the winner's hand as board tiles in
+    /// the center of the frame. A dedicated full-bleed frame rather
+    /// than the card table — the table's job is done, and the review
+    /// is a vertical list: the outcome, the non-winners' hands in
+    /// compact codes, the winner's hand (board tiles in the rich
+    /// tier, compact codes in the compact tier), and the transfers.
+    /// When neither tier fits the window, the classic terminal frame
+    /// (the card table with the reveal lines) serves instead.
+    fn draw_result_frame(&mut self, engine: &Engine, outcome: &Outcome) {
+        let w = self.term_w;
+        let h = self.term_h;
+        if w < MIN_W || h < 4 {
+            self.draw_notice();
+            return;
+        }
+        let obs = engine.observe(self.viewer());
+        // The prompt is pinned to the row above the bottom border;
+        // the block gets the inner rows that remain.
+        let avail = h.saturating_sub(3);
+        let Some(cells) = self
+            .result_cells(engine, outcome, &obs, w.saturating_sub(4), avail, true)
+            .or_else(|| {
+                self.result_cells(engine, outcome, &obs, w.saturating_sub(4), avail, false)
+            })
+        else {
+            self.draw_terminal_frame(engine, outcome);
+            return;
+        };
+        let mut all = self.outer_box();
+        all.push(self.header_border(&obs, w));
+        all.extend(cells);
+        all.push(Cell::new(
+            1,
+            h - 2,
+            "⏎ next hand · q end the match".dim().to_string(),
+        ));
+        self.draw(&all);
+    }
+
+    /// The hand-result frame's content as positioned cells — the
+    /// rows centered in the `avail_h` rows that start at row 1 — or
+    /// `None` when it does not fit. The rich tier renders the
+    /// winner's hand as board tiles; the compact tier uses compact
+    /// codes for every hand.
+    fn result_cells(
+        &self,
+        engine: &Engine,
+        outcome: &Outcome,
+        obs: &sikwu::observation::Observation,
+        wrap: usize,
+        avail_h: usize,
+        rich: bool,
+    ) -> Option<Vec<Cell>> {
+        let state = engine.state();
+        let wrap = wrap.max(8);
+        // The post-hand scores: the entering scores plus this hand's
+        // transfers. The match layer records them only after the
+        // pause, so the observation still carries the entering
+        // values (the card table shows those during play).
+        let transfers: Option<[Points; 4]> = match outcome {
+            Outcome::Win { transfers, .. } => Some(*transfers),
+            Outcome::FalseWin { penalty, .. } => Some(*penalty),
+            Outcome::Draw => None,
+        };
+        let scores: [Points; 4] = transfers
+            .map(|t| [0usize, 1, 2, 3].map(|i| obs.scores[i] + t[i]))
+            .unwrap_or(obs.scores);
+        // The (false) winners come from the public terminal reveal
+        // (the canonical hand and melds); everyone else's concealed
+        // hand comes from the full state — a local-REPL convenience:
+        // a networked client would never see the non-winners' tiles.
+        let mut winner_seats: Vec<Seat> = Vec::new();
+        if let Some(hands) = &obs.winner_hands {
+            winner_seats = hands.iter().map(|h| h.winner).collect();
+        }
+        let hand_of = |seat: Seat| -> Vec<TileId> {
+            if let Some(hand) = obs
+                .winner_hands
+                .as_ref()
+                .and_then(|hands| hands.iter().find(|h| h.winner == seat))
+            {
+                return hand.hand.clone();
+            }
+            state.players[seat.index()]
+                .hand
+                .iter()
+                .flat_map(|(kind, count)| {
+                    (0..count).map(move |copy| TileId(kind_base(kind) + copy as u16))
+                })
+                .collect()
+        };
+        let melds_of = |seat: Seat| -> Vec<MeldView> {
+            if let Some(hand) = obs
+                .winner_hands
+                .as_ref()
+                .and_then(|hands| hands.iter().find(|h| h.winner == seat))
+            {
+                return hand.melds.clone();
+            }
+            state.players[seat.index()]
+                .melds
+                .iter()
+                .map(|m| MeldView {
+                    by: seat,
+                    kind: m.kind,
+                    tile: Some(m.tile),
+                    source: m.source,
+                })
+                .collect()
+        };
+        // One seat's block: the label line, the hand line(s), and
+        // the meld line (when the seat has melds). `board` renders
+        // the hand as board tiles (the rich tier's winner).
+        let block = |seat: Seat, board: bool| -> Vec<String> {
+            let is_winner = winner_seats.contains(&seat);
+            let mut label =
+                self.seat_label(obs, seat, Some(seat) == self.human, scores[seat.index()]);
+            if is_winner {
+                label = format!("★ {label}");
+            }
+            if obs.dealer == seat {
+                label.push_str(" · dealer");
+            }
+            let ids = hand_of(seat);
+            let hand_rows = if board {
+                tiles::river_tile_rows(&ids, self.glyphs, wrap)
+            } else {
+                tiles::tile_lines(&ids, self.glyphs, wrap)
+            };
+            let melds = melds_of(seat);
+            let mut rows = vec![if is_winner {
+                label.bold().to_string()
+            } else {
+                label.dim().to_string()
+            }];
+            rows.extend(hand_rows);
+            if !melds.is_empty() {
+                let text = melds
+                    .iter()
+                    .map(|m| tiles::meld_str(m, self.glyphs))
+                    .collect::<Vec<_>>()
+                    .join("  ");
+                rows.extend(
+                    tiles::wrap_cells(&text, wrap, 0)
+                        .into_iter()
+                        .map(|line| line.dim().to_string()),
+                );
+            }
+            rows
+        };
+        let mut rows: Vec<String> = Vec::new();
+        match outcome {
+            Outcome::Win { winners, .. } => {
+                for winner in winners {
+                    let fans = winner
+                        .items
+                        .iter()
+                        .map(|(name, faan)| {
+                            if *faan == 1 {
+                                format!("{name:?}")
+                            } else {
+                                format!("{name:?} ×{faan}")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    rows.extend(styled_wrap(
+                        format!(
+                            "★ {:?} WINS — {} faan ({}) — {} points",
+                            winner.winner,
+                            winner.total,
+                            fans,
+                            winner.points.to_json()
+                        ),
+                        wrap,
+                        0,
+                        |s| s.red().bold().to_string(),
+                    ));
+                }
+            }
+            Outcome::FalseWin { by, .. } => {
+                rows.extend(styled_wrap(
+                    format!(
+                        "✗ {:?} declared a FALSE WIN (no winning shape, or below the minimum faan)",
+                        by
+                    ),
+                    wrap,
+                    0,
+                    |s| s.yellow().to_string(),
+                ));
+            }
+            Outcome::Draw => {
+                rows.extend(styled_wrap(
+                    "— draw — the wall ran out, no score change".to_string(),
+                    wrap,
+                    0,
+                    |s| s.dim().to_string(),
+                ));
+            }
+        }
+        // The non-winners first (in seat order), then the (false)
+        // winners' blocks — the frame is centered as a whole, so the
+        // winner's block lands in the middle of the frame.
+        for index in 0..4 {
+            let seat = Seat::from_index(index).expect("a seat index is in 0..4");
+            if winner_seats.contains(&seat) {
+                continue;
+            }
+            rows.extend(block(seat, false));
+        }
+        for seat in &winner_seats {
+            rows.extend(block(*seat, rich));
+        }
+        match outcome {
+            Outcome::Win { transfers, .. } => {
+                rows.extend(styled_wrap(
+                    format!(
+                        "transfers: E {:+}  S {:+}  W {:+}  N {:+}",
+                        transfers[0].to_json(),
+                        transfers[1].to_json(),
+                        transfers[2].to_json(),
+                        transfers[3].to_json()
+                    ),
+                    wrap,
+                    0,
+                    |s| s.dim().to_string(),
+                ));
+            }
+            Outcome::FalseWin { penalty, .. } => {
+                rows.extend(styled_wrap(
+                    format!(
+                        "penalty: E {:+}  S {:+}  W {:+}  N {:+}",
+                        penalty[0].to_json(),
+                        penalty[1].to_json(),
+                        penalty[2].to_json(),
+                        penalty[3].to_json()
+                    ),
+                    wrap,
+                    0,
+                    |s| s.dim().to_string(),
+                ));
+                rows.push(
+                    "(the false hand is replayed on the same wall — FR-M4)"
+                        .dim()
+                        .to_string(),
+                );
+            }
+            Outcome::Draw => {}
+        }
+        if rows.len() > avail_h {
+            return None;
+        }
+        let top = 1 + avail_h.saturating_sub(rows.len()) / 2;
+        Some(
+            rows.iter()
+                .enumerate()
+                .map(|(i, row)| cell_centered(top + i, row.clone(), self.term_w))
+                .collect(),
+        )
     }
 }
 
@@ -2274,7 +2571,8 @@ impl Repl {
         }
     }
 
-    /// The terminal pause: the reveal frame, ⏎/y for the next hand,
+    /// The terminal pause: the hand-result frame (every hand
+    /// revealed, the winner's in the center), ⏎/y for the next hand,
     /// q/n/Esc to end the match. Sets `quit` when the match ends.
     fn terminal_pause(&mut self, engine: &Engine, outcome: &Outcome) {
         let headline = match outcome {
@@ -2291,7 +2589,7 @@ impl Repl {
         };
         self.feed_push(headline);
         loop {
-            self.draw_terminal_frame(engine, outcome);
+            self.draw_result_frame(engine, outcome);
             match self.wait_key() {
                 Some(Key::Enter) | Some(Key::Char('y')) | Some(Key::Char('Y')) => return,
                 Some(Key::Q) | Some(Key::Char('n')) | Some(Key::Esc) | None => {
