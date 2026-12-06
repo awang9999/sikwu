@@ -118,10 +118,13 @@
 //! a panic (see [`TermGuard`]).
 //!
 //! When a hand ends, the TUI shows a hand-result frame: every
-//! seat's concealed hand revealed, the winner's hand as board tiles
-//! in the center, the outcome line, and the point transfers. When
-//! the window is too small for that frame, the classic terminal
-//! frame (the card table with the reveal lines) serves instead.
+//! seat's concealed hand revealed as bordered board tiles (like the
+//! hand row on the card table), the outcome line, and the point
+//! transfers. The tiers degrade by fit: every hand as tiles, then
+//! the winner's hand as tiles (the others in compact codes), then
+//! every hand in compact codes; when none fits the window, the
+//! classic terminal frame (the card table with the reveal lines)
+//! serves instead.
 
 use std::io::{self, Write};
 
@@ -764,6 +767,22 @@ enum ZoneVariant {
     /// board tile under a label naming its discarding seat (the card
     /// tier's roomy zones).
     Full,
+}
+
+/// How the hand-result frame renders the concealed hands — a fit
+/// ladder, richest first (see [`Repl::draw_result_frame`]): every
+/// hand as bordered board tiles, then only the winner's hand as
+/// board tiles, then every hand in compact codes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResultTier {
+    /// Every hand as bordered board tiles (like the hand row on the
+    /// card table).
+    All,
+    /// Only the winner's hand as board tiles; the others in compact
+    /// codes (the classic highlight).
+    Winner,
+    /// Every hand in compact codes (the tightest windows).
+    Codes,
 }
 
 struct BandGeo {
@@ -2109,14 +2128,14 @@ impl Repl {
     }
 
     /// The hand-result frame (the terminal pause): every seat's
-    /// concealed hand revealed, the winner's hand as board tiles in
-    /// the center of the frame. A dedicated full-bleed frame rather
-    /// than the card table — the table's job is done, and the review
-    /// is a vertical list: the outcome, the non-winners' hands in
-    /// compact codes, the winner's hand (board tiles in the rich
-    /// tier, compact codes in the compact tier), and the transfers.
-    /// When neither tier fits the window, the classic terminal frame
-    /// (the card table with the reveal lines) serves instead.
+    /// concealed hand revealed as bordered board tiles (like the
+    /// hand row on the card table), the outcome line, and the point
+    /// transfers. A dedicated full-bleed frame rather than the card
+    /// table — the table's job is done, and the review is a vertical
+    /// list. The tiers degrade by fit (every hand as tiles → only
+    /// the winner's hand as tiles → every hand in compact codes);
+    /// when none fits the window, the classic terminal frame (the
+    /// card table with the reveal lines) serves instead.
     fn draw_result_frame(&mut self, engine: &Engine, outcome: &Outcome) {
         let w = self.term_w;
         let h = self.term_h;
@@ -2128,12 +2147,16 @@ impl Repl {
         // The prompt is pinned to the row above the bottom border;
         // the block gets the inner rows that remain.
         let avail = h.saturating_sub(3);
-        let Some(cells) = self
-            .result_cells(engine, outcome, &obs, w.saturating_sub(4), avail, true)
-            .or_else(|| {
-                self.result_cells(engine, outcome, &obs, w.saturating_sub(4), avail, false)
-            })
-        else {
+        let wrap = w.saturating_sub(4);
+        let tiers = [ResultTier::All, ResultTier::Winner, ResultTier::Codes];
+        let mut cells = None;
+        for tier in tiers {
+            if let Some(c) = self.result_cells(engine, outcome, &obs, wrap, avail, tier) {
+                cells = Some(c);
+                break;
+            }
+        }
+        let Some(cells) = cells else {
             self.draw_terminal_frame(engine, outcome);
             return;
         };
@@ -2150,9 +2173,8 @@ impl Repl {
 
     /// The hand-result frame's content as positioned cells — the
     /// rows centered in the `avail_h` rows that start at row 1 — or
-    /// `None` when it does not fit. The rich tier renders the
-    /// winner's hand as board tiles; the compact tier uses compact
-    /// codes for every hand.
+    /// `None` when it does not fit. The tier decides how the
+    /// concealed hands are rendered (see [`ResultTier`]).
     fn result_cells(
         &self,
         engine: &Engine,
@@ -2160,7 +2182,7 @@ impl Repl {
         obs: &sikwu::observation::Observation,
         wrap: usize,
         avail_h: usize,
-        rich: bool,
+        tier: ResultTier,
     ) -> Option<Vec<Cell>> {
         let state = engine.state();
         let wrap = wrap.max(8);
@@ -2221,7 +2243,7 @@ impl Repl {
         };
         // One seat's block: the label line, the hand line(s), and
         // the meld line (when the seat has melds). `board` renders
-        // the hand as board tiles (the rich tier's winner).
+        // the hand as bordered board tiles.
         let block = |seat: Seat, board: bool| -> Vec<String> {
             let is_winner = winner_seats.contains(&seat);
             let mut label =
@@ -2311,16 +2333,19 @@ impl Repl {
         }
         // The non-winners first (in seat order), then the (false)
         // winners' blocks — the frame is centered as a whole, so the
-        // winner's block lands in the middle of the frame.
+        // winner's block lands in the middle of the frame. The tier
+        // decides who gets the bordered board tiles: every hand in
+        // the `All` tier, only the winner in the `Winner` tier,
+        // none in the `Codes` tier.
         for index in 0..4 {
             let seat = Seat::from_index(index).expect("a seat index is in 0..4");
             if winner_seats.contains(&seat) {
                 continue;
             }
-            rows.extend(block(seat, false));
+            rows.extend(block(seat, tier == ResultTier::All));
         }
         for seat in &winner_seats {
-            rows.extend(block(*seat, rich));
+            rows.extend(block(*seat, tier != ResultTier::Codes));
         }
         match outcome {
             Outcome::Win { transfers, .. } => {

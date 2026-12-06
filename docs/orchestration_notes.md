@@ -52,12 +52,16 @@ answers from.
     then every seat's block (label + concealed hand + melds) —
     non-winners first in seat order, the (false) winner(s) LAST so
     the winning hand sits in the lower-middle of the frame — then
-    the transfers/penalty line. Two tiers, chosen by fit like the
-    card table: the rich tier renders the winner's hand as board
-    tiles (the highlighted centerpiece) and the others in compact
-    codes; the compact tier uses compact codes for everyone. A
-    `FalseWin` note reminds that the hand is replayed on the same
-    wall (FR-M4).
+    the transfers/penalty line. A three-step `ResultTier` ladder,
+    tried richest first like the card table's passes: `All` renders
+    EVERY hand as bordered board tiles (like the hand row on the
+    card table — the user's preferred look), `Winner` renders only
+    the winner's hand as board tiles (the others in compact codes),
+    `Codes` uses compact codes for everyone. A `FalseWin` note
+    reminds that the hand is replayed on the same wall (FR-M4);
+    the declarer's hand rides `obs.winner_hands`, so the false
+    winner gets the same ★/bold/board-tile treatment as a real
+    winner.
   * Public/private boundary respected: winner hands + melds come
     from the public terminal reveal (`obs.winner_hands`,
     `RevealedHand`); non-winner hands from `engine.state()` — a
@@ -71,11 +75,14 @@ answers from.
   * The shared top-border builder `Repl::header_border` (previously
     inlined in the card-table pass) serves both frames.
   * Verified (pty virtual screen, full match, seed 12 — hand 1 a
-    nine-fan win by East, the rest draws): 100×34 → winner hand as
-    14 board tiles centered, 0 overflows, 17 result frames;
-    60×20 → compact tier (board tiles don't fit), 0 overflows;
-    44×24 → rich tier fits exactly (22/22 inner rows), post-hand
-    scores in the labels (winner +768, payers −256), 0 overflows.
+    nine-fan win by East, the rest draws): 100×34 → `All` tier, all
+    four hands as board tiles, 0 overflows, 17 result frames;
+    80×24 → `Winner` tier on the win (the `All` block misses by one
+    row with a two-line result), but `All` on meld-free draw
+    frames; 60×20 → `Codes` tier; 44×24 → `Winner` tier (winner's
+    14 tiles in two wrapped board-tile rows, fits exactly
+    22/22 inner rows), post-hand scores in the labels (winner
+    +768, payers −256); all 0 overflows.
 - Previous task (landed, commit efe28c3): the full-bleed outer
   border — verified full bar green (build, tests, clippy 0 both
   feature modes, fmt, doc); pty: all static frames full-bleed with
@@ -2592,3 +2599,30 @@ board as it stood.
   groups), clippy 0 (both feature modes), fmt, doc 0.
 - Client-side file only (`examples/repl/tui.rs` + the design note);
   no src/, wire, serde, event, or engine behavior changes.
+
+## 2026-12-06 (cont.) — Result frame: every hand as board tiles
+
+Follow-up on the hand-result frame: the user liked the frame and
+asked for the non-winners' hands to carry the bordered board-tile
+rendering too ("border each tile like the player hand"), not just
+the winner's.
+
+- **`ResultTier`** replaces the two-tier `rich: bool`: a
+  richest-first fit ladder — `All` (every hand as bordered board
+  tiles, like the hand row on the card table), `Winner` (only the
+  winner's hand as board tiles — the previous rich tier), `Codes`
+  (every hand in compact codes — the previous compact tier).
+  `draw_result_frame` tries them in order; the classic terminal
+  frame is still the last resort.
+- `result_cells` takes the tier; the per-seat `block` renders
+  board tiles for every seat in `All`, for the winner only in
+  `Winner` (and the false-winner's block, which rides
+  `obs.winner_hands`), and never in `Codes`.
+- Verified (pty, seed 12): 100×34 → `All` on every result frame
+  (all four hands bordered, 0 overflows); 80×24 → `Winner` on the
+  win frame (the `All` block needs 22 of 21 rows with the wrapped
+  two-line result) but `All` on the meld-free draw frames; 60×20 →
+  `Codes`; 44×24 → `Winner`, fitting exactly. 17 result frames
+  each, 0 overflows, all exits 0. Full bar green with `repl-ui`.
+- Client-side file only (`examples/repl/tui.rs` + this note); no
+  engine/wire/serde changes.
