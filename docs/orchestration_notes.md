@@ -36,45 +36,62 @@ session reads it first. "Open questions" is the single register the human
 answers from.
 
 - Current task: TUI polish (example-only, `examples/repl/`; the
-  engine in `src/` is frozen) — the wall indicator. User request:
-  replace the middle-zone wall grid with a single BLANK tile (the
-  tile back, no character inside) followed by `× <quantity>`, with
-  the last discard rendered beneath it. Landed in `tiles.rs` +
-  `tui.rs` only:
-  * `tiles::tile_back(scheme)` — box scheme: a blank 3-row box tile;
-    glyph schemes: one dim `▯` row (U+25AF, not U+25EF — box
-    drawings).
-  * `ZoneVariant` ladder in the middle zone: Full (back + count +
-    full board-tile discard under a seat label, card tier) → Line
-    (back + count + one compact labelled line, `north · discards 5s`)
-    → Back (back + count alone) → nothing (the zone serves the feed
-    alone). Chosen on the zone's height AND its clear width: the
-    side walls' river overflow columns print over the center, and a
-    form wider than the clear region degrades to the next smaller
-    form.
-  * Zone-aware pass selection in `Repl::card_table`: a pass is
-    chosen only while its middle zone holds the block's standard
-    form (back rows + the discard's line); otherwise the pass with
-    the biggest zone serves anyway (fixed 110×30, where the old
-    selection picked a card-tier pass whose 1-line zone went dark).
-    `card_table_pass` now returns `PassOut { cells, h, zone }`.
-  * `Selector::refresh_mode(wrap)` — the hand's Big/Mini tile mode
-    is re-derived on every draw from the CURRENT width. Previously
-    the mode was fixed at build time: a live shrink (110×30 →
-    60×20) left the hand in Big mode, wrapped it to 6 action rows,
-    and the frame failed with a spurious resize notice.
+  engine in `src/` is frozen) — the full-bleed outer border. User
+  request: the border goes all the way around the edge of the
+  terminal (touching all four sides), and every piece of player
+  state (e.g. "you are East · seed 42 · dealer stays on a draw:
+  no") sits fully INSIDE that border. Landed in `tui.rs` only:
+  * `Repl::outer_box()` — the shared frame border: top border on
+    row 0, bottom on the last row, side borders in columns 0 and
+    w-1. Every static frame (welcome, closing, both resize
+    notices via the shared `draw_notice_lines`, help, seat
+    choice) draws it first and places its content strictly inside
+    (rows 1..h-2); fit checks compare against the inner height
+    (h-2), and blocks drop lines from the bottom when the window
+    is too short rather than printing over a border.
+  * The card-table frame's top border carries ONLY the hand
+    header; the opposite seat's state (score, flowers) moved from
+    the border to row 1 inside the box, and the top bands shift
+    down one row (river/meld bands from row 2, side labels rows
+    2-3, side walls from row 4; the bottom band is untouched).
+  * `cell_centered` now keeps one column of clearance from the
+    border: a line wider than the inner width (w-2) is clipped
+    rather than printed over the border (fitted lines land exactly
+    as before — (inner-tw)/2+1 == (w-tw)/2).
+  * The river band reserves 18 discards in BOTH tiers (the compact
+    tier used 21): the label row costs one band row, and the 21
+    reservation (3 code rows at 60 columns) made the tight 60×20
+    error-flash frame (action_h=7) fail with a spurious resize
+    notice; at 18 the rare exhausted-game overflow spills into
+    the middle zone, matching the card tier's existing behavior.
+  * The welcome title is 41 cells so it fits the inner width of a
+    44-column window; the module-doc diagram was consolidated to
+    one (the previous session had left the old diagram in place
+    with a broken fence balance — fixed).
   Verification: full bar green (build, 299+1+2+1+22+1 tests,
-  clippy 0, fmt, doc) with the `repl-ui` feature. Pty virtual-screen
-  full matches (seed 42): 80×24, 100×34, 110×30, 120×40 → wall
-  block on all 316 board frames, 0 overflows; 60×20 and 44×24 →
-  graceful degradation (block where the zone is clear, feed-only
-  where the side walls' overflow eats it); live resize 50×15 →
-  110×30 → 60×20 → 44×18 → 100×34 → all correct frames, 0
-  overflows; emoji + english schemes: block on every board frame.
+  clippy 0, fmt, doc) with the `repl-ui` feature. Pty frames:
+  welcome/notice/help/seat-choice/closing all full-bleed with
+  every state line inside; board: header-only top border, west
+  label in row 1. Full matches (seed 42): 80×24, 100×34, 110×30,
+  120×40 → wall block on all 316 board frames, 0 overflows;
+  60×20 (including the error-flash frame) and 44×24 → graceful
+  degradation, 0 overflows; live resize 50×15 → 110×30 → 60×20 →
+  44×18 → 100×34 → all correct frames, 0 overflows; emoji +
+  english schemes: block on every board frame.
   Known tight-window limit (pre-existing compact-tier constraint,
   not a regression): at 44 columns a side river past 12 chips
   overflows into the center on BOTH sides, and the wall block drops
   out mid-game (the old wall grid collided the same way).
+  PREVIOUS (landed as e6aa460): the wall indicator —
+  `tiles::tile_back(scheme)` (box: blank 3-row box tile; glyph
+  schemes: one dim `▯` row, U+25AF), the `ZoneVariant` ladder
+  (Full → Line → Back → nothing, chosen on the zone's height AND
+  clear width), zone-aware pass selection in `Repl::card_table`
+  (`card_table_pass` returns `PassOut { cells, h, zone }`; a pass
+  is chosen only while its zone holds the block's standard form,
+  else the biggest zone serves), and `Selector::refresh_mode(wrap)`
+  (the hand's Big/Mini mode is re-derived on every draw from the
+  current width, so a live shrink degrades instead of failing).
   SUPERSEDED (Epic 4, CLOSED 2026-11-28 — see "EPIC 4 CLOSED" below
   and the verdict history): T4.1.1 COMPLETE; B1 (830e733) and B2
   (6889702, T4.2.1 part 2) LANDED 2026-11-26; B3 (T4.2.1 part 3,
@@ -2463,3 +2480,56 @@ centered, and melds must occupy fixed spots per seat.
   toolchain-forced test-code lint fixes in `src/` and the
   `[lints.cargo]` allow in `Cargo.toml`; no wire, serde, event, or
   engine behavior changes.
+
+## 2026-12-05 — Full-bleed outer border (all state inside the box)
+
+The user asked for the border to go all the way around the edge of
+the terminal (touching all four sides) and for every piece of player
+state (e.g. "you are East · seed 42 · dealer stays on a draw: no")
+to sit fully INSIDE that border. Previously only the card-table
+frame drew a box at all; the static frames used inset `━` rules or
+no border, and the opposite seat's label lived in the table's top
+border row.
+
+- **`Repl::outer_box()`** — the shared frame border: top border on
+  row 0, bottom on the last row, side borders in columns 0 and
+  w-1. Every static frame (welcome, closing, both resize notices
+  via the shared `draw_notice_lines`, help, seat choice) draws it
+  first and places its content strictly inside (rows 1..h-2). Fit
+  checks compare against the inner height (h-2); blocks drop lines
+  from the bottom when the window is too short rather than printing
+  over a border. The inset `rule_line` is gone.
+- **Card table:** the top border carries ONLY the hand header;
+  the opposite seat's state (score, flowers) moved from the border
+  to row 1 inside the box, and the top bands shift down one row
+  (river/meld bands from row 2, side labels rows 2-3, side walls
+  from row 4; the bottom band is untouched). The module-doc
+  diagram was consolidated to one (the previous session had left
+  the old diagram in place with a broken fence balance — fixed).
+- **`cell_centered` border clearance:** a centered line wider than
+  the inner width (w-2) is clipped rather than printed over the
+  border (fitted lines land exactly as before —
+  (inner-tw)/2+1 == (w-tw)/2).
+- **River reservation 21 → 18 (both tiers):** the label row costs
+  one band row, and the compact tier's 21-tile reservation (3 code
+  rows at 60 columns) made the tight 60×20 error-flash frame
+  (action_h=7, hi=11 < need 12) fail with a spurious resize notice
+  on every declined input. At 18 the rare exhausted-game overflow
+  spills into the middle zone instead — matching the card tier's
+  existing behavior.
+- **Welcome title** is 41 cells so it fits the inner width of a
+  44-column window (the smallest supported).
+- Verified (pty virtual screen): welcome / notice / help /
+  seat-choice / closing frames all full-bleed with every state line
+  inside (checked at 100×34, 80×24, 50×15, 44×18, 44×24, 40×12);
+  board frames header-only top border with the west label in row 1
+  (100×34, 60×20, incl. the error-flash frame). Full matches (seed
+  42): 80×24, 100×34, 110×30, 120×40 → wall block on all 316 board
+  frames, 0 overflows; 60×20 and 44×24 → graceful degradation, 0
+  overflows; live resize 50×15 → 110×30 → 60×20 → 44×18 → 100×34
+  → all correct frames, 0 overflows; emoji + english schemes: block
+  on every board frame.
+- Full bar green: build, tests (7 groups), clippy 0 (both feature
+  modes), fmt, doc 0.
+- Client-side files only (`examples/repl/tui.rs`); no src/, wire,
+  serde, event, or engine behavior changes.

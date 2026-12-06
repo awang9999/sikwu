@@ -49,11 +49,12 @@
 //! between them at a fixed position. Adding tiles to a river or a
 //! meld grows its band's content in place and never moves an anchor
 //! row; the wall block stays centered in the middle zone. The top
-//! border carries the opposite seat's label and the hand header; the
-//! action
-//! area (note, hand, selector, status) sits inside the box directly
-//! above the bottom border. A resize re-measures the window and the
-//! next redraw re-lays out every element at its new position —
+//! border carries only the hand header — every seat's state lives
+//! inside the box (the opposite seat's label in row 1, the side
+//! seats' in their strips); the action area (note, hand, selector,
+//! status) sits inside the box directly above the bottom border.
+//! A resize re-measures the window and the next redraw re-lays out
+//! every element at its new position —
 //! nothing can reflow and shift a neighbour. When the bands cannot
 //! fit at all, the frame shows the resize notice with the size the
 //! table needs.
@@ -69,48 +70,26 @@
 //! line onto the note row.
 //!
 //! ```text
-//! ┌ west · 0 pts ───────hand 1 · round East · dealer East────────────────
-//! │ south · 0 pts · Su      4p 6p 9m Rd S 5m 8s 2p E    north · 0 pts
-//! │                          [chow 4s 5s 6s]                   · Ba
-//! │ ╭8s╮╭1m╮                                              ╭1p╮╭5m╮
-//! │ ╰──╯╰──╯                                              ╰──╯╰──╯
-//! │  ╭2s╮ ╭8p╮               ┌──┐                        ╭5m╮ ╭8m╮
-//! │  ╰──╯ ╰──╯               │  │ × 34               ╰──╯ ╰──╯
-//! │  ╭S ╮ ╭2m╮               └──┘                        ╭2p╮ ╭S ╮
-//! │  ╰──╯ ╰──╯            north · discards 5s            ╰──╯ ╰──╯
-//! │  ╭4s╮ ╭2s╮             you (east) · 0 pts · Or · dealer
-//! │  ╰──╯ ╰──╯             3p 1s 6p 1m Wd 5p Rd 8s 7s 2m N 1s
-//! │               [pung 7p]                       [chow 3p 4p 5p]
-//! │
-//! │ it's your turn — a head draw · discard one of your 11 tiles
-//! │            ┌──┐ ┌──┐ ┌──┐ ┌──┐ ... ┌──┐
-//! │            │9p│ │1s│ │6s│ │9s│ ... │Gd│
-//! │            └──┘ └──┘ └──┘ └──┘ ... └──┘
-//! │
-//! │←/→ choose · ⏎ play · type a command · h help · q quit
-//! └──────────────────────────────────────────────────────────────┘
-//! ```text
-//! ┌──────────────────────────────────────────────────────────────┐
-//!  south · 0 pts     hand 1 · round East · dealer East   north · 0 pts
-//!                        west · 0 pts                            │
-//!                       ┌──┐ ┌──┐ ┌──┐                         │
-//!                       │8s│ │ E│ │9m│                         │
-//!                       └──┘ └──┘ └──┘                         │
-//!  ┌──┐                         ┌──┐                          │
-//!  │5m│                        │  │ × 67                     │
-//!  └──┘                         └──┘                          │
-//!  ┌──┐                  west · discards                      │
-//!  │7d│                        ┌──┐                          │
-//!  └──┘                        │8s│                          │
-//!                               └──┘                          │
-//!                    you (east) · 0 pts                         │
-//!  it's your turn — the deal (14 tiles) · discard one of your 14│
-//!                 ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ... ┌──┐      │
-//!                 │5m│ │7d│ │7d│ │9d│ │1s│ │6s│ ... │E │      │
-//!                 └──┘ └──┘ └──┘ └──┘ └──┘ └──┘ ... └──┘      │
-//!                     ^                                         │
-//!   ←/→ choose · ⏎ play · type a command · h help · q quit     │
-//! └──────────────────────────────────────────────────────────────┘
+//! ┌──────────hand 1 · round East · dealer East──────────────┐
+//! │                      west · 0 pts                       │
+//! │ south · 0 pts      ┌──┐ ┌──┐ ┌──┐        north · 0 pts │
+//! │                    │8s│ │ E│ │9m│                      │
+//! │                    └──┘ └──┘ └──┘                      │
+//! │  ┌──┐                       ┌──┐                        │
+//! │  │5m│                      │  │ × 67                   │
+//! │  └──┘                       └──┘                        │
+//! │  ┌──┐               west · discards                     │
+//! │  │7d│                      ┌──┐                         │
+//! │  └──┘                      │8s│                         │
+//! │                             └──┘                        │
+//! │                  you (east) · 0 pts · dealer            │
+//! │ it's your turn — the deal (14 tiles) · discard one of…  │
+//! │               ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ... ┌──┐   │
+//! │               │5m│ │7d│ │7d│ │9d│ │1s│ │6s│ ... │E │   │
+//! │               └──┘ └──┘ └──┘ └──┘ └──┘ └──┘ ... └──┘   │
+//! │                   ^                                     │
+//! │  ←/→ choose · ⏎ play · type a command · h help · q quit │
+//! └──────────────────────────────────────────────────────────┘
 //! ```
 //!
 //! The underbracketed row is the interactive selector:
@@ -633,15 +612,18 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
             continue;
         }
 
-        // A centered block: the title, the item row, the caret
-        // beneath the selected item, then the help.
+        // A centered block strictly inside the outer box: the
+        // title, the item row, the caret beneath the selected item,
+        // then the help.
         let col0 = w.saturating_sub(row_w) / 2;
-        let mid = h.saturating_sub(4) / 2;
-        let mut cells = vec![cell_centered(
+        let mid = 1 + (h.saturating_sub(6)) / 2;
+        let mid = mid.max(3);
+        let mut cells = repl.outer_box();
+        cells.push(cell_centered(
             mid.saturating_sub(2),
             title.bold().to_string(),
             w,
-        )];
+        ));
         for (i, item) in items.iter().enumerate() {
             let mut col = col0;
             for prev in items.iter().take(i) {
@@ -664,16 +646,19 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
             Selector::caret_str(items[selected].width),
         ));
         // The help, centered under the block (it wraps only in
-        // absurdly narrow windows).
+        // absurdly narrow windows); rows past the bottom border are
+        // dropped.
         for (i, line) in tiles::wrap_cells(help, w.saturating_sub(4), 0)
             .iter()
             .enumerate()
         {
-            cells.push(cell_centered(
-                mid + 3 + i,
-                line.clone().dim().to_string(),
-                w,
-            ));
+            if mid + 3 + i + 1 < h {
+                cells.push(cell_centered(
+                    mid + 3 + i,
+                    line.clone().dim().to_string(),
+                    w,
+                ));
+            }
         }
         repl.draw(&cells);
         match repl.wait_key()? {
@@ -802,8 +787,15 @@ struct PassOut {
     zone: usize,
 }
 
+/// A centered line that never touches the outer border: a line
+/// wider than the inner width (w - 2) is clipped rather than printed
+/// over the border (for a line that fits, (inner - tw) / 2 + 1 ==
+/// (w - tw) / 2, so fitted lines land exactly where before).
 fn cell_centered(row: usize, text: String, w: usize) -> Cell {
-    Cell::new(w.saturating_sub(tiles::cells(&text)) / 2, row, text)
+    let inner = w.saturating_sub(2);
+    let text = tiles::clip_cells(&text, inner);
+    let col = 1 + (inner.saturating_sub(tiles::cells(&text))) / 2;
+    Cell::new(col, row, text)
 }
 
 /// A cell right-aligned to `w - 2` (the margin on the right is two
@@ -864,27 +856,17 @@ impl Repl {
     /// The "please resize" stand-in, shown while a frame does not fit
     /// the window (the window is re-measured on every resize event, so
     /// the real frame returns as soon as it fits).
+    ///
+    /// Every static frame shares this shape: the outer border touches
+    /// all four edges of the terminal, and all content — the player's
+    /// state included — sits strictly inside it (rows 1..h-2).
     fn draw_notice(&self) {
         let w = self.term_w;
         let h = self.term_h;
-        let top = h.saturating_sub(5) / 2;
-        self.draw(&[
-            cell_centered(
-                top,
-                "the terminal is too small for this frame"
-                    .bold()
-                    .to_string(),
-                w,
-            ),
-            cell_centered(top + 2, format!("you have {} × {}", w, h), w),
-            cell_centered(
-                top + 3,
-                "make the window bigger — the frame returns when it fits"
-                    .dim()
-                    .to_string(),
-                w,
-            ),
-        ]);
+        self.draw_notice_lines(
+            "the terminal is too small for this frame",
+            &format!("you have {} × {}", w, h),
+        );
     }
 
     /// The resize notice with the card table's required size: the
@@ -893,31 +875,72 @@ impl Repl {
     fn draw_notice_req(&self, rw: usize, rh: usize) {
         let w = self.term_w;
         let h = self.term_h;
-        let top = h.saturating_sub(6) / 2;
-        self.draw(&[
-            cell_centered(
-                top,
-                "the terminal is too small for the card table"
-                    .bold()
-                    .to_string(),
-                w,
+        self.draw_notice_lines(
+            "the terminal is too small for the card table",
+            &format!(
+                "you have {} × {} — the table needs about {} × {}",
+                w, h, rw, rh
             ),
-            cell_centered(
-                top + 2,
-                format!(
-                    "you have {} × {} — the table needs about {} × {}",
-                    w, h, rw, rh
-                ),
-                w,
-            ),
-            cell_centered(
-                top + 3,
-                "make the window bigger — the frame returns when it fits"
-                    .dim()
-                    .to_string(),
-                w,
-            ),
-        ]);
+        );
+    }
+
+    /// The notice's shared layout: the outer box, then a small
+    /// centered block — the title, a blank, the size line, the hint.
+    /// The lines wrap to the inner width; when the window is too
+    /// short for the whole block, the block drops lines from the
+    /// bottom. The box is always drawn, so the frame never leaves
+    /// content outside the border.
+    fn draw_notice_lines(&self, title: &str, detail: &str) {
+        let w = self.term_w;
+        let h = self.term_h;
+        let mut rows: Vec<String> = vec![title.bold().to_string(), String::new()];
+        for line in tiles::wrap_cells(detail, w.saturating_sub(4), 0) {
+            rows.push(line);
+        }
+        for line in tiles::wrap_cells(
+            "make the window bigger — the frame returns when it fits",
+            w.saturating_sub(4),
+            0,
+        ) {
+            rows.push(line.dim().to_string());
+        }
+        let inner = h.saturating_sub(2);
+        let n = rows.len().min(inner);
+        let top = 1 + inner.saturating_sub(n) / 2;
+        let mut cells = self.outer_box();
+        for (i, text) in rows.iter().take(n).enumerate() {
+            if !text.is_empty() {
+                cells.push(cell_centered(top + i, text.clone(), w));
+            }
+        }
+        self.draw(&cells);
+    }
+
+    /// The frame's outer border: a box touching all four edges of
+    /// the terminal — the top border on row 0, the bottom on the
+    /// last row, the side borders in columns 0 and w-1. The static
+    /// frames (welcome, closing, notices, help, seat choice) draw
+    /// this first and place their content strictly inside.
+    fn outer_box(&self) -> Vec<Cell> {
+        let w = self.term_w;
+        let h = self.term_h;
+        let mut cells = vec![Cell::new(
+            0,
+            0,
+            format!("┌{}┐", "─".repeat(w.saturating_sub(2))),
+        )];
+        for row in 1..h.saturating_sub(1) {
+            cells.push(Cell::new(0, row, "│".to_string()));
+            cells.push(Cell::new(w.saturating_sub(1), row, "│".to_string()));
+        }
+        if h > 1 {
+            cells.push(Cell::new(
+                0,
+                h - 1,
+                format!("└{}┘", "─".repeat(w.saturating_sub(2))),
+            ));
+        }
+        cells
     }
 
     // -----------------------------------------------------------------
@@ -1217,12 +1240,13 @@ impl Repl {
         // and the middle zone keeps the wall block fully centered.
         // The top seat's label and the wall's count live in the top
         // border (row 0), so they cost no content rows.
-        // The river band holds the full river: the compact tier sizes
-        // to the absolute maximum (21 discards), the card tier to 18
-        // (the rare extra tiles of an exhausted game spill into the
-        // middle zone instead of moving the bands). The meld band
-        // holds three groups; a fourth meld is rare and spills.
-        let river_max = if card_rivers { 18usize } else { 21 };
+        // The river band holds the full river in both tiers: 18
+        // discards — the rare extra tiles of an exhausted game spill
+        // into the middle zone instead of moving the bands. (The
+        // side walls keep their own hold and spill into extra
+        // columns beside the strip.) The meld band holds three
+        // groups; a fourth meld is rare and spills.
+        let river_max = 18usize;
         let meld_max = 3usize;
         // The worst-case group widths, widest first (a chow of
         // board tiles, a kong of board tiles, …; compact text
@@ -1314,7 +1338,10 @@ impl Repl {
                 } else {
                     0
                 });
-                let sw_avail = hi.saturating_sub(2 + mo);
+                // The side wall's top-anchored column block starts at
+                // row 4 (below the opposite label row and its two
+                // label rows) and must clear your meld band.
+                let sw_avail = hi.saturating_sub(3 + mo);
                 let per_col = (sw_avail / side_rows_per).max(1);
                 if wall_hold.div_ceil(per_col) > strip_cols && strip_cols < max_strip {
                     // Not enough wall columns for the full river:
@@ -1334,12 +1361,13 @@ impl Repl {
                 0
             });
             // The middle zone: the fixed band between the two meld
-            // bands and your label row (top: ro + mo rows; bottom:
-            // 1 + ro + mo rows). The bands must not overlap.
-            if hi < 1 + 2 * ro + 2 * mo {
+            // bands and your label row (top: 1 + ro + mo rows — the
+            // opposite label row plus the river and meld bands;
+            // bottom: 1 + ro + mo rows). The bands must not overlap.
+            if hi < 2 + 2 * ro + 2 * mo {
                 return None;
             }
-            let cm = hi - 1 - 2 * ro - 2 * mo;
+            let cm = hi - 2 - 2 * ro - 2 * mo;
             // The zone block's forms, tallest first: the wall back
             // (one board tile's rows) and, beneath it, the last
             // discard — a label row plus its board-tile rows (the
@@ -1438,16 +1466,17 @@ impl Repl {
         } = geo;
 
         // The bands' absolute rows (content zone rows 1..=hi): the
-        // opposite seat's river and melds pinned to the top, yours
-        // to the bottom, the side strips' melds sharing your meld
-        // band — every anchor row is fixed for this window.
-        let top_river0 = 1usize;
-        let top_meld0 = 1 + ro;
-        let mid0 = 1 + ro + mo;
+        // opposite seat's label pinned to row 1, its river and
+        // melds below, yours to the bottom, the side strips' melds
+        // sharing your meld band — every anchor row is fixed for
+        // this window.
+        let top_river0 = 2usize;
+        let top_meld0 = 2 + ro;
+        let mid0 = 2 + ro + mo;
         let you_label0 = hi - ro - mo;
         let you_river0 = you_label0 + 1;
         let meld0 = hi - mo + 1;
-        let side_wall0 = 3usize;
+        let side_wall0 = 4usize;
 
         // The top and bottom seats: their rivers (full board tiles in
         // the card tier, compact code lines in the compact tier) and
@@ -1489,11 +1518,11 @@ impl Repl {
         let label_r = tiles::wrap_cells(&label_of(right), strip_w, 0);
 
         let mut cells = Vec::new();
-        // The top border carries, left to right: the opposite seat's
-        // label and the hand header (centered) — all fixed in row 0.
+        // The top border carries only the hand header (centered);
+        // every seat's state lives inside the box — the opposite
+        // seat's label in row 1, the side seats' in their strips.
         // (The wall's count lives with the wall back in the middle
         // zone.)
-        let top_label = self.seat_label(&obs, opposite, false);
         let header = format!(
             "hand {} · round {:?} · dealer {:?}",
             self.hand_no, obs.round_wind, obs.dealer
@@ -1503,37 +1532,35 @@ impl Repl {
         let border_w = w.saturating_sub(2);
         let (header, hw) = {
             let h0 = tiles::cells(&header);
-            let avail = border_w.saturating_sub(2 + tiles::cells(&top_label));
-            if h0 <= avail {
+            if h0 <= border_w {
                 (header.clone(), h0)
             } else {
                 let short = format!("hand {} · round {:?}", self.hand_no, obs.round_wind)
                     .bold()
                     .to_string();
                 let hs = tiles::cells(&short);
-                if hs <= avail {
+                if hs <= border_w {
                     (short, hs)
                 } else {
                     (String::new(), 0)
                 }
             }
         };
-        let left_pad =
-            (border_w.saturating_sub(hw)).saturating_sub(2 + tiles::cells(&top_label)) / 2;
-        let right_pad = border_w
-            .saturating_sub(2 + tiles::cells(&top_label) + hw)
-            .saturating_sub(left_pad);
+        let left_pad = (border_w.saturating_sub(hw)) / 2;
+        let right_pad = border_w.saturating_sub(hw).saturating_sub(left_pad);
         cells.push(Cell::new(
             0,
             0,
             format!(
-                "┌ {} {}{}{} ┐",
-                top_label,
+                "┌{}{}{}┐",
                 "─".repeat(left_pad),
                 header,
                 "─".repeat(right_pad)
             ),
         ));
+        // The opposite seat's state, inside the box: its label
+        // pinned to row 1 (the top border no longer carries it).
+        cells.push(cell_centered(1, self.seat_label(&obs, opposite, false), w));
         // The opposite seat, pinned to the top: the river
         // top-anchored in its band, the melds top-anchored in their
         // band — none of these rows moves as tiles are added.
@@ -1635,12 +1662,13 @@ impl Repl {
         for (i, row) in m_you.iter().enumerate() {
             cells.push(cell_centered(meld0 + i, row.clone(), w));
         }
-        // The side strips: the labels in a fixed two-row block at the
-        // top, the vertical wall top-anchored below, the melds in
-        // the same band as yours (bottom of the content zone) — so
-        // every seat's melds sit at the same fixed rows.
+        // The side strips: the labels in a fixed two-row block below
+        // the opposite label row, the vertical wall top-anchored
+        // below, the melds in the same band as yours (bottom of the
+        // content zone) — so every seat's melds sit at the same
+        // fixed rows.
         for (i, line) in label_l.iter().take(2).enumerate() {
-            cells.push(Cell::new(2, 1 + i, line.clone()));
+            cells.push(Cell::new(2, 2 + i, line.clone()));
         }
         let ids_l = &obs.rivers[left.index()];
         let main_l = ids_l.len().min(strip_cols * per_col);
@@ -1675,7 +1703,7 @@ impl Repl {
             cells.push(Cell::new(2, meld0 + i, row.clone()));
         }
         for (i, line) in label_r.iter().take(2).enumerate() {
-            cells.push(cell_right(1 + i, line, w));
+            cells.push(cell_right(2 + i, line, w));
         }
         let ids_r = &obs.rivers[right.index()];
         let main_r = ids_r.len().min(strip_cols * per_col);
@@ -2387,11 +2415,6 @@ impl Repl {
 // ---------------------------------------------------------------------
 
 impl Repl {
-    /// The frame's horizontal rule, sized to the window.
-    fn rule_line(&self) -> String {
-        "  ".to_string() + &"━".repeat(self.term_w.saturating_sub(2))
-    }
-
     /// The welcome frame: ⏎ (or y) starts the match, q/Esc leaves.
     fn welcome(&mut self) -> bool {
         let seat = self.human.expect("the seat is chosen before the welcome");
@@ -2407,7 +2430,6 @@ impl Repl {
         loop {
             let w = self.term_w;
             let h = self.term_h;
-            let rule = self.rule_line().cyan().to_string();
             let paras = vec![
                 format!(
                     "you are {:?} · seed {} · dealer stays on a draw: {}",
@@ -2429,8 +2451,9 @@ impl Repl {
             // The block height depends on how the paragraphs wrap at
             // this width, so measure the real cells before centering.
             let paras_cells = paragraph_cells(0, w, &paras);
-            let block_h = 3 + 1 + paras_cells.last().map(|c| c.row + 1).unwrap_or(0);
-            if w < MIN_W || block_h > h {
+            let block_h = 1 + 1 + paras_cells.last().map(|c| c.row + 1).unwrap_or(0);
+            let inner = h.saturating_sub(2);
+            if w < MIN_W || block_h > inner {
                 self.draw_notice();
                 match self.wait_key() {
                     Some(Key::Q) | Some(Key::Esc) | None => return false,
@@ -2438,21 +2461,23 @@ impl Repl {
                 }
                 continue;
             }
-            let top = (h - block_h) / 2;
-            let mut cells = vec![
-                Cell::new(1, top, rule.clone()),
-                cell_centered(
-                    top + 1,
-                    "s i k w u  —  Hong Kong mahjong (144 tiles)"
-                        .bold()
-                        .to_string(),
-                    w,
-                ),
-                Cell::new(1, top + 2, rule),
-            ];
+            // The block sits strictly inside the outer box: the
+            // title, a blank, then the paragraphs (the player's
+            // state first).
+            let top = 1 + (inner - block_h) / 2;
+            let mut cells = self.outer_box();
+            // (The title is 41 cells: it must fit the inner width
+            // of a 44-column window, the smallest supported one.)
+            cells.push(cell_centered(
+                top,
+                "s i k w u  — Hong Kong mahjong (144 tiles)"
+                    .bold()
+                    .to_string(),
+                w,
+            ));
             // Shift the paragraph cells down to the block.
             for c in paras_cells {
-                cells.push(Cell::new(c.col, c.row + top + 4, c.text));
+                cells.push(Cell::new(c.col, c.row + top + 2, c.text));
             }
             self.draw(&cells);
             match self.wait_key() {
@@ -2463,12 +2488,15 @@ impl Repl {
         }
     }
 
-    /// The key reference (press any key to continue).
+    /// The key reference (press any key to continue). Strictly
+    /// inside the outer box; on a too-short window the block simply
+    /// stops at the bottom border.
     fn draw_help(&self) {
         let w = self.term_w;
-        let mut cells: Vec<Cell> = Vec::new();
-        let mut r = 1usize;
-        cells.push(Cell::new(2, r, "keys".bold().to_string()));
+        let h = self.term_h;
+        let mut content: Vec<(usize, usize, String)> = Vec::new();
+        let mut r = 2usize;
+        content.push((2, r, "keys".bold().to_string()));
         r += 1;
         for plain in [
             "← / →      move the underbracket",
@@ -2478,12 +2506,12 @@ impl Repl {
             "q          leave the table",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
-                cells.push(Cell::new(0, r, line));
+                content.push((1, r, line));
                 r += 1;
             }
         }
         r += 1;
-        cells.push(Cell::new(
+        content.push((
             2,
             r,
             "type a command directly (the engine stays the arbiter):"
@@ -2496,7 +2524,7 @@ impl Repl {
             "chow 6d 7d 8d · kong c|a|o 4s · pass",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
-                cells.push(Cell::new(0, r, line));
+                content.push((1, r, line));
                 r += 1;
             }
         }
@@ -2506,11 +2534,15 @@ impl Repl {
             w.saturating_sub(4),
             2,
         ) {
-            cells.push(Cell::new(0, r, line.dim().to_string()));
+            content.push((1, r, line.dim().to_string()));
             r += 1;
         }
         r += 1;
-        cells.push(Cell::new(2, r, "any key to continue".dim().to_string()));
+        content.push((2, r, "any key to continue".dim().to_string()));
+        let mut cells = self.outer_box();
+        for (col, row, text) in content.into_iter().filter(|(_, row, _)| *row + 1 < h) {
+            cells.push(Cell::new(col, row, text));
+        }
         self.draw(&cells);
     }
 
@@ -2544,28 +2576,27 @@ impl Repl {
         body.push(format!("hands played: {}", self.match_.hands_played()));
         body.push("thanks for playing — press any key".dim().to_string());
 
-        // A vertically centered block: rule, title, rule, paragraph.
+        // A vertically centered block strictly inside the outer box:
+        // the title, a blank, then the paragraphs (the final scores
+        // — the player's state — included).
         let paras_cells = paragraph_cells(0, w, &body);
-        let block_h = 4 + paras_cells.last().map(|c| c.row + 1).unwrap_or(0);
-        if w < MIN_W || block_h > h {
+        let block_h = 1 + 1 + paras_cells.last().map(|c| c.row + 1).unwrap_or(0);
+        let inner = h.saturating_sub(2);
+        if w < MIN_W || block_h > inner {
             self.draw_notice();
             let _ = self.wait_key();
             return;
         }
-        let top = (h - block_h) / 2;
-        let rule = self.rule_line().cyan().to_string();
-        let mut cells = vec![
-            Cell::new(1, top, rule.clone()),
-            cell_centered(
-                top + 1,
-                "s i k w u  —  Hong Kong mahjong".bold().to_string(),
-                w,
-            ),
-            Cell::new(1, top + 2, rule),
-        ];
-        // Shift the paragraph cells down by `top`.
+        let top = 1 + (inner - block_h) / 2;
+        let mut cells = self.outer_box();
+        cells.push(cell_centered(
+            top,
+            "s i k w u  —  Hong Kong mahjong".bold().to_string(),
+            w,
+        ));
+        // Shift the paragraph cells down to the block.
         for c in paras_cells {
-            cells.push(Cell::new(c.col, c.row + top + 4, c.text));
+            cells.push(Cell::new(c.col, c.row + top + 2, c.text));
         }
         self.draw(&cells);
         let _ = self.wait_key();
