@@ -393,22 +393,20 @@ pub fn river_chip_wall(ids: &[TileId], per_col: usize) -> (Vec<String>, usize) {
     (out, cols * 5 - 1)
 }
 
-/// The remaining wall as a grid of `▯` marks: a `ceil(sqrt(n))` ×
-/// `ceil(sqrt(n))` square, filled row-major, so it loses exactly one
-/// mark per draw — capped at `max_rows` tall (a squarish rectangle)
-/// when the window is too short for the full square. The mark count
-/// is always exactly `n`. The marks are plain characters for the
-/// caller to style; an empty wall yields no rows.
-pub fn wall_grid(n: usize, max_rows: usize) -> Vec<String> {
-    if n == 0 || max_rows == 0 {
-        return Vec::new();
+/// The remaining wall's back: one blank board tile — no character
+/// inside (the face is hidden; the wall's size is read from the count
+/// the table prints beside it). The box scheme gets the 3×4-cell
+/// bordered tile like every other board tile; the glyph schemes get
+/// one blank mark.
+pub fn tile_back(scheme: Scheme) -> Vec<String> {
+    match scheme {
+        Scheme::Box => vec![
+            "┌──┐".dim().to_string(),
+            "│  │".dim().to_string(),
+            "└──┘".dim().to_string(),
+        ],
+        _ => vec!["▯".dim().to_string()],
     }
-    let side = (n as f64).sqrt().ceil() as usize;
-    let rows = side.min(max_rows).max(1);
-    let cols = n.div_ceil(rows);
-    (0..rows)
-        .map(|r| "▯".repeat((cols * (r + 1)).min(n) - r * cols))
-        .collect()
 }
 
 /// One exposed meld as board tiles: the dim meld word plus the
@@ -1144,38 +1142,17 @@ mod tests {
     }
 
     #[test]
-    fn wall_grid_loses_one_tile_per_draw() {
-        assert!(wall_grid(0, 100).is_empty());
-        let s = wall_grid(67, 100);
-        assert_eq!(s.len(), 9, "a 9-side square, 9 rows");
-        assert_eq!(cells(&s[0]), 8, "cols = ceil(67/9)");
-        assert_eq!(cells(&s[8]), 3, "the last row is partial");
-        let total: usize = s.iter().map(|r| cells(r)).sum();
-        assert_eq!(total, 67);
-        // a draw shrinks the square by exactly one mark
-        let s2 = wall_grid(66, 100);
-        let total2: usize = s2.iter().map(|r| cells(r)).sum();
-        assert_eq!(total2, 66);
-        // a perfect square is exact
-        let s = wall_grid(16, 100);
-        assert_eq!(s.len(), 4);
-        assert!(s.iter().all(|r| cells(r) == 4));
-    }
-
-    #[test]
-    fn wall_grid_caps_at_max_rows() {
-        // 67 tiles would be a 9×8 square; capped at 4 rows it
-        // flattens to a 4×17 rectangle — still exactly 67 marks.
-        let s = wall_grid(67, 4);
-        assert_eq!(s.len(), 4);
-        assert_eq!(cells(&s[0]), 17, "cols = ceil(67/4)");
-        assert_eq!(cells(&s[3]), 16, "the last row is partial");
-        let total: usize = s.iter().map(|r| cells(r)).sum();
-        assert_eq!(total, 67);
-        // a cap larger than the square is a no-op
-        assert_eq!(wall_grid(67, 9), wall_grid(67, 100));
-        // a zero cap yields no rows
-        assert!(wall_grid(67, 0).is_empty());
+    fn tile_back_is_a_blank_board_tile() {
+        let b = tile_back(Scheme::Box);
+        assert_eq!(plain(&b[0]), "┌──┐");
+        assert_eq!(plain(&b[1]), "│  │");
+        assert_eq!(plain(&b[2]), "└──┘");
+        // The glyph schemes' back is a single blank row.
+        for scheme in [Scheme::Emoji, Scheme::English] {
+            let back = tile_back(scheme);
+            assert_eq!(back.len(), 1);
+            assert_eq!(cells(&plain(&back[0])), 1);
+        }
     }
 
     #[test]

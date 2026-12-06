@@ -4,10 +4,12 @@
 //! default) the same 3×4-cell bordered tiles as in hand. The three
 //! opponents sit relative to you (the opposite seat across the top,
 //! the left-hand seat on the left, the right-hand seat on the
-//! right), you across the bottom, and the middle holds the last
-//! discard as a full tile labelled with its discarding seat, beside
-//! the remaining wall as a square of tile marks that loses one tile
-//! each time a draw shrinks the wall. The two side seats' rivers
+//! right), you across the bottom, and the middle holds the remaining
+//! wall as a single blank tile (the tile back) with the wall's count
+//! beside it, and beneath it the last discard — a full tile labelled
+//! with its discarding seat in the roomiest zones, one labelled line
+//! in the compact language (`north · discards 5s`) in the tighter
+//! ones. The two side seats' rivers
 //! grow vertically: columns of tiles, filled down and then toward
 //! the middle. Every seat — including yours — shows its score, river,
 //! and exposed melds, so the table reads like a physical mahjong
@@ -27,7 +29,12 @@
 //! deal (80×24) does not flip tiers mid-hand or at the next deal —
 //! the board's visual style is stable for the whole match. A window
 //! resize clears the stickiness, so a new size gets a fresh tier
-//! choice (a bigger window earns the richest tier that fits it).
+//! choice: the richest tier whose bands fit *and* whose middle zone
+//! still holds the wall block (the back plus the discard's line). A
+//! window whose richest tier would leave the zone too small for the
+//! block falls back to the tier with the biggest zone (the block
+//! degrades inside it — see below) rather than serving a board whose
+//! middle goes dark.
 //!
 //! The layout is *positioned*, not streamed: line wrap is disabled,
 //! and every element is drawn at an absolute (col, row) computed from
@@ -38,12 +45,12 @@
 //! band of the content zone — the opposite seat's river and melds
 //! pinned to the top, your label, river and melds pinned to the
 //! bottom, the side strips' walls and melds sharing those same
-//! bands, and the middle zone (wall grid, last-discard tile, feed)
+//! bands, and the middle zone (wall back, last-discard tile, feed)
 //! between them at a fixed position. Adding tiles to a river or a
 //! meld grows its band's content in place and never moves an anchor
-//! row; the wall block stays centered in the middle zone even as it
-//! loses one mark per draw. The top border carries the opposite
-//! seat's label, the hand header, and the wall count; the action
+//! row; the wall block stays centered in the middle zone. The top
+//! border carries the opposite seat's label and the hand header; the
+//! action
 //! area (note, hand, selector, status) sits inside the box directly
 //! above the bottom border. A resize re-measures the window and the
 //! next redraw re-lays out every element at its new position —
@@ -52,24 +59,25 @@
 //! table needs.
 //!
 //! On the tightest windows the middle zone degrades gracefully: the
-//! wall grid drops out first (the count stays in the top border),
-//! then the last-discard tile (the discard stays narrated in the
-//! feed). Two known limits: the bottom band moves one row when the
+//! last discard's full tile drops to the one-line form first, then
+//! the line drops out (the discard stays narrated in the feed), then
+//! the wall back itself (the count drops with it).
+//! Two known limits: the bottom band moves one row when the
 //! action area's height changes between phases (a claims frame is a
 //! row taller than a discard frame), and a side seat holding four
 //! exposed melds on a very tight window can spill its fourth meld
 //! line onto the note row.
 //!
 //! ```text
-//! ┌ west · 0 pts ───────hand 1 · round East · dealer East────────wall 34
+//! ┌ west · 0 pts ───────hand 1 · round East · dealer East────────────────
 //! │ south · 0 pts · Su      4p 6p 9m Rd S 5m 8s 2p E    north · 0 pts
 //! │                          [chow 4s 5s 6s]                   · Ba
 //! │ ╭8s╮╭1m╮                                              ╭1p╮╭5m╮
 //! │ ╰──╯╰──╯                                              ╰──╯╰──╯
-//! │  ╭2s╮ ╭8p╮             north · discards           ┌──┐ ╭5m╮ ╭8m╮
-//! │  ╰──╯ ╰──╯         ▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯        │6m│ ╰──╯ ╰──╯
-//! │  ╭S ╮ ╭2m╮         ▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯        └──┘ ╭2p╮ ╭S ╮
-//! │  ╰──╯ ╰──╯         North: discards 6m              ╰──╯ ╰──╯
+//! │  ╭2s╮ ╭8p╮               ┌──┐                        ╭5m╮ ╭8m╮
+//! │  ╰──╯ ╰──╯               │  │ × 34               ╰──╯ ╰──╯
+//! │  ╭S ╮ ╭2m╮               └──┘                        ╭2p╮ ╭S ╮
+//! │  ╰──╯ ╰──╯            north · discards 5s            ╰──╯ ╰──╯
 //! │  ╭4s╮ ╭2s╮             you (east) · 0 pts · Or · dealer
 //! │  ╰──╯ ╰──╯             3p 1s 6p 1m Wd 5p Rd 8s 7s 2m N 1s
 //! │               [pung 7p]                       [chow 3p 4p 5p]
@@ -88,12 +96,13 @@
 //!                       ┌──┐ ┌──┐ ┌──┐                         │
 //!                       │8s│ │ E│ │9m│                         │
 //!                       └──┘ └──┘ └──┘                         │
-//!  ┌──┐                 wall 67          west · discards        │
-//!  │5m│              ▯▯▯▯▯▯▯▯▯           ┌──┐                   │
-//!  └──┘              ▯▯▯▯▯▯▯▯▯           │8s│                   │
-//!  ┌──┐              ▯▯▯▯▯▯▯▯▯           └──┘                   │
-//!  │7d│              ▯▯▯▯▯▯▯▯▯                                    │
-//!  └──┘                                                        │
+//!  ┌──┐                         ┌──┐                          │
+//!  │5m│                        │  │ × 67                     │
+//!  └──┘                         └──┘                          │
+//!  ┌──┐                  west · discards                      │
+//!  │7d│                        ┌──┐                          │
+//!  └──┘                        │8s│                          │
+//!                               └──┘                          │
 //!                    you (east) · 0 pts                         │
 //!  it's your turn — the deal (14 tiles) · discard one of your 14│
 //!                 ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ┌──┐ ... ┌──┐      │
@@ -486,6 +495,25 @@ impl Selector {
         self.items.iter().map(|item| item.cmd).collect()
     }
 
+    /// Re-derive the tile mode for the current wrap width: the box
+    /// scheme shows a hand as 3-row box tiles only while the whole
+    /// hand fits on one row, and compact codes otherwise. The mode
+    /// is re-derived on every draw, so a live resize — a shrink
+    /// that makes the big tiles wrap, a grow that lets them fit
+    /// again — changes the mode with the window (the build-time
+    /// mode is only the initial value).
+    fn refresh_mode(&mut self, wrap: usize) {
+        let tiles = self
+            .items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::Tile(_)))
+            .count();
+        let big = tiles > 0
+            && self.scheme == Scheme::Box
+            && tiles * tiles::BOX_TILE_W + tiles.saturating_sub(1) <= wrap;
+        self.mode = if big { TileMode::Big } else { TileMode::Mini };
+    }
+
     /// The entries laid out at `wrap` cells per row (greedy), plus
     /// the caret's position: `(row, col)` — the row index at which
     /// the caret's own row is inserted (directly beneath the row
@@ -717,6 +745,25 @@ impl Cell {
 /// column capacity. Produced by the pure `fit` check inside
 /// [`Repl::card_table_pass`], so the height search can test candidates
 /// without re-rendering.
+/// The middle-zone block's variant, chosen by the fit: the richest
+/// form of the block that the zone's top part can hold, so the block
+/// renders whole (never half a form).
+#[derive(Clone, Copy, PartialEq)]
+enum ZoneVariant {
+    /// The wall back and its count alone (the tightest zones, and
+    /// the deal frame before any discard).
+    Back,
+    /// The wall back and its count, and the last discard as one
+    /// labelled line in the compact language
+    /// (`west · discards 8s` — the seat, the verb, the tile's
+    /// suit-colored code).
+    Line,
+    /// The wall back and its count, and the last discard as a full
+    /// board tile under a label naming its discarding seat (the card
+    /// tier's roomy zones).
+    Full,
+}
+
 struct BandGeo {
     /// The content zone's last row (rows 1..=hi).
     hi: usize,
@@ -732,17 +779,27 @@ struct BandGeo {
     feed_n: usize,
     /// The side strips' width (cells).
     strip_w: usize,
-    /// The wall grid's rows inside the zone (0 = the grid dropped
-    /// out; the wall count stays in the top border).
-    grid_rows: usize,
-    /// Whether the last-discard tile renders in the zone (false when
-    /// the zone's body is too small for it; the discard stays
-    /// narrated in the feed).
-    tile_visible: bool,
+    /// The zone block's form (see [`ZoneVariant`]).
+    variant: ZoneVariant,
     /// The center's width (cells).
     cw: usize,
     /// The side walls' tiles per column.
     per_col: usize,
+}
+
+/// One card-table pass's result: the positioned cells, the height
+/// the pass served, and the middle zone's height (`t + feed_n` —
+/// the wall block's top part plus the feed's slice). The zone's
+/// height lets the pass choice in [`card_table`] prefer a pass
+/// whose zone still holds the wall block over one whose bands fit
+/// but whose zone would go dark.
+struct PassOut {
+    /// The positioned cells for the frame.
+    cells: Vec<Cell>,
+    /// The content height the pass served.
+    h: usize,
+    /// The middle zone's height (rows).
+    zone: usize,
 }
 
 fn cell_centered(row: usize, text: String, w: usize) -> Cell {
@@ -831,8 +888,8 @@ impl Repl {
     }
 
     /// The resize notice with the card table's required size: the
-    /// table reports how big the window must be to hold the rivers,
-    /// melds, and the wall square as tiles.
+    /// table reports how big the window must be to hold the rivers
+    /// and melds as tiles.
     fn draw_notice_req(&self, rw: usize, rh: usize) {
         let w = self.term_w;
         let h = self.term_h;
@@ -947,80 +1004,63 @@ impl Repl {
         tiles::wrap_cells(&text, wrap.max(4), 0)
     }
 
-    /// The table's middle: the last discard as a full board tile,
-    /// labelled with its discarding seat, beside the remaining wall
-    /// as a square of tile marks that loses one tile per draw. The
-    /// label row carries the wall count (centered over the square)
-    /// and the discard label (centered over the tile); the tile sits
-    /// centered under its label. The rows are plain styled strings —
-    /// the caller centers each on the window.
-    /// The middle-zone block: the remaining wall's grid of marks
-    /// beside the last discard (a full board tile under a label
-    /// naming its discarding seat). The block is a label row plus
-    /// body rows; the caller centers it in the fixed middle zone.
-    /// (The wall's *count* lives in the top border, so the block's
-    /// height does not depend on it.)
+    /// The middle-zone block in its fitted form: the remaining wall
+    /// as a single blank tile (the tile back — the face is hidden)
+    /// with the wall's count beside it, and, beneath it, the last
+    /// discard in the chosen [`ZoneVariant`] (a full board tile under
+    /// a label, one labelled line in the compact language
+    /// `west · discards 8s`, or nothing). Every row is centered on
+    /// the block's widest row; the caller centers the block in the
+    /// fixed middle zone's top part. The rows are plain styled
+    /// strings.
     fn zone_rows(
         &self,
+        wall_n: usize,
         last: Option<(Seat, TileKind)>,
-        square: Vec<String>,
         scheme: Scheme,
+        variant: ZoneVariant,
     ) -> Vec<String> {
-        if square.is_empty() && last.is_none() {
-            return Vec::new();
-        }
-        let tile = last.map(|(_, kind)| tiles::board_tile(Some(kind), scheme));
-        let label_right = match last {
-            Some((seat, _)) => {
-                let dir = format!("{:?}", seat).to_lowercase().blue().to_string();
-                format!("{dir} {}", "· discards".dim())
-            }
-            None => String::new(),
-        };
-        let width_left = square.first().map(|s| tiles::cells(s)).unwrap_or(0);
-        let tile_w = tile.as_ref().map(|t| tiles::cells(&t[0])).unwrap_or(0);
-        let right_w = tiles::cells(&label_right).max(tile_w);
-        let gap = usize::from(tile.is_some()) * 2;
-        let body = square.len().max(tile.as_ref().map_or(0, |t| t.len()));
-        // The label row exists only with the discard tile; a bare
-        // grid (no discard yet) starts at its first row.
-        let label_row = usize::from(last.is_some());
-        let height = if body == 0 { 0 } else { label_row + body };
-        let mut out = vec![String::new(); height];
-        if gap > 0 {
-            out[0].push_str(&" ".repeat(width_left + gap));
-            let pad = (right_w - tiles::cells(&label_right)) / 2;
-            out[0].push_str(&" ".repeat(pad));
-            out[0].push_str(&label_right);
-        }
-        // The body rows: the square on the left, the tile on the
-        // right (centered under its label).
-        for (i, row) in square.iter().enumerate() {
-            let pad = width_left.saturating_sub(tiles::cells(row)) / 2;
-            out[i + label_row].push_str(&" ".repeat(pad));
-            out[i + label_row].push_str(&row.as_str().dim().to_string());
-            if gap > 0 {
-                out[i + label_row].push_str(&" ".repeat(gap));
-            }
-            if let Some(t) = &tile {
-                if i < t.len() {
-                    let pad = (right_w - tiles::cells(&t[i])) / 2;
-                    out[i + label_row].push_str(&" ".repeat(pad));
-                    out[i + label_row].push_str(&t[i]);
+        let back = tiles::tile_back(scheme);
+        // The count sits beside the back's middle row (the glyph
+        // schemes' single row is its own middle).
+        let count = format!("× {wall_n}").dim().to_string();
+        let mid = back.len() / 2;
+        let mut out = back
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                if i == mid {
+                    format!("{row}  {count}")
+                } else {
+                    row.clone()
                 }
-            }
-        }
-        // An empty wall leaves the tile rows under the label alone.
-        if square.is_empty() {
-            if let Some(t) = &tile {
-                for (i, row) in t.iter().enumerate() {
-                    let pad = (right_w - tiles::cells(row)) / 2;
-                    out[i + label_row].push_str(&" ".repeat(pad));
-                    out[i + label_row].push_str(row);
+            })
+            .collect::<Vec<_>>();
+        if let Some((seat, kind)) = last {
+            let dir = format!("{:?}", seat).to_lowercase().blue().to_string();
+            match variant {
+                ZoneVariant::Full => {
+                    out.push(format!("{dir} {}", "· discards".dim()));
+                    out.extend(tiles::board_tile(Some(kind), scheme));
                 }
+                ZoneVariant::Line => {
+                    out.push(format!(
+                        "{dir} {} {}",
+                        "· discards".dim(),
+                        tiles::feed_tile(kind, scheme)
+                    ));
+                }
+                ZoneVariant::Back => {}
             }
         }
-        out
+        // Center every row on the block's widest row.
+        let width = out.iter().map(|r| tiles::cells(r)).max().unwrap_or(0);
+        out.into_iter()
+            .map(|row| {
+                let w = tiles::cells(&row);
+                format!("{}{}", " ".repeat((width - w) / 2), row)
+            })
+            .collect()
     }
 
     /// The card table: a bordered rectangle in which every river and
@@ -1029,16 +1069,18 @@ impl Repl {
     /// across the top, the left-hand and right-hand seats in the
     /// side strips, the viewer across the bottom). The side seats'
     /// rivers are vertical walls of tiles: columns of tiles, filled
-    /// down and then toward the middle. The middle holds the last
-    /// discard as a full tile labelled with its discarding seat and
-    /// the remaining wall as a square of tile marks that loses one
-    /// tile per draw; the recent feed fills the spare middle rows.
+    /// down and then toward the middle. The middle holds the
+    /// remaining wall as a single blank tile (the tile back) with
+    /// the wall's count beside it, and beneath it the last discard —
+    /// a full tile labelled with its discarding seat in the roomiest
+    /// zones, one labelled line in the compact language in the
+    /// tighter ones; the recent feed fills the spare middle rows.
     ///
     /// Returns the table's cells (absolute rows `0..th-1`, the
     /// bottom border on row `th-1`) and the total height, or the
     /// required window size when the table cannot fit.
     /// The card table for the current window (see
-    /// [`card_table_at`](Repl::card_table_at)).
+    /// [`card_table`](Repl::card_table)).
     fn card_table(
         &mut self,
         engine: &Engine,
@@ -1052,9 +1094,16 @@ impl Repl {
         // into extra columns beside the strip instead of widening
         // it. The sticky pass — the one that rendered the previous
         // board frame — leads the order so the board's visual style
-        // stays stable across hands and while the rivers grow. When
-        // nothing fits, report the smallest required height — the
-        // shortest window growth that recovers the board.
+        // stays stable across hands and while the rivers grow.
+        // A pass is *chosen* only while its middle zone still holds
+        // the wall block's standard form (the back plus the
+        // discard's line): a pass whose bands fit but whose zone
+        // would go dark is skipped in favor of a richer zone, and
+        // when no pass reaches the line the one with the biggest
+        // zone serves anyway (the block degrades inside it rather
+        // than the frame failing). When no pass's bands fit at
+        // all, report the smallest required height — the shortest
+        // window growth that recovers the board.
         const PASSES: [(bool, usize); 4] = [(true, 18usize), (true, 10), (false, 20), (false, 10)];
         let mut order = [0usize, 1, 2, 3];
         if let Some(sticky) = self.sticky_pass {
@@ -1064,7 +1113,13 @@ impl Repl {
                 .expect("sticky is a pass index");
             order.swap(0, pos);
         }
+        // The zone's height in the wall block's standard form (the
+        // back's rows plus the discard's line).
+        let line_zone = tiles::board_tile_rows(self.glyphs) + 1;
         let mut fails: Vec<(usize, usize)> = Vec::new();
+        // The best degraded candidate: the pass with the biggest
+        // middle zone among those whose bands fit.
+        let mut best: Option<(usize, usize, PassOut)> = None;
         for &i in &order {
             match self.card_table_pass(
                 engine,
@@ -1074,12 +1129,25 @@ impl Repl {
                 PASSES[i].0,
                 PASSES[i].1,
             ) {
-                Ok(t) => {
-                    self.sticky_pass = Some(i);
-                    return Ok(t);
+                Ok(out) => {
+                    if out.zone >= line_zone {
+                        self.sticky_pass = Some(i);
+                        return Ok((out.cells, out.h));
+                    }
+                    let better = match &best {
+                        Some((b, _, _)) => out.zone > *b,
+                        None => true,
+                    };
+                    if better {
+                        best = Some((out.zone, i, out));
+                    }
                 }
                 Err(req) => fails.push(req),
             }
+        }
+        if let Some((_, i, out)) = best {
+            self.sticky_pass = Some(i);
+            return Ok((out.cells, out.h));
         }
         Err(fails
             .iter()
@@ -1088,6 +1156,8 @@ impl Repl {
             .expect("the four passes all returned a result above"))
     }
 
+    /// One card-table pass: the fitted bands and the positioned
+    /// cells, or the smallest taller window that would fit them.
     fn card_table_pass(
         &self,
         engine: &Engine,
@@ -1096,7 +1166,7 @@ impl Repl {
         h: usize,
         card_rivers: bool,
         wall_hold: usize,
-    ) -> Result<(Vec<Cell>, usize), (usize, usize)> {
+    ) -> Result<PassOut, (usize, usize)> {
         let obs = engine.observe(self.viewer());
         let scheme = self.glyphs;
         let rows_per = tiles::board_tile_rows(scheme);
@@ -1220,9 +1290,9 @@ impl Repl {
         let max_strip = (w.saturating_sub(4 + 21) / (2 * wall_stride)).max(1);
         // Fit the fixed bands into a window of `hc` rows: the pure
         // geometry — the side strip's fixed point, the bands' sizes,
-        // and the middle zone. `None` when the bands plus the zone's
-        // minimum (the last discard's label row plus its three tile
-        // rows, five rows) do not fit.
+        // and the middle zone. `None` when the bands do not fit
+        // (the middle zone degrades rather than failing: the
+        // last-discard tile, then the wall back itself).
         let fit = |hc: usize| -> Option<BandGeo> {
             let hi = hc.saturating_sub(2 + action_h);
             let mut strip_cols = 1usize;
@@ -1270,62 +1340,55 @@ impl Repl {
                 return None;
             }
             let cm = hi - 1 - 2 * ro - 2 * mo;
+            // The zone block's forms, tallest first: the wall back
+            // (one board tile's rows) and, beneath it, the last
+            // discard — a label row plus its board-tile rows (the
+            // card tier's roomy zones), or one labelled line in the
+            // compact language (the other zones). The form is
+            // chosen on the zone's whole height: the full tile is
+            // worth its rows from a full block up (below that it
+            // would cost the feed every line), the one-line form
+            // from its own rows up, and below three rows even the
+            // back alone drops out (the bands, not the zone, are
+            // the frame's minimum — the discard stays narrated in
+            // the rivers).
+            let back_rows = rows_per;
+            let line_rows = back_rows + 1;
+            let full_rows = back_rows + 1 + usize::from(card_rivers) * rows_per;
+            let variant = match last {
+                Some(_) if card_rivers && cm >= full_rows => ZoneVariant::Full,
+                Some(_) if cm >= line_rows => ZoneVariant::Line,
+                _ => ZoneVariant::Back,
+            };
+            let block_rows = match variant {
+                ZoneVariant::Full => full_rows,
+                ZoneVariant::Line => line_rows,
+                ZoneVariant::Back => back_rows,
+            };
             // The feed keeps a fixed slice of the middle zone's
-            // bottom (a moving feed would move the centered wall):
-            // at most three lines, and the zone block keeps at least
-            // four rows.
-            let feed_n = cm.saturating_sub(4).min(3);
-            let t = cm - feed_n;
+            // bottom (a moving feed would move the centered block):
+            // at most three lines, and the zone's top part keeps
+            // the block (which the zone's height already vetted).
+            // When even the back alone does not fit, the whole
+            // zone is feed (the block renders nothing, and the
+            // rows would otherwise go dark).
+            let (feed_n, t) = if cm >= block_rows {
+                let feed_n = cm.saturating_sub(block_rows).min(3);
+                (feed_n, cm - feed_n)
+            } else {
+                let feed_n = cm.min(3);
+                (feed_n, cm - feed_n)
+            };
             // The side wall's column capacity (the wall band runs
             // from the third row down to the row above your meld
             // band).
             let sw_avail = hi.saturating_sub(2 + mo);
             let per_col = (sw_avail / side_rows_per).max(1);
-            // The zone block (the label row plus the wall grid beside
-            // the last-discard tile) must fit the zone's top part:
-            // the grid is capped to t-1 rows, the tile takes its own
-            // rows, and the rare overflow columns (river tiles beyond
-            // the strip's capacity) reserve their width at the zone's
-            // edges.
-            let ov_l = obs.rivers[left.index()]
-                .len()
-                .saturating_sub(strip_cols * per_col);
-            let ov_r = obs.rivers[right.index()]
-                .len()
-                .saturating_sub(strip_cols * per_col);
-            let ov_cols_l = ov_l.div_ceil(per_col);
-            let ov_cols_r = ov_r.div_ceil(per_col);
-            let ovl_zone = wall_stride * ov_cols_l;
-            let ovr_zone = wall_stride * ov_cols_r;
-            let zone_avail = cw.saturating_sub(ovl_zone).saturating_sub(ovr_zone);
             // The zone block degrades gracefully when the zone's top
-            // part is too small: the wall grid drops out first (the
-            // count stays in the top border), then the last-discard
-            // tile (the discard stays narrated in the feed).
-            let body_max = t.saturating_sub(usize::from(last.is_some()));
-            let tile_rows = rows_per * usize::from(last.is_some());
-            let tile_visible = last.is_some() && tile_rows <= body_max;
-            let gap = 2 * usize::from(tile_visible);
-            let tile_w = if tile_visible {
-                last.map(|(_, k)| tiles::board_tile_width(Some(k), scheme))
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            let grid_rows = if wall_n > 0 {
-                let mut side = 1usize;
-                while side * side < wall_n {
-                    side += 1;
-                }
-                let r = side.min(body_max);
-                if r > 0 && wall_n.div_ceil(r) + gap + tile_w <= zone_avail {
-                    r
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
+            // part is too small: the last-discard tile drops out
+            // first (the discard stays narrated in the feed), then
+            // the wall back itself (the count drops with it — the
+            // bands, not the zone, are the frame's minimum).
             Some(BandGeo {
                 hi,
                 ro,
@@ -1336,8 +1399,7 @@ impl Repl {
                 cw,
                 per_col,
                 strip_cols,
-                grid_rows,
-                tile_visible,
+                variant,
             })
         };
         // The bands for this window, or the smallest *taller*
@@ -1372,8 +1434,7 @@ impl Repl {
             cw,
             per_col,
             strip_cols,
-            grid_rows,
-            tile_visible,
+            variant,
         } = geo;
 
         // The bands' absolute rows (content zone rows 1..=hi): the
@@ -1427,24 +1488,12 @@ impl Repl {
         let label_l = tiles::wrap_cells(&label_of(left), strip_w, 0);
         let label_r = tiles::wrap_cells(&label_of(right), strip_w, 0);
 
-        // The wall grid, capped by the fit's grid rows (the zone's
-        // top part minus the feed's fixed slice): it stays a square
-        // while there is room, then flattens to a squarish
-        // rectangle (still exactly `n` marks, still losing one per
-        // draw), and drops out entirely on the tightest windows (the
-        // count stays in the top border).
-        let wall_rows = if grid_rows > 0 {
-            tiles::wall_grid(wall_n, grid_rows)
-        } else {
-            Vec::new()
-        };
-
         let mut cells = Vec::new();
         // The top border carries, left to right: the opposite seat's
-        // label, the hand header (centered), and the wall's count —
-        // all fixed in row 0.
+        // label and the hand header (centered) — all fixed in row 0.
+        // (The wall's count lives with the wall back in the middle
+        // zone.)
         let top_label = self.seat_label(&obs, opposite, false);
-        let wall_count = format!("wall {wall_n}").dim().to_string();
         let header = format!(
             "hand {} · round {:?} · dealer {:?}",
             self.hand_no, obs.round_wind, obs.dealer
@@ -1454,8 +1503,7 @@ impl Repl {
         let border_w = w.saturating_sub(2);
         let (header, hw) = {
             let h0 = tiles::cells(&header);
-            let avail =
-                border_w.saturating_sub(2 + tiles::cells(&top_label) + tiles::cells(&wall_count));
+            let avail = border_w.saturating_sub(2 + tiles::cells(&top_label));
             if h0 <= avail {
                 (header.clone(), h0)
             } else {
@@ -1470,24 +1518,20 @@ impl Repl {
                 }
             }
         };
-        let left_pad = (border_w.saturating_sub(hw))
-            .saturating_sub(2 + tiles::cells(&top_label) + tiles::cells(&wall_count))
-            / 2;
+        let left_pad =
+            (border_w.saturating_sub(hw)).saturating_sub(2 + tiles::cells(&top_label)) / 2;
         let right_pad = border_w
-            .saturating_sub(2 + tiles::cells(&top_label) + tiles::cells(&wall_count) + hw)
+            .saturating_sub(2 + tiles::cells(&top_label) + hw)
             .saturating_sub(left_pad);
         cells.push(Cell::new(
             0,
             0,
             format!(
-                "┌ {} {}{}{}{}{}{}",
+                "┌ {} {}{}{} ┐",
                 top_label,
                 "─".repeat(left_pad),
                 header,
-                "─".repeat(right_pad),
-                wall_count,
-                " ",
-                "┐"
+                "─".repeat(right_pad)
             ),
         ));
         // The opposite seat, pinned to the top: the river
@@ -1515,11 +1559,48 @@ impl Repl {
         let ovl_zone = wall_stride * ov_cols_l;
         let ovr_zone = wall_stride * ov_cols_r;
         let zone_avail = cw.saturating_sub(ovl_zone).saturating_sub(ovr_zone).max(1);
-        // The zone block (the wall grid beside the last discard)
-        // vertically centered in the zone's top part — fully
-        // centered, and still, because the zone and the feed slice
-        // are fixed.
-        let zone = self.zone_rows(if tile_visible { last } else { None }, wall_rows, scheme);
+        // The zone block in its fitted form, vertically centered in
+        // the zone's top part — fully centered, and still, because
+        // the zone and the feed slice are fixed. (The fit already
+        // chose the richest form the top part holds; when even the
+        // back alone would not fit, the zone stays empty and the
+        // bands, not the zone, are the frame's minimum.) The block
+        // must also fit the zone's *clear* width (the center minus
+        // the side walls' overflow columns, which print over the
+        // zone): when the richest form that fits the height is too
+        // wide, it degrades (full tile, then the one-line discard,
+        // then the back alone) until its rows sit clear of the walls.
+        let ladder: [ZoneVariant; 3] = [ZoneVariant::Full, ZoneVariant::Line, ZoneVariant::Back];
+        let start = match variant {
+            ZoneVariant::Full => 0,
+            ZoneVariant::Line => 1,
+            ZoneVariant::Back => 2,
+        };
+        let form_rows = |v: ZoneVariant| -> usize {
+            match v {
+                ZoneVariant::Full => rows_per + 1 + rows_per,
+                ZoneVariant::Line => rows_per + 1,
+                ZoneVariant::Back => rows_per,
+            }
+        };
+        let mut zone: Vec<String> = Vec::new();
+        for &v in &ladder[start..] {
+            if t < form_rows(v) {
+                continue; // the top part is too short for this form
+            }
+            let z = self.zone_rows(wall_n, last, scheme, v);
+            let zw = z.iter().map(|r| tiles::cells(r)).max().unwrap_or(0);
+            if zw <= zone_avail {
+                zone = z;
+                break;
+            }
+            // The form is wider than the clear region (the side
+            // walls' overflow columns print over the zone): degrade
+            // to the next smaller form. When even the back alone
+            // does not fit, the zone stays empty and serves the
+            // feed alone (the same degradation the height vetoes
+            // apply — the bands, not the zone, are the minimum).
+        }
         let v_off = t.saturating_sub(zone.len()) / 2;
         let zw = zone.iter().map(|r| tiles::cells(r)).max().unwrap_or(0);
         let zone_col0 = cs + ovl_zone + zone_avail.saturating_sub(zw) / 2;
@@ -1636,14 +1717,21 @@ impl Repl {
             h - 1,
             format!("└{}┘", "─".repeat(w.saturating_sub(2))),
         ));
-        Ok((cells, h))
+        // The middle zone's height: the wall block's top part plus
+        // the feed's slice (the fit keeps `t + feed_n == cm`).
+        Ok(PassOut {
+            cells,
+            h,
+            zone: t + feed_n,
+        })
     }
 
     /// The human's prompt frame: the card table (the three
     /// opponents relative to you — opposite across the top, the side
     /// seats' rivers as vertical tile walls — your seat across the
-    /// bottom; the last discard and the shrinking wall square in the
-    /// middle), its box spanning the full terminal height, and the
+    /// bottom; the wall back with its count and the last discard
+    /// beneath it in the middle), its box spanning the full terminal
+    /// height, and the
     /// action area drawn inside the box above the bottom border: a
     /// flashed error, the note, the hand (claims phase only — on
     /// your turn the selector *is* the hand), the selector, and the
@@ -1652,7 +1740,7 @@ impl Repl {
         &mut self,
         engine: &Engine,
         note: &str,
-        sel: &Selector,
+        sel: &mut Selector,
         buffer: &str,
         error: &Option<String>,
         hand_is_selector: bool,
@@ -1662,6 +1750,9 @@ impl Repl {
 
         // Measure the action area (below the table) before placing it.
         let wrap = w.saturating_sub(4);
+        // The hand's tile mode follows the current width (a live
+        // resize can make the big tiles no longer fit, or fit again).
+        sel.refresh_mode(wrap);
         let (sel_rows, caret) = sel.layout(wrap);
         let note_wrap = tiles::wrap_cells(note, wrap, 0);
         let note_rows = note_wrap.len().min(2);
@@ -1794,7 +1885,7 @@ impl Repl {
     }
 
     /// The terminal frame: the card table (your seat across the
-    /// bottom, the last discard and the wall square in the middle)
+    /// bottom, the wall back and the last discard in the middle)
     /// and the bottom-anchored reveal + next-hand prompt.
     fn draw_terminal_frame(&mut self, engine: &Engine, outcome: &Outcome) {
         let w = self.term_w;
@@ -2068,7 +2159,9 @@ impl Repl {
     /// the drawn tile moved last — the way the table shows it), then
     /// the in-turn kongs and `tsumo` when legal. The hand renders as
     /// 3-row box tiles when the box scheme is active and the whole
-    /// hand fits on one row; otherwise as a single line.
+    /// hand fits on one row; otherwise as a single line. The mode is
+    /// re-derived on every draw from the current width
+    /// ([`Selector::refresh_mode`]), so a live resize switches it.
     ///
     /// The selection starts on the freshly drawn tile — the one you
     /// usually want to play — or on the first tile when nothing was

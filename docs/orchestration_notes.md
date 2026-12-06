@@ -35,32 +35,51 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: Epic 4 (claims and kongs) — T4.1.1 COMPLETE; B1
-  (830e733) and B2 (6889702, T4.2.1 part 2) LANDED 2026-11-26;
-  B3 (T4.2.1 part 3, the rob WIN path) FAILED once (32m, context
-  overflow, nothing written — clean tree at B2 state) and the
-  pipeline is PAUSED at user request (computer restart). Resume:
-  restart llama-server, verify n_ctx_slot (~201k; if < ~180k restart
-  again), COMPACT THE PARENT FIRST (it was 133k at the failed launch
-  — the largest parent of any run), then relaunch B3 with the same
-  brief (it is the biggest brief so far — if it overflows again,
-  split into B3a = rob of an ADDED kong [eligibility, D7/D8
-  resolution, both payer modes, cancellation, tests] and B3b =
-  orphans-rob of a CONCEALED kong [orphans-only eligibility, the win
-  reveal, flag-off pins] + the legality/no-boat-rule matrix).
-  A1 = T4.1.1 part 1 (ClaimsOpen phase, eligibility
-  ron/pung/chow, collect-then-commit, priority, multiple rons,
-  boat rule, Pass bookkeeping, chow/pung hand-off, ron outcomes with
-  earthly/last_tile flags, FR-C8 claim-turn rejections, invariant
-  extension); A2 = T4.1.1 part 2 (open kong from discard: eligibility
-  + full resolution — meld, river removal, tail draw with explicit
-  exhaustion → Draw per D1, InTurn { claimant, Tail }; DeadWallTooSmall
-  doc extension); B = T4.2.1 (in-turn kongs: concealed/added,
-  RobKongClaims + rob, orphans-rob-concealed-kong, double-kong,
-  win-on-kong); C = T4.3.1 (ron-side finish: rob-kong payments both
-  payer modes, liability-never-on-ron, flag reset across begin_hand).
-  Then domain → principal review (sequential, over the whole Epic 4
-  commit range). Epic 4 exit: AC-2 (ron), AC-4, AC-5, AC-6 (remainder).
+- Current task: TUI polish (example-only, `examples/repl/`; the
+  engine in `src/` is frozen) — the wall indicator. User request:
+  replace the middle-zone wall grid with a single BLANK tile (the
+  tile back, no character inside) followed by `× <quantity>`, with
+  the last discard rendered beneath it. Landed in `tiles.rs` +
+  `tui.rs` only:
+  * `tiles::tile_back(scheme)` — box scheme: a blank 3-row box tile;
+    glyph schemes: one dim `▯` row (U+25AF, not U+25EF — box
+    drawings).
+  * `ZoneVariant` ladder in the middle zone: Full (back + count +
+    full board-tile discard under a seat label, card tier) → Line
+    (back + count + one compact labelled line, `north · discards 5s`)
+    → Back (back + count alone) → nothing (the zone serves the feed
+    alone). Chosen on the zone's height AND its clear width: the
+    side walls' river overflow columns print over the center, and a
+    form wider than the clear region degrades to the next smaller
+    form.
+  * Zone-aware pass selection in `Repl::card_table`: a pass is
+    chosen only while its middle zone holds the block's standard
+    form (back rows + the discard's line); otherwise the pass with
+    the biggest zone serves anyway (fixed 110×30, where the old
+    selection picked a card-tier pass whose 1-line zone went dark).
+    `card_table_pass` now returns `PassOut { cells, h, zone }`.
+  * `Selector::refresh_mode(wrap)` — the hand's Big/Mini tile mode
+    is re-derived on every draw from the CURRENT width. Previously
+    the mode was fixed at build time: a live shrink (110×30 →
+    60×20) left the hand in Big mode, wrapped it to 6 action rows,
+    and the frame failed with a spurious resize notice.
+  Verification: full bar green (build, 299+1+2+1+22+1 tests,
+  clippy 0, fmt, doc) with the `repl-ui` feature. Pty virtual-screen
+  full matches (seed 42): 80×24, 100×34, 110×30, 120×40 → wall
+  block on all 316 board frames, 0 overflows; 60×20 and 44×24 →
+  graceful degradation (block where the zone is clear, feed-only
+  where the side walls' overflow eats it); live resize 50×15 →
+  110×30 → 60×20 → 44×18 → 100×34 → all correct frames, 0
+  overflows; emoji + english schemes: block on every board frame.
+  Known tight-window limit (pre-existing compact-tier constraint,
+  not a regression): at 44 columns a side river past 12 chips
+  overflows into the center on BOTH sides, and the wall block drops
+  out mid-game (the old wall grid collided the same way).
+  SUPERSEDED (Epic 4, CLOSED 2026-11-28 — see "EPIC 4 CLOSED" below
+  and the verdict history): T4.1.1 COMPLETE; B1 (830e733) and B2
+  (6889702, T4.2.1 part 2) LANDED 2026-11-26; B3 (T4.2.1 part 3,
+  the rob WIN path) landed as B3a (b9a5f33) + B3b (e659131), C
+  (6022d63), double-kong fix (f34b495), polish (9233159).
   USER REQUEST (2026-11-25): after the epic lands, extend
   examples/demo.rs with runnable claims scenarios (pung/chow/ron,
   boat rule, open kong) and provide run instructions.
