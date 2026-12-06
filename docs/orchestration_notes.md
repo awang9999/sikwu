@@ -36,54 +36,45 @@ session reads it first. "Open questions" is the single register the human
 answers from.
 
 - Current task: TUI polish (example-only, `examples/repl/`; the
-  engine in `src/` is frozen) — the hand-result frame. User
-  request: after a hand ends (win / false win / draw), reveal
-  everyone's concealed hand on a dedicated frame and highlight
-  the winning hand in the center. Landed in `tui.rs` only:
-  * `Repl::draw_result_frame` — the new terminal-pause frame
-    (replaces the classic card-table terminal frame). Fits the
-    whole block (result line + all four seat blocks + transfers)
-    in h-3 rows; falls back to the classic frame when it does not
-    fit. `terminal_pause` now takes the `Outcome`.
-  * `Repl::result_cells` — the content: a colored outcome line
-    (red `★ X WINS — N faan (items) — P points`; yellow `✗ X
-    declared a FALSE WIN (no winning shape, or below the minimum
-    faan)`; dim `— draw — the wall ran out, no score change`),
-    then every seat's block (label + concealed hand + melds) —
-    non-winners first in seat order, the (false) winner(s) LAST so
-    the winning hand sits in the lower-middle of the frame — then
-    the transfers/penalty line. A three-step `ResultTier` ladder,
-    tried richest first like the card table's passes: `All` renders
-    EVERY hand as bordered board tiles (like the hand row on the
-    card table — the user's preferred look), `Winner` renders only
-    the winner's hand as board tiles (the others in compact codes),
-    `Codes` uses compact codes for everyone. A `FalseWin` note
-    reminds that the hand is replayed on the same wall (FR-M4);
-    the declarer's hand rides `obs.winner_hands`, so the false
-    winner gets the same ★/bold/board-tile treatment as a real
-    winner.
-  * Public/private boundary respected: winner hands + melds come
-    from the public terminal reveal (`obs.winner_hands`,
-    `RevealedHand`); non-winner hands from `engine.state()` — a
-    local-REPL convenience a networked client would never have.
-  * `Repl::seat_label` now takes the `Points` explicitly instead
-    of reading `obs.scores`: the card table passes the entering
-    scores (unchanged on-screen), the result frame passes the
-    post-hand scores (entering + the hand's transfers — the match
-    layer records them only after the pause, so the observation
-    still carries the entering values at pause time).
-  * The shared top-border builder `Repl::header_border` (previously
-    inlined in the card-table pass) serves both frames.
-  * Verified (pty virtual screen, full match, seed 12 — hand 1 a
-    nine-fan win by East, the rest draws): 100×34 → `All` tier, all
-    four hands as board tiles, 0 overflows, 17 result frames;
-    80×24 → `Winner` tier on the win (the `All` block misses by one
-    row with a two-line result), but `All` on meld-free draw
-    frames; 60×20 → `Codes` tier; 44×24 → `Winner` tier (winner's
-    14 tiles in two wrapped board-tile rows, fits exactly
-    22/22 inner rows), post-hand scores in the labels (winner
-    +768, payers −256); all 0 overflows.
-- Previous task (landed, commit efe28c3): the full-bleed outer
+  engine in `src/` is frozen) — the tenpai readout. User request:
+  show the waits when the human's concealed hand is one tile from a
+  win. Landed in `tui.rs` only, presentation-only (the frozen
+  `Engine::tenpai` API is reused verbatim — no engine, wire, or
+  scoring change):
+  * `draw_select_frame` computes `engine.tenpai(viewer)` on every
+    draw. The engine's query is defined only for the 13-tile state
+    (it returns `[]` for a 14-tile in-turn seat), so the readout
+    appears exactly when the human is between turns — the
+    claims-phase frame, where the 13-tile hand is shown — and
+    never in the in-turn selector frame (14 tiles). Non-empty waits
+    render as a green `tenpai — waits 5p 8s` line in the action
+    area, right after the note: scheme-aware (`feed_tile` — box /
+    english `Gd`, emoji `🀅`), wrapped with `wrap_cells`. Empty
+    waits render nothing (no "not tenpai" noise).
+  * Degrade, don't fail: the line's height is added to the
+    action-area budget; if that extra row would push the card table
+    past its fit, the readout is dropped and the table retried at
+    the base height — a tight window never gets a spurious resize
+    notice because of it.
+  * The readout answers tsumo waits and is house-rule-aware (it
+    reuses the engine's minimum-faan tsumo pipeline); it is the
+    decision line for a claims prompt — e.g. seed 34 waits on Rd,
+    West discards Rd, and `[win]` is offered on the same frame.
+  * Verified (pty virtual screen, seeds 46 + 34 — claims prompts
+    where East is one tile out): the line renders in the bottom
+    band after the claim note; box / emoji / english all correct;
+    0 overflows at 100×34 / 80×24 / 60×20 / 44×24; at 44×18 /
+    50×16 the card table itself doesn't fit so the frame is the
+    pre-existing resize notice (no overflow). Full bar green:
+    build, 7 test groups, clippy 0 both feature modes, fmt, doc.
+- Previous task (landed, commit 3070123): the hand-result frame —
+  a dedicated terminal-pause frame revealing every seat's concealed
+  hand (the winner's in the lower-middle); a three-step `ResultTier`
+  ladder (All / Winner / Codes) renders every hand as bordered
+  board tiles when it fits and degrades to compact codes, then to
+  the classic frame; post-hand scores in the seat labels; verified
+  100×34 / 80×24 / 60×20 / 44×24 + emoji, 0 overflows.
+  PREVIOUS (landed as efe28c3): the full-bleed outer
   border — verified full bar green (build, tests, clippy 0 both
   feature modes, fmt, doc); pty: all static frames full-bleed with
   every state line inside, board frames with the header-only top
@@ -2624,5 +2615,42 @@ the winner's.
   two-line result) but `All` on the meld-free draw frames; 60×20 →
   `Codes`; 44×24 → `Winner`, fitting exactly. 17 result frames
   each, 0 overflows, all exits 0. Full bar green with `repl-ui`.
+- Client-side file only (`examples/repl/tui.rs` + this note); no
+  engine/wire/serde changes.
+
+## 2026-12-06 (cont.) — Tenpai readout (the waits, between turns)
+
+The human's one-tile-from-win state was invisible: `Engine::tenpai`
+was unused by the TUI. Now the waits surface as a green note line in
+the bottom band, exactly when the human is between turns.
+
+- Placement: `draw_select_frame` computes `engine.tenpai(viewer)` on
+  every draw. The engine's query is defined only for the 13-tile
+  state (a 14-tile in-turn seat returns `[]`), so the line appears
+  only in the between-turns frame — the claims phase, where the
+  13-tile hand is shown — and never in the in-turn selector frame
+  (14 tiles). This matters because the TUI is synchronous: the human
+  only sees a fresh frame at their own prompt, so the claims phase is
+  the one between-turns moment that is on screen — and it is exactly
+  the decision moment (claim, or pass and keep the wait).
+- Rendering: non-empty waits render as `tenpai — waits 5p 8s`, green
+  + bold label, the wait tiles scheme-aware via `feed_tile` (box /
+  english `Gd`, emoji `🀅`) and wrapped with `wrap_cells`. Empty waits
+  render nothing (no "not tenpai" noise on every turn). It is the
+  tsumo-wait readout, house-rule-aware (the engine's minimum-faan
+  tsumo pipeline), reused verbatim — no engine change.
+- Degrade, don't fail: the line's height is added to the action-area
+  budget before the card table is fit; if that extra row pushes the
+  table past its fit, the readout is dropped and the table retried at
+  the base height, so a tight window never gets a spurious resize
+  notice because of the line.
+- Verified (pty, seeds 46 + 34 — claims prompts where East is one
+  tile out): `tenpai — waits Gd` (seed 46, hand 1) and `tenpai —
+  waits Rd` (seed 34, hand 5, where West's discard IS the wait and
+  `[win]` is offered on the same frame). box / emoji (`🀅`) / english
+  (`Gd`) all correct; 0 overflows at 100×34 / 80×24 / 60×20 / 44×24;
+  at 44×18 / 50×16 the card table itself doesn't fit so the frame is
+  the pre-existing resize notice (no overflow). Full bar green:
+  build, 7 test groups, clippy 0 both feature modes, fmt, doc.
 - Client-side file only (`examples/repl/tui.rs` + this note); no
   engine/wire/serde changes.

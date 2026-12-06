@@ -1841,17 +1841,55 @@ impl Repl {
         } else {
             self.hand_rows(engine, wrap)
         };
-        let action_h = usize::from(error.is_some())
+        // The tenpai readout: between turns (the human's 13-tile
+        // state) the waits are a green note line above the hand. The
+        // engine's query is defined only for the 13-tile state — a
+        // 14-tile in-turn seat (the selector frame) returns [] — so
+        // it is computed unconditionally and shows up exactly when
+        // the human is one draw from a win. Scheme-aware, wrapped.
+        let mut tenpai_wrap: Vec<String> = {
+            let waits = engine.tenpai(self.viewer());
+            if waits.is_empty() {
+                Vec::new()
+            } else {
+                let tiles = waits
+                    .iter()
+                    .map(|k| tiles::feed_tile(*k, self.glyphs))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                tiles::wrap_cells(
+                    &format!("{} — waits {}", "tenpai".green().bold(), tiles),
+                    wrap,
+                    0,
+                )
+            }
+        };
+        let base_action_h = usize::from(error.is_some())
             + note_rows
             + hand_rows.len()
             + sel_rows.len()
             + usize::from(caret.is_some())
             + 1; // the status row
+        let mut action_h = base_action_h + tenpai_wrap.len();
         let (mut cells, _) = match self.card_table(engine, action_h) {
             Ok(t) => t,
             Err((rw, rh)) => {
-                self.draw_notice_req(rw, rh);
-                return;
+                // The tenpai line pushed the table past its fit: drop
+                // the readout and retry, so it degrades rather than
+                // the frame failing on a tight window.
+                if tenpai_wrap.is_empty() {
+                    self.draw_notice_req(rw, rh);
+                    return;
+                }
+                tenpai_wrap.clear();
+                action_h = base_action_h;
+                match self.card_table(engine, action_h) {
+                    Ok(t) => t,
+                    Err((rw, rh)) => {
+                        self.draw_notice_req(rw, rh);
+                        return;
+                    }
+                }
             }
         };
         if w < MIN_W {
@@ -1868,6 +1906,10 @@ impl Repl {
         }
         for nline in note_wrap.iter().take(note_rows) {
             cells.push(Cell::new(2, r, nline.clone()));
+            r += 1;
+        }
+        for tline in &tenpai_wrap {
+            cells.push(Cell::new(2, r, tline.clone()));
             r += 1;
         }
         if hand_big {
