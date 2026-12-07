@@ -8,7 +8,7 @@ engine in `src/` stays frozen and terminal-free (the TUI is a pure
 presentation layer over the public observation; F1 is unchanged).
 
 **Status legend:** `done` = landed (see git log) · `pending` = not started.
-The 2026-12-07 implementation run — **#3 → #4+#6 → #1+#2 → #11+#12 → #17 → #5+#8** —
+The 2026-12-07 implementation run — **#3 → #4+#6 → #1+#2 → #11+#12 → #17 → #5+#8 → #13** —
 is complete; the rest stay pending.
 
 ## High value — followability
@@ -109,8 +109,19 @@ is complete; the rest stay pending.
 
 ## Minor
 
-13. `pending` — Runtime glyph-scheme toggle (`t` cycles box/english);
-    today restart-only.
+13. `done` — Runtime glyph-scheme toggle. `T` (uppercase — lowercase
+   `t` stays in the buffer, it starts `tsumo`) cycles box ↔ english
+   mid-game. `cycle_scheme` also clears the sticky card-table pass
+   (english tiles are far wider, so a pass chosen under the old scheme
+   may no longer fit — the same reset a resize performs); the selector
+   follows the new scheme and its tile mode re-derives on the next
+   draw. `--tiles` now only picks the starting style. The layout
+   harness now sweeps the english scheme too (it had never been
+   layout-tested — `test_repl` takes a scheme), so the runtime style
+   holds the same in-window/no-overlap invariants. Pinned by
+   `cycle_scheme_toggles_and_clears_sticky`; the help screen, the
+   welcome note, the `--tiles` reference, and the crate docs all point
+   at the toggle.
 14. `pending` — Closing frame ranks the seats (1st–4th) instead of raw scores.
 15. `pending` — Low-wall indicator (the wall count pulses when short —
     exhaustion is a strategic signal).

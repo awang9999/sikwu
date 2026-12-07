@@ -108,9 +108,13 @@
 //! ←/→ move the underbracket, ⏎ plays the selected move. You can also
 //! type a command directly (`d 5m`, `tsumo`, `pass`, `kong c 4s`, …)
 //! and submit it with ⏎; a slip the engine declines is flashed and
-//! the selection stands. The engine remains authoritative: every
-//! offered move comes from `legal_commands` (F1) and is applied
-//! through `apply`; the TUI adds no engine data and no wire changes.
+//! the selection stands. `T` (uppercase — lowercase `t` is typed
+//! into the buffer, it starts `tsumo`) switches the tile style
+//! between the box scheme and bracketed english labels at runtime;
+//! `--tiles` only chooses the starting one. The engine remains
+//! authoritative: every offered move comes from `legal_commands`
+//! (F1) and is applied through `apply`; the TUI adds no engine data
+//! and no wire changes.
 //!
 //! `q`/Esc (with the typed text empty) leaves the table; at a
 //! terminal frame ⏎ (or `y`) starts the next hand and `q`/`n`/Esc
@@ -231,6 +235,9 @@ enum Key {
     H,
     /// The event log overlay.
     Log,
+    /// Cycle the tile scheme (box ↔ english). Uppercase `T` only —
+    /// lowercase `t` is the first letter of a typed `tsumo`.
+    Tiles,
     /// The window was resized — the caller simply redraws.
     Resize,
     Char(char),
@@ -253,12 +260,27 @@ fn to_key(k: &KeyEvent) -> Option<Key> {
         KeyCode::Char('q') | KeyCode::Char('Q') => Some(Key::Q),
         KeyCode::Char('h') | KeyCode::Char('H') => Some(Key::H),
         KeyCode::Char('f') | KeyCode::Char('F') => Some(Key::Log),
+        // Uppercase `T` only — lowercase `t` is typed into the buffer
+        // (it starts `tsumo`).
+        KeyCode::Char('T') => Some(Key::Tiles),
         KeyCode::Char(c) => Some(Key::Char(c)),
         _ => None,
     }
 }
 
 impl Repl {
+    /// Cycle the tile scheme (box ↔ english) — the `T` key. The
+    /// sticky card-table pass is cleared with the scheme: english
+    /// tiles are far wider, so a pass chosen under the old scheme
+    /// may no longer fit (the same reset a resize performs).
+    fn cycle_scheme(&mut self) {
+        self.glyphs = match self.glyphs {
+            Scheme::Box => Scheme::English,
+            Scheme::English => Scheme::Box,
+        };
+        self.sticky_pass = None;
+    }
+
     /// Block until a key the TUI cares about is pressed (or the window
     /// is resized — then [`Key::Resize`]). `None` if the event stream
     /// errors (treated as the user leaving). A bracketed-paste event
@@ -2934,6 +2956,18 @@ impl Repl {
                         buffer.push('h');
                     }
                 }
+                Key::Tiles => {
+                    if buffer.is_empty() {
+                        self.cycle_scheme();
+                        // The selector renders with the scheme it
+                        // was built under — follow the new one (the
+                        // tile mode re-derives from it on the next
+                        // draw, as does the sticky pass choice).
+                        sel.scheme = self.glyphs;
+                    } else {
+                        buffer.push('T');
+                    }
+                }
                 Key::Up | Key::Down => {} // the selector moves horizontally only
                 Key::Resize => {}         // the loop redraws at the new size
                 Key::Char(c) => buffer.push(c),
@@ -3246,10 +3280,8 @@ impl Repl {
     fn welcome(&mut self) -> bool {
         let seat = self.human.expect("the seat is chosen before the welcome");
         let scheme_note = match self.glyphs {
-            Scheme::Box => {
-                "tile glyphs: box (compact codes 5m, E, Rd — restart with --tiles english)"
-            }
-            Scheme::English => "tile glyphs: english labels",
+            Scheme::Box => "tile glyphs: box (compact codes 5m, E, Rd — T switches to english)",
+            Scheme::English => "tile glyphs: english labels (T switches to compact box codes)",
         };
         loop {
             let w = self.term_w;
@@ -3335,6 +3367,7 @@ impl Repl {
             "⏎          play the selected move · submit a typed command",
             "esc        clear the typed text (quit when the text is empty)",
             "f          the event log (any key closes it)",
+            "T          switch the tile style (box ↔ english)",
             "h          this help · q leave the table",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
@@ -3542,8 +3575,8 @@ mod layout_tests {
     }
 
     /// A test-only Repl: a fixed-seed wall, a human at `human`, a
-    /// `w × h` window, box glyphs, no pacing.
-    fn test_repl(human: Seat, w: usize, h: usize) -> Repl {
+    /// `w × h` window, the given glyph scheme, no pacing.
+    fn test_repl(human: Seat, w: usize, h: usize, scheme: Scheme) -> Repl {
         Repl {
             rng: repl::SplitMix64::new(0xC0FFEE),
             human: Some(human),
@@ -3558,7 +3591,7 @@ mod layout_tests {
             prev_hand: Vec::new(),
             last_drawn: None,
             last_discard: None,
-            glyphs: Scheme::Box,
+            glyphs: scheme,
             seed: 0xC0FFEE,
             feed: Vec::new(),
             quit: false,
@@ -3693,24 +3726,48 @@ mod layout_tests {
         ];
         let seats = [Seat::East, Seat::South, Seat::West, Seat::North];
         let hands = 2;
-        for &seat in &seats {
-            for &(w, h) in &sizes {
-                let mut repl = test_repl(seat, w, h);
-                for _ in 0..hands {
-                    repl.hand_no += 1;
-                    drive_hand(&mut repl, 400);
+        // Both glyph schemes: `T` switches between them at runtime
+        // (backlog #13), so the english layout must hold the same
+        // invariants — its tiles are far wider and take different
+        // pass/wrap paths.
+        for &scheme in [Scheme::Box, Scheme::English].iter() {
+            for &seat in &seats {
+                for &(w, h) in &sizes {
+                    let mut repl = test_repl(seat, w, h, scheme);
+                    for _ in 0..hands {
+                        repl.hand_no += 1;
+                        drive_hand(&mut repl, 400);
+                    }
                 }
             }
         }
     }
 
+    /// The `T` key cycles the scheme and clears the sticky card-table
+    /// pass (the english tiles are far wider, so a pass chosen under
+    /// the old scheme may no longer fit — the same reset a resize
+    /// performs).
+    #[test]
+    fn cycle_scheme_toggles_and_clears_sticky() {
+        let mut repl = test_repl(Seat::East, 80, 24, Scheme::Box);
+        assert_eq!(repl.glyphs, Scheme::Box);
+        repl.sticky_pass = Some(0);
+        repl.cycle_scheme();
+        assert_eq!(repl.glyphs, Scheme::English);
+        assert!(repl.sticky_pass.is_none(), "the sticky pass is reset");
+        repl.cycle_scheme();
+        assert_eq!(repl.glyphs, Scheme::Box);
+    }
+
     /// The minimum playable window must serve the deal state (the
     /// table fits before the first move) — the frame's advertised
-    /// floor.
+    /// floor (in the default box scheme; the wider english labels
+    /// may report their own required size instead — the window floor
+    /// is defined for the scheme the window was sized for).
     #[test]
     fn card_table_fits_the_minimum_window_at_deal() {
         for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
-            let mut repl = test_repl(seat, 44, 20);
+            let mut repl = test_repl(seat, 44, 20, Scheme::Box);
             let mut wall = TileId::all();
             repl.rng.shuffle(&mut wall);
             let setup = repl.match_.next_setup(wall);

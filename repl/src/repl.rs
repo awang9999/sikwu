@@ -12,9 +12,10 @@
 //! (`┌──┐/│5m│/└──┘`) and compact codes (`5m`, `E`, `Rd`) for rivers,
 //! melds, and the feed; its widths are exact on every terminal.
 //! `english` is bracketed labels such as `[5 char]`, `[2 bamboo]`,
-//! `[3 dots]`. Selectable with `--tiles <box|english>`. Either way
-//! the stable wire names (`1d`…`9m`, `E`, `R`, `Spring`, …) never
-//! change; the engine and its wire format are untouched.
+//! `[3 dots]`. Selectable with `--tiles <box|english>` — the starting
+//! style only; `T` in the TUI switches between the two at runtime.
+//! Either way the stable wire names (`1d`…`9m`, `E`, `R`, `Spring`, …)
+//! never change; the engine and its wire format are untouched.
 
 use std::time::Duration;
 
@@ -894,7 +895,8 @@ options:
       paces.
   --tiles <box|english>
       How tiles render (client-side only — the wire names 1m, 5s, E
-      never change):
+      never change). This is the starting style; `T` in the TUI
+      switches between the two at runtime:
         box      box-drawn tiles with compact codes (5m, E) — the default
         english  bracketed labels: [5 char], [2 bamboo], [3 dots]
 

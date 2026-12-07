@@ -35,7 +35,29 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task (2026-12-07, after the workspace split): repl UI
+- Current task (2026-12-07, after the #5/#8 run): repl UI backlog
+  item #13 — runtime glyph-scheme toggle (owner request: "Can we
+  implement the tile/letter toggling too?"). Repl-crate-only; the
+  engine in `src/` stayed frozen.
+  * `T` (uppercase — lowercase `t` stays in the buffer, it starts
+    `tsumo`) cycles box ↔ english mid-game. `Key::Tiles` is routed in
+    `to_key`; `Repl::cycle_scheme` flips `glyphs` AND clears
+    `sticky_pass` (english tiles are far wider — a pass chosen under
+    the old scheme may not fit; the same reset a resize performs).
+    The selector carries its own `scheme` field and is updated in the
+    toggle branch (`sel.scheme = self.glyphs`); its `TileMode`
+    re-derives from it on the next draw via `refresh_mode`, so no
+    other state needed touching. `--tiles` now only picks the
+    starting style.
+  * Coverage: the layout harness now sweeps the ENGLISH scheme too
+    (`test_repl` takes a scheme; it had been Box-only — english had
+    never been layout-tested, and the toggle makes it a runtime
+    state). New unit test `cycle_scheme_toggles_and_clears_sticky`.
+    Help screen, welcome note, the `--tiles` reference, and the crate
+    docs all point at the toggle.
+  * Full bar green: build, 351 tests (299 engine + integration + doc
+    + 24 repl), clippy 0, fmt, doc.
+- Previous task (2026-12-07, after the workspace split): repl UI
   backlog items #5 + #8 (owner request: "Yes let's implement 5 and 8").
   Repl-crate-only (`repl/src/tui.rs` + `tiles.rs` tests); the engine in
   `src/` stayed frozen and terminal-free.
