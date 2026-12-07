@@ -2582,8 +2582,11 @@ impl Repl {
                         return Some(sel.items[sel.selected].cmd);
                     }
                     match repl::parse_free_form(&buffer, &sel.commands()) {
-                        Some(cmd) => return Some(cmd),
-                        None => error = Some("can't read that — press h for help".to_string()),
+                        Ok(cmd) => return Some(cmd),
+                        // The error names the specific slip (unknown
+                        // verb, the expected form, the tile not held,
+                        // the command not legal now).
+                        Err(e) => error = Some(e.to_string()),
                     }
                     buffer.clear();
                 }

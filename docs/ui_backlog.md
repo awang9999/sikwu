@@ -27,7 +27,11 @@ The 2026-12-07 implementation run goes in the order marked:
    message. `parse_free_form` now returns `Result<Command, ParseError>` with
    user-facing reasons: unknown verb, malformed shape (with the expected
    form), not-a-tile, "you don't hold X" (provably: discards are always
-   legal), or "you can't <verb> right now".
+   legal), or "you can't <verb> right now". Found while landing it:
+   **the parser rejected the display codes the table prints** (dots as
+   `5p`, the dragons `Rd`/`Gd`/`Wd`, the two-letter flowers — the engine's
+   wire names only), so typing what you read failed; `parse_tile` now
+   accepts both (client-side mapping; engine/wire untouched).
 4. `done` — **No confirm on tsumo/ron.** A false win is the costliest
    mistake (penalty + replay on the same wall) and was one ⏎ from a
    preselected hand. The selector now asks for a second ⏎ (or `y`) on

@@ -28,7 +28,7 @@ use sikwu::observation::MeldView;
 use sikwu::phase::{Outcome, Phase};
 use sikwu::rules::Ruleset;
 use sikwu::scoring::payout::Points;
-use sikwu::tile::{Honor, TileId, TileKind};
+use sikwu::tile::{Flower, Honor, Suit, TileId, TileKind};
 
 /// The default seed (the "table dice" when no `--seed` is given —
 /// the sim's default).
@@ -587,61 +587,180 @@ impl Repl {
 // legal commands — the engine remains the arbiter)
 // -------------------------------------------------------------------
 
+/// Why a typed line could not be mapped to one of the seat's legal
+/// commands. The message is user-facing — flashed in red at the
+/// prompt — so it names the slip and, where useful, the form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParseError {
+    /// A verb the parser does not know.
+    UnknownVerb(String),
+    /// A known verb with the wrong shape; `want` is the expected form.
+    Malformed {
+        /// The line as typed.
+        got: String,
+        /// The expected form (`discard <tile>`, …).
+        want: &'static str,
+    },
+    /// A token that is not a tile code.
+    BadTile(String),
+    /// A well-formed command the engine does not offer for the seat
+    /// right now. For a discard the legal-set miss means the tile is
+    /// not in the hand (discards are always legal), so the message is
+    /// "you don't hold X"; otherwise "you can't <phrase> right now".
+    NotLegal {
+        /// What was tried, as a phrase ("a tsumo", "that chow").
+        phrase: String,
+        /// A discard: the tile the seat does not hold.
+        discard: Option<TileKind>,
+    },
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParseError::UnknownVerb(verb) => write!(
+                f,
+                "no such command '{verb}' — d, tsumo, win, pung, chow, kong, pass (h for help)"
+            ),
+            ParseError::Malformed { got, want } => {
+                write!(f, "'{got}' — the form is {want}")
+            }
+            ParseError::BadTile(token) => {
+                write!(
+                    f,
+                    "'{token}' is not a tile — codes look like 5m, 3s, 8p, E, Rd"
+                )
+            }
+            ParseError::NotLegal { phrase, discard } => match discard {
+                Some(tile) => write!(f, "you don't hold {}", tiles::code(*tile)),
+                None => write!(f, "you can't {phrase} right now"),
+            },
+        }
+    }
+}
+
+/// The expected form of a `kong` line (one string for both the
+/// missing-argument and bad-flag slips).
+const KONG_FORM: &str = "kong <c|a|o> <tile> (c concealed, a added, o open)";
+
+/// A tile token to a [`TileKind`]: the engine's wire names
+/// (`1d`–`9m`, `E`/`S`/`W`/`N`, `Red`/`Green`/`White`, the flower
+/// names) and the presentation codes the table prints (dots as
+/// `1p`–`9p`, the dragons `Rd`/`Gd`/`Wd`, the two-letter flowers) —
+/// the user reads a tile on the table and types what they read.
+/// `Err` is the offending token (for the [`ParseError::BadTile`]).
+fn parse_tile(token: &str) -> Result<TileKind, String> {
+    if let Ok(kind) = token.parse::<TileKind>() {
+        return Ok(kind);
+    }
+    // The presentation codes (`tiles::code`): dots ride the `p`
+    // letter, the dragons and the flowers their two-letter codes.
+    let bytes = token.as_bytes();
+    if bytes.len() == 2 && bytes[0] >= b'1' && bytes[0] <= b'9' && bytes[1] == b'p' {
+        return Ok(TileKind::Suited(Suit::Dots, bytes[0] - b'0'));
+    }
+    Ok(match token {
+        "Rd" => TileKind::Honor(Honor::Red),
+        "Gd" => TileKind::Honor(Honor::Green),
+        "Wd" => TileKind::Honor(Honor::White),
+        "Sp" => TileKind::Flower(Flower::Spring),
+        "Su" => TileKind::Flower(Flower::Summer),
+        "Au" => TileKind::Flower(Flower::Autumn),
+        "Wi" => TileKind::Flower(Flower::Winter),
+        "Pl" => TileKind::Flower(Flower::Plum),
+        "Or" => TileKind::Flower(Flower::Orchid),
+        "Ch" => TileKind::Flower(Flower::Chrysanthemum),
+        "Ba" => TileKind::Flower(Flower::Bamboo),
+        _ => return Err(token.to_string()),
+    })
+}
+
 /// A typed line to one of the seat's legal commands (the list is the
 /// contract — a parsed command not in it is "not legal for you").
-pub(crate) fn parse_free_form(line: &str, commands: &[Command]) -> Option<Command> {
+/// The error names the specific slip (see [`ParseError`]).
+pub(crate) fn parse_free_form(line: &str, commands: &[Command]) -> Result<Command, ParseError> {
+    let got = line.to_string();
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let [verb, rest @ ..] = tokens.as_slice() else {
-        return None;
+        return Err(ParseError::UnknownVerb(line.trim().to_string()));
     };
     let verb = verb.to_lowercase();
     match verb.as_str() {
         "tsumo" | "t" => commands
             .iter()
             .find(|c| matches!(c, Command::Tsumo { .. }))
-            .copied(),
+            .copied()
+            .ok_or(ParseError::NotLegal {
+                phrase: "declare a tsumo".into(),
+                discard: None,
+            }),
         "win" | "w" => commands
             .iter()
             .find(|c| matches!(c, Command::Win { .. }))
-            .copied(),
+            .copied()
+            .ok_or(ParseError::NotLegal {
+                phrase: "win on that discard".into(),
+                discard: None,
+            }),
         "pung" => commands
             .iter()
             .find(|c| matches!(c, Command::Pung { .. }))
-            .copied(),
+            .copied()
+            .ok_or(ParseError::NotLegal {
+                phrase: "pung that tile".into(),
+                discard: None,
+            }),
         "pass" => commands
             .iter()
             .find(|c| matches!(c, Command::Pass { .. }))
-            .copied(),
+            .copied()
+            .ok_or(ParseError::NotLegal {
+                phrase: "pass".into(),
+                discard: None,
+            }),
         "discard" | "d" => {
             let [tile] = *rest else {
-                return None;
+                return Err(ParseError::Malformed {
+                    got,
+                    want: "discard <tile> (e.g. d 5m)",
+                });
             };
-            let tile = tile.parse::<TileKind>().ok()?;
+            let tile = parse_tile(tile).map_err(ParseError::BadTile)?;
             commands
                 .iter()
                 .find(|c| matches!(c, Command::Discard { tile: t, .. } if *t == tile))
                 .copied()
+                .ok_or(ParseError::NotLegal {
+                    phrase: String::new(),
+                    discard: Some(tile),
+                })
         }
         "chow" => {
             if rest.is_empty() {
-                // Exactly one chow on the table? Take it; several or
-                // none? The numbered list disambiguates.
+                // Exactly one chow offered? Take it. Several or none?
+                // Name the run (the error says so).
                 let chows: Vec<&Command> = commands
                     .iter()
                     .filter(|c| matches!(c, Command::Chow { .. }))
                     .collect();
                 if chows.len() == 1 {
-                    Some(*chows[0])
+                    Ok(*chows[0])
                 } else {
-                    None
+                    Err(ParseError::NotLegal {
+                        phrase: "take that chow (several are offered — name the run)".into(),
+                        discard: None,
+                    })
                 }
             } else {
                 let [a, b, c] = *rest else {
-                    return None;
+                    return Err(ParseError::Malformed {
+                        got,
+                        want: "chow <a> <b> <c> (e.g. chow 6d 7d 8d)",
+                    });
                 };
-                let a = a.parse::<TileKind>().ok()?;
-                let b = b.parse::<TileKind>().ok()?;
-                let c = c.parse::<TileKind>().ok()?;
+                let a = parse_tile(a).map_err(ParseError::BadTile)?;
+                let b = parse_tile(b).map_err(ParseError::BadTile)?;
+                let c = parse_tile(c).map_err(ParseError::BadTile)?;
                 commands
                     .iter()
                     .find(|cmd| {
@@ -649,19 +768,31 @@ pub(crate) fn parse_free_form(line: &str, commands: &[Command]) -> Option<Comman
                             if *run == [a, b, c] || *run == [c, b, a])
                     })
                     .copied()
+                    .ok_or(ParseError::NotLegal {
+                        phrase: "take that chow".into(),
+                        discard: None,
+                    })
             }
         }
         "kong" => {
             let [flag, tile] = *rest else {
-                return None;
+                return Err(ParseError::Malformed {
+                    got,
+                    want: KONG_FORM,
+                });
             };
             let kind = match flag {
                 "c" | "concealed" => KongKind::Concealed,
                 "a" | "added" => KongKind::Added,
                 "o" | "open" => KongKind::Open,
-                _ => return None,
+                _ => {
+                    return Err(ParseError::Malformed {
+                        got,
+                        want: KONG_FORM,
+                    });
+                }
             };
-            let tile = tile.parse::<TileKind>().ok()?;
+            let tile = parse_tile(tile).map_err(ParseError::BadTile)?;
             commands
                 .iter()
                 .find(|c| {
@@ -675,8 +806,12 @@ pub(crate) fn parse_free_form(line: &str, commands: &[Command]) -> Option<Comman
                     )
                 })
                 .copied()
+                .ok_or(ParseError::NotLegal {
+                    phrase: "declare that kong".into(),
+                    discard: None,
+                })
         }
-        _ => None,
+        _ => Err(ParseError::UnknownVerb(verb)),
     }
 }
 
@@ -819,5 +954,127 @@ pub fn run() {
         // The interactive experience: the alternate-screen TUI
         // (seat choice, welcome, the match, closing).
         crate::tui::run_tui(&mut repl);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sikwu::tile::Suit;
+
+    fn d(kind: TileKind) -> Command {
+        Command::Discard {
+            by: Seat::East,
+            tile: kind,
+        }
+    }
+
+    fn suited(s: Suit, rank: u8) -> TileKind {
+        TileKind::Suited(s, rank)
+    }
+
+    #[test]
+    fn parses_legal_commands() {
+        let cmds = vec![d(suited(Suit::Characters, 5)), d(suited(Suit::Dots, 2))];
+        assert_eq!(
+            parse_free_form("d 5m", &cmds),
+            Ok(d(suited(Suit::Characters, 5)))
+        );
+        assert_eq!(
+            parse_free_form("discard 2p", &cmds),
+            Ok(d(suited(Suit::Dots, 2)))
+        );
+        let tsumo = Command::Tsumo { by: Seat::East };
+        let only_tsumo = vec![tsumo];
+        assert_eq!(parse_free_form("t", &only_tsumo), Ok(tsumo));
+    }
+
+    #[test]
+    fn names_the_specific_slip() {
+        let cmds = vec![d(suited(Suit::Characters, 5))];
+        // An unknown verb names itself.
+        assert_eq!(
+            parse_free_form("flop", &cmds).unwrap_err().to_string(),
+            "no such command 'flop' — d, tsumo, win, pung, chow, kong, pass (h for help)"
+        );
+        // A well-formed discard the seat does not hold: discards are
+        // always legal, so the miss means the tile is not in hand.
+        assert_eq!(
+            parse_free_form("d 9s", &cmds).unwrap_err().to_string(),
+            "you don't hold 9s"
+        );
+        // A token that is not a tile.
+        assert_eq!(
+            parse_free_form("d 5x", &cmds).unwrap_err().to_string(),
+            "'5x' is not a tile — codes look like 5m, 3s, 8p, E, Rd"
+        );
+        // A known verb with the wrong shape names the expected form.
+        assert!(
+            parse_free_form("d", &cmds)
+                .unwrap_err()
+                .to_string()
+                .contains("discard <tile>")
+        );
+        assert!(
+            parse_free_form("chow 6d 7d", &cmds)
+                .unwrap_err()
+                .to_string()
+                .contains("chow <a> <b> <c>")
+        );
+        assert!(
+            parse_free_form("kong c", &cmds)
+                .unwrap_err()
+                .to_string()
+                .contains(KONG_FORM)
+        );
+        assert!(matches!(
+            parse_free_form("kong x 4s", &cmds).unwrap_err(),
+            ParseError::Malformed { .. }
+        ));
+        assert!(matches!(
+            parse_free_form("kong c 4z", &cmds).unwrap_err(),
+            ParseError::BadTile(_)
+        ));
+    }
+
+    #[test]
+    fn accepts_the_codes_the_table_prints() {
+        // The table prints the presentation codes (dots as `p`, the
+        // dragons and flowers two-letter); the typed line must accept
+        // what the user reads. The engine's wire names keep working.
+        let cmds = vec![
+            d(TileKind::Honor(Honor::Red)),
+            d(TileKind::Flower(Flower::Spring)),
+            d(suited(Suit::Dots, 5)),
+        ];
+        assert_eq!(
+            parse_free_form("d Rd", &cmds),
+            Ok(d(TileKind::Honor(Honor::Red)))
+        );
+        assert_eq!(
+            parse_free_form("d Sp", &cmds),
+            Ok(d(TileKind::Flower(Flower::Spring)))
+        );
+        assert_eq!(parse_free_form("d 5p", &cmds), Ok(d(suited(Suit::Dots, 5))));
+        assert_eq!(parse_free_form("d 5d", &cmds), Ok(d(suited(Suit::Dots, 5))));
+        // A token that is neither a wire name nor a display code.
+        assert!(matches!(
+            parse_free_form("d Qz", &cmds).unwrap_err(),
+            ParseError::BadTile(_)
+        ));
+        // `0p` is not a rank (the display codes have no zero).
+        assert!(matches!(
+            parse_free_form("d 0p", &cmds).unwrap_err(),
+            ParseError::BadTile(_)
+        ));
+        // A well-formed command not offered for the seat right now.
+        assert_eq!(
+            parse_free_form("tsumo", &cmds).unwrap_err().to_string(),
+            "you can't declare a tsumo right now"
+        );
+        assert_eq!(
+            parse_free_form("pass", &cmds).unwrap_err().to_string(),
+            "you can't pass right now"
+        );
     }
 }
