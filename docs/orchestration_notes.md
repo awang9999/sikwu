@@ -35,8 +35,17 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task: TUI polish (example-only, `examples/repl/`; the
-  engine in `src/` is frozen) — the claim flash: highlight the
+- Current task (2026-12-07): repl UI backlog run (example-only,
+  `examples/repl/`; the engine in `src/` is frozen). The full list
+  lives in `docs/ui_backlog.md` (16 items); implementing in the
+  order #3 (specific free-form command errors) → #4 (tsumo/ron
+  confirm) → #6 (help/welcome cover the features) → #1+#2 (AI
+  pacing + on-turn indicator + `f` event log) → #11 (verify the
+  side-wall fit/render off-by-one) → #12 (pure `*_frame` refactor +
+  no-overlap invariant test harness). Commits at each verified
+  checkpoint. Process rule for this run: every command time-limited
+  (`timeout`), no indefinite processes.
+- Previous task (landed): TUI polish — the claim flash: highlight the
   discard under claim and pulse the claim/rob prompt. User request:
   "highlighting the discard + flash the claim prompt when a window
   opens". Landed in `tui.rs` + `tiles.rs`, presentation-only
