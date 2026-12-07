@@ -127,6 +127,7 @@
 //! serves instead.
 
 use std::io::{self, Write};
+use std::time::Duration;
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
@@ -256,6 +257,47 @@ impl Repl {
             }
         }
     }
+
+    /// A key wait that also returns when no key arrives in `timeout`
+    /// (the claim flash pulses on the timeout). `End` is the read
+    /// error that makes [`Self::wait_key`] return `None`.
+    fn wait_key_timed(&mut self, timeout: Duration) -> Waited {
+        loop {
+            match event::poll(timeout) {
+                Ok(true) => match event::read() {
+                    Ok(Event::Key(k)) => {
+                        if let Some(key) = to_key(&k) {
+                            return Waited::Key(key);
+                        }
+                    }
+                    Ok(Event::Resize(w, h)) => {
+                        self.term_w = w as usize;
+                        self.term_h = h as usize;
+                        // A new size gets a fresh tier choice — the
+                        // sticky tier may not fit the new shape (and a
+                        // bigger window deserves the richest tier that
+                        // fits it).
+                        self.sticky_pass = None;
+                        return Waited::Key(Key::Resize);
+                    }
+                    Ok(_) => {} // paste, focus — ignored
+                    Err(_) => return Waited::End,
+                },
+                Ok(false) => return Waited::Timeout,
+                Err(_) => return Waited::End,
+            }
+        }
+    }
+}
+
+/// The outcome of a timed key wait: a key, a timeout (no key in
+/// time — the claim flash pulses on this), or an end (the event
+/// stream errored — quit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waited {
+    Key(Key),
+    Timeout,
+    End,
 }
 
 // ---------------------------------------------------------------------
@@ -1124,6 +1166,7 @@ impl Repl {
         last: Option<(Seat, TileKind)>,
         scheme: Scheme,
         variant: ZoneVariant,
+        emphasize: bool,
     ) -> Vec<String> {
         let back = tiles::tile_back(scheme);
         // The count sits beside the back's middle row (the glyph
@@ -1143,17 +1186,32 @@ impl Repl {
             .collect::<Vec<_>>();
         if let Some((seat, kind)) = last {
             let dir = format!("{:?}", seat).to_lowercase().blue().to_string();
+            // The discard under claim: a red verb and a red, bold tile
+            // (the eye goes straight to the tile you can take).
+            let verb = if emphasize {
+                "· discards".red().to_string()
+            } else {
+                "· discards".dim().to_string()
+            };
             match variant {
                 ZoneVariant::Full => {
-                    out.push(format!("{dir} {}", "· discards".dim()));
-                    out.extend(tiles::board_tile(Some(kind), scheme));
+                    out.push(format!("{dir} {verb}"));
+                    out.extend(tiles::board_tile_em(
+                        Some(kind),
+                        scheme,
+                        if emphasize {
+                            Emphasis::Claim
+                        } else {
+                            Emphasis::Plain
+                        },
+                    ));
                 }
                 ZoneVariant::Line => {
-                    out.push(format!(
-                        "{dir} {} {}",
-                        "· discards".dim(),
-                        tiles::feed_tile(kind, scheme)
-                    ));
+                    let mut tile = tiles::feed_tile(kind, scheme);
+                    if emphasize {
+                        tile = tile.red().bold().to_string();
+                    }
+                    out.push(format!("{dir} {verb} {tile}"));
                 }
                 ZoneVariant::Back => {}
             }
@@ -1313,6 +1371,11 @@ impl Repl {
             .current_discard
             .map(|(s, id)| (s, id.kind()))
             .or(self.last_discard);
+        // A live claims-phase discard is under claim — highlight it so
+        // the eye goes straight to the tile the human can take. (In the
+        // rob-kong phase `current_discard` is `None`, so the ordinary
+        // last discard stays unmarked.)
+        let emphasize = obs.current_discard.is_some();
 
         // The content zone: the rows inside the box above the action
         // area (rows 1..=hi). Every seat's content lives in a *fixed*
@@ -1667,7 +1730,7 @@ impl Repl {
             if t < form_rows(v) {
                 continue; // the top part is too short for this form
             }
-            let z = self.zone_rows(wall_n, last, scheme, v);
+            let z = self.zone_rows(wall_n, last, scheme, v, emphasize);
             let zw = z.iter().map(|r| tiles::cells(r)).max().unwrap_or(0);
             if zw <= zone_avail {
                 zone = z;
@@ -1816,6 +1879,7 @@ impl Repl {
     /// flashed error, the note, the hand (claims phase only — on
     /// your turn the selector *is* the hand), the selector, and the
     /// key help.
+    #[allow(clippy::too_many_arguments)] // a full-frame renderer: each input is distinct
     fn draw_select_frame(
         &mut self,
         engine: &Engine,
@@ -1824,6 +1888,7 @@ impl Repl {
         buffer: &str,
         error: &Option<String>,
         hand_is_selector: bool,
+        claim_flash: Option<bool>,
     ) {
         let w = self.term_w;
         let h = self.term_h;
@@ -1905,7 +1970,15 @@ impl Repl {
             r += 1;
         }
         for nline in note_wrap.iter().take(note_rows) {
-            cells.push(Cell::new(2, r, nline.clone()));
+            // The claim flash: the prompt pulses bold (on) ↔ dim (off)
+            // to draw the eye; a still prompt (no flash) keeps the
+            // note's own colors.
+            let styled = match claim_flash {
+                Some(true) => nline.as_str().bold().to_string(),
+                Some(false) => nline.as_str().dim().to_string(),
+                None => nline.clone(),
+            };
+            cells.push(Cell::new(2, r, styled));
             r += 1;
         }
         for tline in &tenpai_wrap {
@@ -2459,9 +2532,43 @@ impl Repl {
     ) -> Option<Command> {
         let mut buffer = String::new();
         let mut error = self.last_error.take();
+        // A claim/rob window is a decision: the discard is marked red
+        // (see the middle zone) and the prompt pulses bold ↔ dim on a
+        // timer to draw the eye. The in-turn hand selector is left
+        // still — there is no window to answer there.
+        let flash = !hand_is_selector && !engine.observe(self.viewer()).my_claims.is_empty();
+        let mut on = true;
         loop {
-            self.draw_select_frame(engine, note, sel, &buffer, &error, hand_is_selector);
-            match self.wait_key()? {
+            let claim_flash = if flash { Some(on) } else { None };
+            self.draw_select_frame(
+                engine,
+                note,
+                sel,
+                &buffer,
+                &error,
+                hand_is_selector,
+                claim_flash,
+            );
+            let waited = if flash {
+                self.wait_key_timed(Duration::from_millis(500))
+            } else {
+                match self.wait_key() {
+                    Some(k) => Waited::Key(k),
+                    None => Waited::End,
+                }
+            };
+            if let Waited::Timeout = waited {
+                on = !on; // the pulse
+                continue;
+            }
+            if let Waited::End = waited {
+                return None;
+            }
+            let key = match waited {
+                Waited::Key(k) => k,
+                _ => unreachable!("a timed wait resolves to a key or an end here"),
+            };
+            match key {
                 Key::Left => {
                     sel.move_left();
                     error = None;

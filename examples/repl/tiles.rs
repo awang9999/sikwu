@@ -149,6 +149,8 @@ pub enum Emphasis {
     Drawn,
     /// The tile under the selector (bold border, underlined code).
     Selected,
+    /// A live claim's discarded tile — bold red: the tile you can take.
+    Claim,
 }
 
 /// A box-drawn hand tile: exactly 3 rows × 4 cells, ASCII +
@@ -198,6 +200,16 @@ pub fn box_tile(kind: TileKind, emphasis: Emphasis) -> Vec<String> {
             "│".yellow().bold().to_string(),
             colorize(kind, inner).underlined().to_string(),
         ),
+        Emphasis::Claim => {
+            // The discard under claim: a strong red, distinct from the
+            // selection (yellow) and the draw (cyan).
+            (
+                "┌──┐".red().bold().to_string(),
+                "└──┘".red().bold().to_string(),
+                "│".red().bold().to_string(),
+                colorize(kind, inner).bold().to_string(),
+            )
+        }
     };
     vec![top, format!("{side}{label}{side}"), bottom]
 }
@@ -211,7 +223,10 @@ pub const BOX_TILE_W: usize = 4;
 /// English scheme the bracketed label. `kind` is `None` for a
 /// concealed kong the viewer cannot see — a blank `??` tile (the
 /// public observation carries no hidden kind, FR-K4).
-pub fn board_tile(kind: Option<TileKind>, scheme: Scheme) -> Vec<String> {
+/// One board tile with an explicit emphasis — the claim highlight is
+/// the only non-plain emphasis the board (river/meld) ever uses; the
+/// hand's `Drawn`/`Selected` tiles go through [`box_tile`] directly.
+pub fn board_tile_em(kind: Option<TileKind>, scheme: Scheme, emphasis: Emphasis) -> Vec<String> {
     let Some(kind) = kind else {
         return match scheme {
             Scheme::Box => vec![
@@ -223,9 +238,22 @@ pub fn board_tile(kind: Option<TileKind>, scheme: Scheme) -> Vec<String> {
         };
     };
     match scheme {
-        Scheme::Box => box_tile(kind, Emphasis::Plain),
-        Scheme::Emoji | Scheme::English => vec![tile(kind, scheme)],
+        Scheme::Box => box_tile(kind, emphasis),
+        // The glyph/label schemes are one line: the claim highlight is
+        // a bold red, every other emphasis stays plain.
+        Scheme::Emoji | Scheme::English => {
+            let line = tile(kind, scheme);
+            if emphasis == Emphasis::Claim {
+                vec![line.red().bold().to_string()]
+            } else {
+                vec![line]
+            }
+        }
     }
+}
+
+pub fn board_tile(kind: Option<TileKind>, scheme: Scheme) -> Vec<String> {
+    board_tile_em(kind, scheme, Emphasis::Plain)
 }
 
 /// The display rows one board tile occupies under the scheme (the box

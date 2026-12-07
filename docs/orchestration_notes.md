@@ -36,37 +36,36 @@ session reads it first. "Open questions" is the single register the human
 answers from.
 
 - Current task: TUI polish (example-only, `examples/repl/`; the
-  engine in `src/` is frozen) — the tenpai readout. User request:
-  show the waits when the human's concealed hand is one tile from a
-  win. Landed in `tui.rs` only, presentation-only (the frozen
-  `Engine::tenpai` API is reused verbatim — no engine, wire, or
-  scoring change):
-  * `draw_select_frame` computes `engine.tenpai(viewer)` on every
-    draw. The engine's query is defined only for the 13-tile state
-    (it returns `[]` for a 14-tile in-turn seat), so the readout
-    appears exactly when the human is between turns — the
-    claims-phase frame, where the 13-tile hand is shown — and
-    never in the in-turn selector frame (14 tiles). Non-empty waits
-    render as a green `tenpai — waits 5p 8s` line in the action
-    area, right after the note: scheme-aware (`feed_tile` — box /
-    english `Gd`, emoji `🀅`), wrapped with `wrap_cells`. Empty
-    waits render nothing (no "not tenpai" noise).
-  * Degrade, don't fail: the line's height is added to the
-    action-area budget; if that extra row would push the card table
-    past its fit, the readout is dropped and the table retried at
-    the base height — a tight window never gets a spurious resize
-    notice because of it.
-  * The readout answers tsumo waits and is house-rule-aware (it
-    reuses the engine's minimum-faan tsumo pipeline); it is the
-    decision line for a claims prompt — e.g. seed 34 waits on Rd,
-    West discards Rd, and `[win]` is offered on the same frame.
-  * Verified (pty virtual screen, seeds 46 + 34 — claims prompts
-    where East is one tile out): the line renders in the bottom
-    band after the claim note; box / emoji / english all correct;
-    0 overflows at 100×34 / 80×24 / 60×20 / 44×24; at 44×18 /
-    50×16 the card table itself doesn't fit so the frame is the
-    pre-existing resize notice (no overflow). Full bar green:
-    build, 7 test groups, clippy 0 both feature modes, fmt, doc.
+  engine in `src/` is frozen) — the claim flash: highlight the
+  discard under claim and pulse the claim/rob prompt. User request:
+  "highlighting the discard + flash the claim prompt when a window
+  opens". Landed in `tui.rs` + `tiles.rs`, presentation-only
+  (driven purely by public state — `obs.current_discard`,
+  `obs.my_claims`, the phase — no engine, wire, or scoring change):
+  * Highlight: when a claim window is open (`current_discard` is
+    set), the middle zone's last-discard tile and the "· discards"
+    verb render bright red. `board_tile_em` gained an
+    `Emphasis::Claim` variant (red bold border + code in the box
+    scheme; red bold for emoji / english), and the `Line` variant
+    recolors the feed tile. With no claim open the zone is exactly
+    as before (plain tile, dim verb).
+  * Flash: a claim/rob prompt pulses its note between bold and dim
+    on a 500 ms cycle. A new `wait_key_timed` (crossterm
+    `event::poll`) replaces the blocking `wait_key` while flashing;
+    on each timeout the loop toggles and redraws. The flash is on
+    only when a prompt is shown (`my_claims` non-empty) and the
+    hand is not the in-turn selector — the in-turn discard
+    selection stays still.
+  * Verified (pty, seed 46, holding at a settled claims prompt):
+    the note alternates bold/dim and the discard renders bright
+    red; the in-turn frame does not pulse; box / emoji / english
+    all correct; 0 overflows at 100×34 / 60×20 / 44×24. Full bar
+    green: build, 7 test groups, clippy 0 both feature modes, fmt,
+    doc.
+  * Previous (landed, commit 2f89769): the tenpai readout — a
+    green `tenpai — waits 5p 8s` line in the between-turns frame
+    (the engine's 13-tile tsumo waits, scheme-aware, dropped if it
+    wouldn't fit).
 - Previous task (landed, commit 3070123): the hand-result frame —
   a dedicated terminal-pause frame revealing every seat's concealed
   hand (the winner's in the lower-middle); a three-step `ResultTier`
@@ -2654,3 +2653,41 @@ the bottom band, exactly when the human is between turns.
   build, 7 test groups, clippy 0 both feature modes, fmt, doc.
 - Client-side file only (`examples/repl/tui.rs` + this note); no
   engine/wire/serde changes.
+
+## 2026-12-06 (cont.) — Claim flash (highlight the discard + pulse the prompt)
+
+The two pieces of "reacting to the table" that were still missing:
+when a claim window opens, the discard under consideration should stand
+out, and the prompt should grab attention. Both are presentation-only
+and driven purely by public state — `obs.current_discard` (set only
+while a claim window is open), `obs.my_claims` (non-empty only when
+the human actually has a prompt), and the phase. No engine, wire, or
+scoring change.
+
+**Highlight.** The middle zone already renders the live discard (the
+`last` slot, which prefers `current_discard`). It now takes an
+`emphasize` flag: when a claim is open, the "· discards" verb and the
+tile render bright red. `tiles::board_tile` was generalized to
+`board_tile_em(kind, scheme, emphasis)` with a new `Emphasis::Claim`
+variant — red bold border + code in the box scheme, red bold for emoji
+/ english — and the `Line` variant recolors its feed tile. With no
+claim open the zone is exactly as before (plain tile, dim verb).
+
+**Flash.** A claim/rob prompt pulses its note between bold and dim on
+a 500 ms cycle. The event loop was blocking (`wait_key` on
+`event::read`), so a new `wait_key_timed` (crossterm `event::poll`) was
+added; `selector_loop` uses it while flashing, toggling a `claim_flash`
+phase on each timeout and redrawing. The flash is enabled only when a
+prompt is shown (`my_claims` non-empty) **and** the hand is not the
+in-turn selector — so the in-turn discard selection (where you're
+deliberating) stays still, and the pulse is reserved for the moment
+that needs a decision.
+
+**Verified.** pty, seed 46, holding at a settled claims prompt: the
+note alternates bold/dim (clean 500 ms pulse) and the discard renders
+bright red; the in-turn frame does not pulse (no dim SGR); box / emoji
+/ english all correct; 0 overflows at 100×34 / 60×20 / 44×24. Full bar
+green: build, 7 test groups, clippy 0 both feature modes, fmt, doc.
+
+- Client-side only (`examples/repl/tui.rs` + `tiles.rs` + this note);
+  no engine/wire/serde changes.
