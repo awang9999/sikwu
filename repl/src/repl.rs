@@ -899,10 +899,10 @@ options:
         english  bracketed labels: [5 char], [2 bamboo], [3 dots]
 
 examples:
-  cargo run --example repl --features repl-ui                 # interactive: you + 3 AIs
-  cargo run --example repl --features repl-ui -- --seat W     # take the West seat
-  cargo run --example repl --features repl-ui -- --seed 123   # different walls/AI dice
-  cargo run --example repl --features repl-ui -- --auto       # four AIs, one full match
+  cargo run -p sikwu-repl                 # interactive: you + 3 AIs
+  cargo run -p sikwu-repl -- --seat W     # take the West seat
+  cargo run -p sikwu-repl -- --seed 123   # different walls/AI dice
+  cargo run -p sikwu-repl -- --auto       # four AIs, one full match
 ";
 
 /// `-h`/`--help`: the full option list on stdout, exit 0.

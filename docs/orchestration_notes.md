@@ -35,23 +35,47 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task (2026-12-07, after the backlog run): launcher polish
+- Current task (2026-12-07, after the emoji removal): workspace split —
+  the REPL is now its own crate (owner request: "Can we split the repl
+  into its own crate?", so `cargo run` needs no feature flag). The
+  engine in `src/` stays frozen and is now verifiably terminal-free.
+  * `examples/repl/{main,repl,tui,tiles}.rs` → `repl/src/` (git mv,
+    history preserved); new `repl/Cargo.toml` (package `sikwu-repl`,
+    binary `sikwu-repl` — the usage line was already calling itself
+    that), depending on `sikwu` by path + `crossterm` as an ordinary
+    (non-optional) dependency.
+  * Root `Cargo.toml`: `[workspace] members = ["repl"]` (the root
+    package is implicit), `resolver = "2"`; the `crossterm` optional,
+    the `repl-ui` feature, and the `[lints.cargo]` unused_dependencies
+    allowance are all gone. `examples/` keeps only `demo.rs` + `sim.rs`.
+  * `repl/src/main.rs`: the `#[cfg(feature = "repl-ui")]` gates and the
+    no-feature stub main are gone (plain `mod` + `fn main`); crate docs
+    and the `--help` examples now read `cargo run -p sikwu-repl`.
+  * `justfile`: `just repl *args` → `cargo run -p sikwu-repl -- {{args}}`
+    (`just` is not installed on this machine — the agent runs the
+    expansion directly, still under `timeout`).
+  * Docs: README quickstart + "where to look", ui_backlog header, and
+    this note. Launch is now `cargo run -p sikwu-repl` (or from inside
+    `repl/`, plain `cargo run`); the verification bar covers both
+    crates from the root (`cargo test` = engine + repl crates; no more
+    `--features repl-ui` mode split for clippy).
+- Previous task (2026-12-07, after the backlog run): launcher polish
   + emoji-scheme removal (example-only, `examples/repl/`; the engine in
-  `src/` stays frozen).
+  `src/` stayed frozen).
   * #17 (done, commit 2d0ce0b): `--help`/`-h` prints the full option
     reference (stdout, exit 0) — previously unhandled, it fell into the
     parse-error path and exited 2. Parse slips now name the offending
     flag/value specifically (stderr, exit 2). `help_lists_every_option`
     pins the contract.
-  * Emoji scheme (done, this commit): removed `Scheme::Emoji` entirely
-    (the `--tiles emoji` option, the `emoji()` glyph table, every match
-    arm, the docs, and the welcome/help notes) — the user finds the
-    Unicode Mahjong Tiles experience unnecessary and its width is
-    font-dependent (1–2 cells) anyway, so the selector caret was never
-    guaranteed aligned under it. `--tiles` now takes `box` (default) or
-    `english`. The layout harness and all other code are scheme-generic
-    (Box-only in the tests); `is_wide` keeps the mahjong-block range as
-    a general width table.
+  * Emoji scheme (done, commit 8221b2c): removed `Scheme::Emoji`
+    entirely (the `--tiles emoji` option, the `emoji()` glyph table,
+    every match arm, the docs, and the welcome/help notes) — the user
+    finds the Unicode Mahjong Tiles experience unnecessary and its width
+    is font-dependent (1–2 cells) anyway, so the selector caret was
+    never guaranteed aligned under it. `--tiles` now takes `box`
+    (default) or `english`. The layout harness and all other code are
+    scheme-generic (Box-only in the tests); `is_wide` keeps the
+    mahjong-block range as a general width table.
 - Previous task (2026-12-07): repl UI backlog run (example-only,
   `examples/repl/`; the engine in `src/` is frozen) — COMPLETE. The
   full list lives in `docs/ui_backlog.md` (16 items + #17); the run

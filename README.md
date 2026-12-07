@@ -15,7 +15,7 @@ cargo test                   # unit + integration + doc tests (incl. the crate-d
 cargo clippy --all-targets   # zero warnings (the pinned lint bar)
 cargo fmt --check            # formatting
 cargo run --example demo     # a scripted walkthrough of a full game
-cargo run --example repl --features repl-ui   # play a match yourself (you + three legal-command AIs)
+cargo run -p sikwu-repl      # play a match yourself (you + three legal-command AIs)
 ```
 
 ## Where to look
@@ -25,15 +25,17 @@ cargo run --example repl --features repl-ui   # play a match yourself (you + thr
 - **`examples/demo.rs`** — a scripted walkthrough: tsumo, false win,
   the exhaustion draw, claims, kongs, the match layer, and the
   read-only queries.
-- **`examples/repl/`** — an interactive table (the `repl-ui` feature
-  enables its colored CJK tile rendering): you play one seat
-  against three legal-command AIs, hand after hand, through the
-  `Match` layer (dealer rotation, wind advance, scores, false-win
-  replay). Every move is offered from `legal_commands`; the engine is
-  authoritative. The match runs with `dealer_stays_on_draw: false`
-  (pass `--stay` for the FR-R1 default); `--auto` plays a full match
-  of AIs deterministically; `--seed N` seeds the walls and the AI
-  dice.
+- **`repl/`** (`sikwu-repl`) — the interactive table, its own
+  workspace crate (a standalone binary, so its `crossterm` dependency
+  never touches the engine — `cargo run -p sikwu-repl`, no feature
+  flag): you play one seat against three legal-command AIs, hand
+  after hand, through the `Match` layer (dealer rotation, wind
+  advance, scores, false-win replay). Every move is offered from
+  `legal_commands`; the engine is authoritative. The match runs with
+  `dealer_stays_on_draw: false` (pass `--stay` for the FR-R1
+  default); `--auto` plays a full match of AIs deterministically;
+  `--seed N` seeds the walls and the AI dice; `--help` lists every
+  option.
 - **`examples/sim.rs`** — the NFR-5 sanity check: 1000 seeded random
   games driven by a legal-command AI, invariant-checked on every
   transition (`cargo run --example sim`).

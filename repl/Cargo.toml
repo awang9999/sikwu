@@ -1,0 +1,16 @@
+[package]
+name = "sikwu-repl"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "An interactive terminal game on the sikwu mahjong engine: you play one seat of a four-player match against three legal-command AIs."
+
+[dependencies]
+# The engine — by path, so a local `cargo run -p sikwu-repl` always
+# plays the current engine.
+sikwu = { path = ".." }
+# The TUI's terminal control (raw mode, alternate screen, colors).
+# This crate is a standalone binary, so crossterm is an ordinary
+# dependency here — the engine crate itself stays terminal-free.
+crossterm = "0.29"

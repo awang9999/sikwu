@@ -7,17 +7,20 @@ license = "MIT"
 description = "A deterministic command-driven Hong Kong (Cantonese) mahjong engine."
 repository = "https://github.com/awang9999/sikwu"
 
+[workspace]
+# The interactive terminal game lives in its own crate (`repl/`), so
+# this package's dependency surface stays engine-only — no terminal
+# dependency. The old `repl-ui` feature (which gated `examples/repl`
+# on `crossterm`) is gone; `cargo run -p sikwu-repl` just works.
+members = ["repl"]
+resolver = "2"
+
 [dependencies]
 thiserror = "2"
 # NFR-4 (T6.1.1): the public wire types serialize behind the `serde`
 # feature (default on). The crate itself never serializes — JSON
 # (de)serialization happens in the tests and in clients.
 serde = { version = "1", features = ["derive"], optional = true }
-# Example-only: the REPL (`examples/repl`) renders its colored CJK tile
-# glyphs behind the `repl-ui` feature (off by default, so the library
-# and the other examples build with no terminal dependency). It is
-# presentation only — the engine and its wire format never touch it.
-crossterm = { version = "0.29", optional = true }
 
 [dev-dependencies]
 # Test-only: the round-trip / byte-stability pins and the fixture
@@ -31,11 +34,3 @@ rand = "0.9"
 [features]
 default = ["serde"]
 serde = ["dep:serde"]
-# Enables the colored CJK tile rendering in `examples/repl`.
-repl-ui = ["dep:crossterm"]
-
-[lints.cargo]
-# The `crossterm` optional is consumed by `examples/repl` (a separate
-# crate), never by the library — allow the cargo
-# `unused_dependencies` check for this example-only dependency.
-unused_dependencies = "allow"

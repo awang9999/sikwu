@@ -11,8 +11,9 @@
 //! observations; it never computes game state.
 //!
 //! The interactive experience is an alternate-screen TUI (crossterm,
-//! behind the `repl-ui` feature, so the engine crate itself builds
-//! without any terminal dependency): the table — north across the top,
+//! an ordinary dependency of this standalone binary — the engine crate
+//! itself builds without any terminal dependency): the table — north
+//! across the top,
 //! west left, east right, you at the bottom, each seat with its score,
 //! river, and melds, the event feed in the middle — redrawn whole on
 //! every state change, with your hand as the selector: a row of
@@ -23,18 +24,18 @@
 //! `5s`, `E`, …), which are never changed.
 //!
 //! ```sh
-//! cargo run --example repl --features repl-ui                 # interactive: you + 3 AIs (TUI)
-//! cargo run --example repl --features repl-ui -- --seat W     # take the West seat
-//! cargo run --example repl --features repl-ui -- --seed 123   # different walls/AI dice
-//! cargo run --example repl --features repl-ui -- --auto       # four AIs play a full one-East match (line mode)
-//! cargo run --example repl --features repl-ui -- --tiles english  # bracketed labels
-//! cargo run --example repl --features repl-ui -- --help      # list every option
+//! cargo run -p sikwu-repl                 # interactive: you + 3 AIs (TUI)
+//! cargo run -p sikwu-repl -- --seat W     # take the West seat
+//! cargo run -p sikwu-repl -- --seed 123   # different walls/AI dice
+//! cargo run -p sikwu-repl -- --auto       # four AIs play a full one-East match (line mode)
+//! cargo run -p sikwu-repl -- --tiles english  # bracketed labels
+//! cargo run -p sikwu-repl -- --help      # list every option
 //! ```
 //!
 //! `--auto` is deterministic: the same seed replays the identical
 //! match (the same walls, the same AI dice). The seed also drives the
 //! per-hand wall shuffle (Fisher–Yates over the 144 canonical tile
-//! IDs, like `examples/sim.rs`).
+//! IDs, like the engine crate's `examples/sim.rs`).
 //!
 //! The match plays with `dealer_stays_on_draw: false` — the setting the
 //! demo's match scenario and the full-game fixture pin — so a match
@@ -47,24 +48,10 @@
 
 #![warn(clippy::all, clippy::perf, clippy::style, clippy::correctness)]
 
-#[cfg(feature = "repl-ui")]
 mod repl;
-#[cfg(feature = "repl-ui")]
 mod tiles;
-#[cfg(feature = "repl-ui")]
 mod tui;
 
-#[cfg(feature = "repl-ui")]
 fn main() {
     repl::run();
-}
-
-#[cfg(not(feature = "repl-ui"))]
-fn main() {
-    eprintln!(
-        "the repl example renders with the `repl-ui` feature (crossterm):\n\
-         \n  \
-         cargo run --example repl --features repl-ui"
-    );
-    std::process::exit(2);
 }

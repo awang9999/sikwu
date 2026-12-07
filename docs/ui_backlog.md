@@ -1,9 +1,11 @@
 # Repl UI backlog
 
-Improvement areas identified on 2026-12-07 from a full read of
-`examples/repl/` (`main.rs`, `repl.rs`, `tui.rs`, `tiles.rs`). Example-only
-work — the engine in `src/` stays frozen (the TUI is a pure presentation
-layer over the public observation; F1 is unchanged).
+Improvement areas identified on 2026-12-07 from a full read of the
+repl (then `examples/repl/`; since the workspace split it lives in the
+`repl/` crate — `main.rs`, `repl.rs`, `tui.rs`, `tiles.rs`). The repl
+is its own crate now (a standalone binary with `crossterm`), so the
+engine in `src/` stays frozen and terminal-free (the TUI is a pure
+presentation layer over the public observation; F1 is unchanged).
 
 **Status legend:** `done` = landed (see git log) · `pending` = not started.
 The 2026-12-07 implementation run — **#3 → #4 → #6 → #1+#2 → #11+#12** —
