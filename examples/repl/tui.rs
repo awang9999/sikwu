@@ -2523,6 +2523,12 @@ impl Repl {
     /// event stream errored); `Some(cmd)` on ⏎ — the selected entry,
     /// or a typed free-form command. A free-form slip that the engine
     /// would decline is flashed and the loop continues.
+    ///
+    /// A `tsumo` or `win` declaration asks for a second ⏎: a false
+    /// win is the costliest slip (penalty + replay on the same wall),
+    /// and the selection starts on the drawn tile, so one stray ⏎
+    /// would declare. Any key but ⏎/`y` goes back to the selection;
+    /// a *typed* tsumo/win skips the confirm (it is deliberate).
     fn selector_loop(
         &mut self,
         engine: &Engine,
@@ -2532,6 +2538,8 @@ impl Repl {
     ) -> Option<Command> {
         let mut buffer = String::new();
         let mut error = self.last_error.take();
+        // The pending tsumo/win declaration (see the function docs).
+        let mut confirm: Option<Command> = None;
         // A claim/rob window is a decision: the discard is marked red
         // (see the middle zone) and the prompt pulses bold ↔ dim on a
         // timer to draw the eye. The in-turn hand selector is left
@@ -2540,9 +2548,20 @@ impl Repl {
         let mut on = true;
         loop {
             let claim_flash = if flash { Some(on) } else { None };
+            // A pending declaration replaces the note (it is the
+            // decision being made).
+            let note: String = match confirm {
+                Some(Command::Tsumo { .. }) => {
+                    "declare a tsumo? ⏎ again to confirm · esc to go back".to_string()
+                }
+                Some(Command::Win { .. }) => {
+                    "take that win? ⏎ again to confirm · esc to go back".to_string()
+                }
+                _ => note.to_string(),
+            };
             self.draw_select_frame(
                 engine,
-                note,
+                &note,
                 sel,
                 &buffer,
                 &error,
@@ -2568,6 +2587,16 @@ impl Repl {
                 Waited::Key(k) => k,
                 _ => unreachable!("a timed wait resolves to a key or an end here"),
             };
+            // A pending declaration consumes the key: ⏎/y declares,
+            // any other key cancels and falls through to the normal
+            // handling below (an arrow moves the selection, esc clears
+            // the text, …).
+            if let Some(cmd) = confirm {
+                if matches!(key, Key::Enter | Key::Char('y') | Key::Char('Y')) {
+                    return Some(cmd);
+                }
+                confirm = None;
+            }
             match key {
                 Key::Left => {
                     sel.move_left();
@@ -2579,16 +2608,25 @@ impl Repl {
                 }
                 Key::Enter => {
                     if buffer.is_empty() {
-                        return Some(sel.items[sel.selected].cmd);
+                        let cmd = sel.items[sel.selected].cmd;
+                        // A tsumo or a win asks for the second ⏎
+                        // (above); the other moves play at once.
+                        if matches!(cmd, Command::Tsumo { .. } | Command::Win { .. }) {
+                            confirm = Some(cmd);
+                        } else {
+                            return Some(cmd);
+                        }
+                    } else {
+                        match repl::parse_free_form(&buffer, &sel.commands()) {
+                            Ok(cmd) => return Some(cmd),
+                            // The error names the specific slip
+                            // (unknown verb, the expected form, the
+                            // tile not held, the command not legal
+                            // now).
+                            Err(e) => error = Some(e.to_string()),
+                        }
+                        buffer.clear();
                     }
-                    match repl::parse_free_form(&buffer, &sel.commands()) {
-                        Ok(cmd) => return Some(cmd),
-                        // The error names the specific slip (unknown
-                        // verb, the expected form, the tile not held,
-                        // the command not legal now).
-                        Err(e) => error = Some(e.to_string()),
-                    }
-                    buffer.clear();
                 }
                 Key::Backspace => {
                     buffer.pop();
@@ -2921,6 +2959,9 @@ impl Repl {
                 "the engine is authoritative: every move is offered from legal_commands and checked by apply (F1)"
                     .dim()
                     .to_string(),
+                "h at any time: keys, tile colors, and the table layout"
+                    .dim()
+                    .to_string(),
                 "⏎ start · q quit".dim().to_string(),
             ];
             // The block height depends on how the paragraphs wrap at
@@ -2964,21 +3005,25 @@ impl Repl {
     }
 
     /// The key reference (press any key to continue). Strictly
-    /// inside the outer box; on a too-short window the block simply
-    /// stops at the bottom border.
+    /// inside the outer box; the block is sized to fit a 24-line
+    /// window, and on a too-short one it simply stops at the bottom
+    /// border.
     fn draw_help(&self) {
         let w = self.term_w;
         let h = self.term_h;
         let mut content: Vec<(usize, usize, String)> = Vec::new();
         let mut r = 2usize;
+        // The block is sized to fit a 24-line window at 80 columns
+        // (the lines below are each one row wide at that width); on
+        // a too-short or narrower window the block stops at the
+        // bottom border, as before.
         content.push((2, r, "keys".bold().to_string()));
         r += 1;
         for plain in [
             "← / →      move the underbracket",
-            "⏎ (enter)  play the selected move — or submit a typed command",
+            "⏎          play the selected move · submit a typed command",
             "esc        clear the typed text (quit when the text is empty)",
-            "h          this help",
-            "q          leave the table",
+            "h          this help · q leave the table",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
                 content.push((1, r, line));
@@ -2989,14 +3034,14 @@ impl Repl {
         content.push((
             2,
             r,
-            "type a command directly (the engine stays the arbiter):"
+            "type a command directly (the engine stays the arbiter)"
                 .bold()
                 .to_string(),
         ));
         r += 1;
         for plain in [
-            "d 5m / discard 5m · tsumo / t · win / w · pung",
-            "chow 6d 7d 8d · kong c|a|o 4s · pass",
+            "d 5m · tsumo · win · pung · chow 6d 7d 8d · kong c|a|o 4s · pass",
+            "the code you read works (5m, 8p, E, Rd) — the wire names (5d, Red) too",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
                 content.push((1, r, line));
@@ -3004,13 +3049,36 @@ impl Repl {
             }
         }
         r += 1;
-        for line in tiles::wrap_cells(
-            "the underbracketed row is your seat's legal_commands (F1): on your turn it is your hand (the cyan-bordered tile is the one you just drew, shown last and preselected) plus the in-turn kongs and tsumo; in a claims phase it is your claim options. ←/→ wrap around.",
-            w.saturating_sub(4),
+        content.push((2, r, "tiles".bold().to_string()));
+        r += 1;
+        for plain in [
+            "cyan border — the tile you just drew (shown last, preselected)",
+            "yellow border — your selection · red, bold — the discard under claim",
+            "a green tenpai line — one draw from a win",
+            "a pulsing prompt — answer the open claim window",
+        ] {
+            for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
+                content.push((1, r, line));
+                r += 1;
+            }
+        }
+        r += 1;
+        content.push((
             2,
-        ) {
-            content.push((1, r, line.dim().to_string()));
-            r += 1;
+            r,
+            "a tsumo or a win asks for a second ⏎ (any other key goes back)".to_string(),
+        ));
+        r += 1;
+        content.push((2, r, "the table".bold().to_string()));
+        r += 1;
+        for plain in [
+            "opposite across the top; your left-hand seat left, right-hand seat right",
+            "play runs counter-clockwise — the right-hand seat plays before you",
+        ] {
+            for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
+                content.push((1, r, line));
+                r += 1;
+            }
         }
         r += 1;
         content.push((2, r, "any key to continue".dim().to_string()));
