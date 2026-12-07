@@ -8,18 +8,18 @@ engine in `src/` stays frozen and terminal-free (the TUI is a pure
 presentation layer over the public observation; F1 is unchanged).
 
 **Status legend:** `done` = landed (see git log) · `pending` = not started.
-The 2026-12-07 implementation run — **#3 → #4 → #6 → #1+#2 → #11+#12** —
+The 2026-12-07 implementation run — **#3 → #4+#6 → #1+#2 → #11+#12 → #17 → #5+#8** —
 is complete; the rest stay pending.
 
 ## High value — followability
 
-1. `pending` — **AI moves are instant; the human cannot follow a hand.**
+1. `done` — **AI moves are instant; the human cannot follow a hand.**
    `play_hand_tui` applies all three AIs back-to-back with no render between
    moves and no pacing; the only trace of a hand is the feed's last ≤3 lines
    (buffer capped at 8). Fix: a short beat between AI moves (default 200 ms,
    `--instant` to disable) with a redraw per move, plus a bold "on-turn" seat
    label so the eye can track play; any key hurries, `q` quits.
-2. `pending` — **No event log.** An `f` key opens a scrollable full-log
+2. `done` — **No event log.** An `f` key opens a scrollable full-log
    overlay (the feed buffer is raised to 200 lines; hand separators
    `══ hand N — dealer X ══` are pushed to the feed).
 
@@ -39,10 +39,16 @@ is complete; the rest stay pending.
    preselected hand. The selector now asks for a second ⏎ (or `y`) on
    `tsumo`/`win`; any other key goes back to the selection. Typed commands
    skip the confirm (they are deliberate).
-5. `pending` — **The result frame loses the river.** The hand-result frame
+5. `done` — **The result frame loses the river.** The hand-result frame
    replaces the card table; the winning discard and discard sequence are
-   invisible at hand end. Fix: a key toggling back to the final card-table
-   state, or a compact last-N-discards strip in the result frame.
+   invisible at hand end. Fix landed: on the result frame, `b`/`B` toggles
+   the final card table (the river, the side walls, and the last discard —
+   the winning discard when the hand ended on one). `draw_result_frame`
+   reports whether the rich frame is on screen (the classic terminal frame
+   fallback *is* the card table, so there is nothing to restore there), and
+   the toggle draws `board_frame` with its own prompt. The layout harness
+   now drives the hand through the terminal phase too, so the final-table
+   rendering holds the same window/overlap invariants.
 
 ## Medium value — polish
 
@@ -54,10 +60,18 @@ is complete; the rest stay pending.
 7. `pending` — **Silent truncations.** The action-area note is hard-capped
    at 2 wrapped lines (a third line vanishes); the claims-phase hand in mini
    mode does `truncate(2)` with no ellipsis. Add a "…" marker or size to fit.
-8. `pending` — **Input buffer has no caret.** The cursor is hidden globally;
+8. `done` — **Input buffer has no caret.** The cursor is hidden globally;
    the typed command shows as `> 5m` with no insertion point. A soft
    (inverted) cursor cell at the buffer end. Related: crossterm paste events
-   are swallowed (`Ok(_) => {}`) — enable bracketed paste.
+   are swallowed (`Ok(_) => {}`) — enable bracketed paste. Both landed: the
+   status line carries a reversed-space caret at the buffer end (the real
+   cursor stays hidden; `clip_cells` is ANSI-aware, so a clipped line never
+   splits the escape), and `TermGuard` enables/disables bracketed paste.
+   `wait_key`/`wait_key_timed` take a `paste_sink: Option<&mut String>`;
+   only the input buffer registers one, and `paste_into` folds a pasted
+   chunk into the single-line buffer (every whitespace run — pasted text
+   often carries newlines — becomes one space; a paste never leads with a
+   space). Pinned by `paste_into_folds_whitespace`.
 9. `pending` — **Numbered selection in claims.** `1`/`2`/`3` for the n-th
    selector item (today: arrow or type the full chow run).
 10. `pending` — **Dealer marker only on your seat** in the card table (the
@@ -117,8 +131,12 @@ is complete; the rest stay pending.
     pins the contract: every flag the parser accepts must appear in the
     help text.
 
-## Verification bar (unchanged)
+## Verification bar
 
-`cargo build` · `cargo test` · `cargo clippy --all-targets` (zero warnings,
-both feature modes) · `cargo fmt --check` · `cargo doc --no-deps` — plus the
-new frame invariant harness for UI work.
+`cargo build` · `cargo test` · `cargo clippy --all-targets` (zero
+warnings) · `cargo fmt --check` · `cargo doc --no-deps` — plus the frame
+invariant harness for UI work. Since the workspace split there is no
+feature-mode split: the root `Cargo.toml` sets `default-members = [".",
+"repl"]`, so a bare workspace command covers the engine *and* the repl
+(before the fix a bare `cargo test`/`clippy` at the root silently tested
+the engine alone).

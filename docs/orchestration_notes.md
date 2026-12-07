@@ -35,7 +35,42 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task (2026-12-07, after the emoji removal): workspace split —
+- Current task (2026-12-07, after the workspace split): repl UI
+  backlog items #5 + #8 (owner request: "Yes let's implement 5 and 8").
+  Repl-crate-only (`repl/src/tui.rs` + `tiles.rs` tests); the engine in
+  `src/` stayed frozen and terminal-free.
+  * #5 (done): the result frame's `b`/`B` toggles the final card table
+    (river, side walls, last discard — the winning discard when the
+    hand ended on one). `draw_result_frame` now reports whether the
+    rich frame is on screen (the classic terminal-frame fallback IS
+    the table — nothing to restore there); the toggle draws
+    `board_frame` (gained a `status` override) with its own prompt.
+    The layout harness drives the hand through the terminal phase
+    too, so the final table holds the same in-window/no-overlap
+    invariants.
+  * #8 (done): the input line has a soft reversed caret at the buffer
+    end (the real cursor stays hidden; `clip_cells` is ANSI-aware, so
+    a clipped line never splits the escape), and bracketed paste is
+    enabled in `TermGuard` — note `EnableBracketedPaste`/
+    `DisableBracketedPaste` live in `crossterm::event`, not
+    `crossterm::terminal`. `wait_key`/`wait_key_timed` take
+    `paste_sink: Option<&mut String>`; only the input buffer registers
+    one; `paste_into` folds a pasted chunk into the single-line
+    buffer (every whitespace run — pasted text often carries
+    newlines — becomes one space; a paste never leads with a space).
+    `paste_into_folds_whitespace` pins it.
+  * Workspace fix found while verifying: a bare `cargo test` /
+    `clippy` at the root was silently covering ONLY the engine — when
+    the workspace root is itself a package, `default-members` defaults
+    to the root package alone. Root `Cargo.toml` now sets
+    `default-members = [".", "repl"]`, so every bare workspace command
+    covers engine + repl. That fix surfaced two pre-existing
+    `clone_on_copy` clippy warnings in `repl/src/tiles.rs` tests
+    (hidden until now) — removed.
+  * Help screen documents the result-frame toggle + paste; module
+    docs updated. Full bar green: build, 350 tests (299 engine +
+    integration + doc + 23 repl), clippy 0, fmt, doc.
+- Previous task (2026-12-07, after the emoji removal): workspace split —
   the REPL is now its own crate (owner request: "Can we split the repl
   into its own crate?", so `cargo run` needs no feature flag). The
   engine in `src/` stays frozen and is now verifiably terminal-free.

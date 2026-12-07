@@ -1160,7 +1160,7 @@ mod tests {
             tile: Some(Suited(Suit::Dots, 8)),
             source: None,
         };
-        let rows = meld_tile_rows(&[chow.clone(), pung.clone()], Scheme::Box, 40);
+        let rows = meld_tile_rows(&[chow, pung], Scheme::Box, 40);
         assert_eq!(rows.len(), 4, "label row + 3 tile rows, one group row");
         for row in &rows {
             assert!(cells(row) <= 40, "{row:?} too wide");

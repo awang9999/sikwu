@@ -12,7 +12,11 @@ repository = "https://github.com/awang9999/sikwu"
 # this package's dependency surface stays engine-only — no terminal
 # dependency. The old `repl-ui` feature (which gated `examples/repl`
 # on `crossterm`) is gone; `cargo run -p sikwu-repl` just works.
+# `default-members` names both crates, so a bare `cargo build` / `test`
+# / `clippy` at the root covers the engine *and* the repl (without it,
+# the root package alone is the default).
 members = ["repl"]
+default-members = [".", "repl"]
 resolver = "2"
 
 [dependencies]

@@ -124,13 +124,23 @@
 //! the winner's hand as tiles (the others in compact codes), then
 //! every hand in compact codes; when none fits the window, the
 //! classic terminal frame (the card table with the reveal lines)
-//! serves instead.
+//! serves instead. On the result frame, `b` toggles the final card
+//! table (the river and the winning discard — the frame hides the
+//! table, and the toggle restores it).
+//!
+//! The input line takes bracketed paste: a pasted command lands in
+//! the buffer whole (whitespace runs — pasted text often carries
+//! newlines — are folded to single spaces), with a soft reversed
+//! caret marking the end (the real cursor is hidden for the whole
+//! TUI).
 
 use std::io::{self, Write};
 use std::time::Duration;
 
 use crossterm::cursor::{Hide, MoveTo, Show};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+};
 use crossterm::queue;
 use crossterm::style::{Print, Stylize};
 use crossterm::terminal::{
@@ -161,11 +171,12 @@ const MIN_H: usize = 20;
 // ---------------------------------------------------------------------
 
 /// Owns the terminal mode for the TUI's lifetime: raw mode, the
-/// alternate screen, the hidden cursor, and *disabled line wrap* (so
-/// a positioned element can never reflow onto the next row and shift
-/// the layout). Restores all of it on drop (even on panic), so a
-/// crash never leaves the terminal raw, wrapped, or on the alternate
-/// screen.
+/// alternate screen, the hidden cursor, *disabled line wrap* (so a
+/// positioned element can never reflow onto the next row and shift the
+/// layout), and *bracketed paste* (so pasted text arrives as one
+/// `Event::Paste` the input buffer can take whole). Restores all of it
+/// on drop (even on panic), so a crash never leaves the terminal raw,
+/// wrapped, pasting, or on the alternate screen.
 struct TermGuard;
 
 impl TermGuard {
@@ -182,6 +193,7 @@ impl TermGuard {
             SetTitle("sikwu — hong kong mahjong"),
             EnterAlternateScreen,
             DisableLineWrap,
+            EnableBracketedPaste,
             Hide
         );
         Self
@@ -190,7 +202,13 @@ impl TermGuard {
 
 impl Drop for TermGuard {
     fn drop(&mut self) {
-        let _ = crossterm::execute!(io::stdout(), Show, EnableLineWrap, LeaveAlternateScreen);
+        let _ = crossterm::execute!(
+            io::stdout(),
+            Show,
+            DisableBracketedPaste,
+            EnableLineWrap,
+            LeaveAlternateScreen
+        );
         let _ = disable_raw_mode();
     }
 }
@@ -243,8 +261,10 @@ fn to_key(k: &KeyEvent) -> Option<Key> {
 impl Repl {
     /// Block until a key the TUI cares about is pressed (or the window
     /// is resized — then [`Key::Resize`]). `None` if the event stream
-    /// errors (treated as the user leaving).
-    fn wait_key(&mut self) -> Option<Key> {
+    /// errors (treated as the user leaving). A bracketed-paste event
+    /// goes into `paste_sink` when one is given (the input buffer) and
+    /// is dropped otherwise.
+    fn wait_key(&mut self, mut paste_sink: Option<&mut String>) -> Option<Key> {
         loop {
             match event::read() {
                 Ok(Event::Key(k)) => {
@@ -262,7 +282,12 @@ impl Repl {
                     self.sticky_pass = None;
                     return Some(Key::Resize);
                 }
-                Ok(_) => {} // paste, focus — ignored
+                Ok(Event::Paste(text)) => {
+                    if let Some(buffer) = paste_sink.as_mut() {
+                        paste_into(buffer, &text);
+                    }
+                }
+                Ok(_) => {} // focus — ignored
                 Err(_) => return None,
             }
         }
@@ -270,8 +295,9 @@ impl Repl {
 
     /// A key wait that also returns when no key arrives in `timeout`
     /// (the claim flash pulses on the timeout). `End` is the read
-    /// error that makes [`Self::wait_key`] return `None`.
-    fn wait_key_timed(&mut self, timeout: Duration) -> Waited {
+    /// error that makes [`Self::wait_key`] return `None`. Paste
+    /// routing as in [`Self::wait_key`].
+    fn wait_key_timed(&mut self, timeout: Duration, mut paste_sink: Option<&mut String>) -> Waited {
         loop {
             match event::poll(timeout) {
                 Ok(true) => match event::read() {
@@ -290,12 +316,33 @@ impl Repl {
                         self.sticky_pass = None;
                         return Waited::Key(Key::Resize);
                     }
-                    Ok(_) => {} // paste, focus — ignored
+                    Ok(Event::Paste(text)) => {
+                        if let Some(buffer) = paste_sink.as_mut() {
+                            paste_into(buffer, &text);
+                        }
+                    }
+                    Ok(_) => {} // focus — ignored
                     Err(_) => return Waited::End,
                 },
                 Ok(false) => return Waited::Timeout,
                 Err(_) => return Waited::End,
             }
+        }
+    }
+}
+
+/// Fold a pasted chunk into the single-line command buffer: every
+/// whitespace run (pasted text often carries newlines) becomes one
+/// space, everything else is kept verbatim, and a paste never leads
+/// with a space (an empty buffer stays empty).
+fn paste_into(buffer: &mut String, text: &str) {
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if !buffer.is_empty() && !buffer.ends_with(' ') {
+                buffer.push(' ');
+            }
+        } else {
+            buffer.push(c);
         }
     }
 }
@@ -665,7 +712,7 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
         let row_w = tiles::cells(&row);
         if row_w > w.saturating_sub(2) {
             repl.draw_notice();
-            match repl.wait_key() {
+            match repl.wait_key(None) {
                 Some(Key::Q) | Some(Key::Esc) => return None,
                 _ => {}
             }
@@ -721,7 +768,7 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
             }
         }
         repl.draw(&cells);
-        match repl.wait_key()? {
+        match repl.wait_key(None)? {
             // Ring-wise, like the hand selector.
             Key::Left => {
                 selected = if selected == 0 {
@@ -2137,8 +2184,13 @@ impl Repl {
                 "←/→ move · ⏎ play · h help · q quit".dim().to_string()
             }
         } else {
+            // A soft (reversed) caret marks the insertion point —
+            // the real cursor is hidden for the whole TUI. It sits
+            // where the trailing spaces used to be, so the line's
+            // total width is unchanged.
             format!("> {}", buffer).bold().to_string()
-                + "   ⏎ submit · esc clear".dim().to_string().as_str()
+                + " ".reverse().to_string().as_str()
+                + "  ⏎ submit · esc clear".dim().to_string().as_str()
         };
         cells.push(Cell::new(1, h - 2, status));
         self.draw(&cells);
@@ -2147,7 +2199,9 @@ impl Repl {
     /// The board between prompts: the card table, the last action as
     /// a dim note above the bottom border, and the hurry hint as the
     /// status row (the pacing frame shown while the AIs move).
-    fn board_frame(&mut self, engine: &Engine, note: &str) -> Vec<Cell> {
+    /// `status` overrides the status row (the terminal pause shows
+    /// the final table with its own prompt).
+    fn board_frame(&mut self, engine: &Engine, note: &str, status: Option<&str>) -> Vec<Cell> {
         let w = self.term_w;
         let h = self.term_h;
         if w < MIN_W {
@@ -2162,17 +2216,17 @@ impl Repl {
         if !note.is_empty() {
             cells.push(Cell::new(2, top, note.to_string().dim().to_string()));
         }
-        let status = if w >= 54 {
+        let status = status.unwrap_or(if w >= 54 {
             "any key to hurry the AIs · f the log · q quit"
         } else {
             "key hurry · f log · q quit"
-        };
+        });
         cells.push(Cell::new(1, h - 2, status.dim().to_string()));
         cells
     }
 
     fn draw_board_frame(&mut self, engine: &Engine, note: &str) {
-        let cells = self.board_frame(engine, note);
+        let cells = self.board_frame(engine, note, None);
         self.draw(&cells);
     }
 
@@ -2187,7 +2241,7 @@ impl Repl {
         }
         let note = self.feed.last().cloned().unwrap_or_default();
         self.draw_board_frame(engine, &note);
-        match self.wait_key_timed(self.ai_pace) {
+        match self.wait_key_timed(self.ai_pace, None) {
             Waited::Key(Key::Q) | Waited::End => self.quit = true,
             Waited::Key(Key::Log) => self.show_log(),
             // A timeout or any other key: the beat is over.
@@ -2231,7 +2285,7 @@ impl Repl {
                 "↑/↓ scroll · any other key to close".dim().to_string(),
             ));
             self.draw(&cells);
-            let Some(key) = self.wait_key() else {
+            let Some(key) = self.wait_key(None) else {
                 return;
             };
             match key {
@@ -2460,13 +2514,17 @@ impl Repl {
     /// list. The tiers degrade by fit (every hand as tiles → only
     /// the winner's hand as tiles → every hand in compact codes);
     /// when none fits the window, the classic terminal frame (the
-    /// card table with the reveal lines) serves instead.
-    fn draw_result_frame(&mut self, engine: &Engine, outcome: &Outcome) {
+    /// card table with the reveal lines) serves instead. Returns
+    /// `true` when the rich frame was drawn (the table is hidden —
+    /// the pause's `b` toggle can restore it), `false` when the
+    /// classic terminal frame served (the table is already on
+    /// screen).
+    fn draw_result_frame(&mut self, engine: &Engine, outcome: &Outcome) -> bool {
         let w = self.term_w;
         let h = self.term_h;
         if w < MIN_W || h < 4 {
             self.draw_notice();
-            return;
+            return false;
         }
         let obs = engine.observe(self.viewer());
         // The prompt is pinned to the row above the bottom border;
@@ -2482,8 +2540,11 @@ impl Repl {
             }
         }
         let Some(cells) = cells else {
+            // The classic terminal frame is the card table itself —
+            // the river and the last discard are already on screen,
+            // so the `b` toggle has nothing to restore.
             self.draw_terminal_frame(engine, outcome);
-            return;
+            return false;
         };
         let mut all = self.outer_box();
         all.push(self.header_border(&obs, w));
@@ -2491,9 +2552,12 @@ impl Repl {
         all.push(Cell::new(
             1,
             h - 2,
-            "⏎ next hand · q end the match".dim().to_string(),
+            "⏎ next hand · b final table · q end the match"
+                .dim()
+                .to_string(),
         ));
         self.draw(&all);
+        true
     }
 
     /// The hand-result frame's content as positioned cells — the
@@ -2778,10 +2842,12 @@ impl Repl {
                 hand_is_selector,
                 claim_flash,
             );
+            // The input buffer is the paste sink: a bracketed paste
+            // lands in it whole (whitespace folded to single spaces).
             let waited = if flash {
-                self.wait_key_timed(Duration::from_millis(500))
+                self.wait_key_timed(Duration::from_millis(500), Some(&mut buffer))
             } else {
-                match self.wait_key() {
+                match self.wait_key(Some(&mut buffer)) {
                     Some(k) => Waited::Key(k),
                     None => Waited::End,
                 }
@@ -2863,7 +2929,7 @@ impl Repl {
                 Key::H => {
                     if buffer.is_empty() {
                         self.draw_help();
-                        let _ = self.wait_key();
+                        let _ = self.wait_key(None);
                     } else {
                         buffer.push('h');
                     }
@@ -3006,7 +3072,10 @@ impl Repl {
 
     /// The terminal pause: the hand-result frame (every hand
     /// revealed, the winner's in the center), ⏎/y for the next hand,
-    /// q/n/Esc to end the match. Sets `quit` when the match ends.
+    /// q/n/Esc to end the match, and `b` to toggle the final card
+    /// table (the river and the winning discard — the result frame
+    /// hides the table, and the toggle restores it). Sets `quit`
+    /// when the match ends.
     fn terminal_pause(&mut self, engine: &Engine, outcome: &Outcome) {
         let headline = match outcome {
             Outcome::Win { winners, .. } => {
@@ -3021,15 +3090,29 @@ impl Repl {
             Outcome::Draw => "— drawn hand".to_string(),
         };
         self.feed_push(headline);
+        let mut show_table = false;
         loop {
-            self.draw_result_frame(engine, outcome);
-            match self.wait_key() {
+            // The rich result frame hides the table; when it is up
+            // and `b` was pressed, the final table is on screen
+            // instead. (The classic terminal frame *is* the table,
+            // so there is nothing to restore there.)
+            let rich = self.draw_result_frame(engine, outcome);
+            if show_table && rich {
+                let cells = self.board_frame(
+                    engine,
+                    "the final table — b back to the result",
+                    Some("b the result · ⏎ next hand · f the log · q end the match"),
+                );
+                self.draw(&cells);
+            }
+            match self.wait_key(None) {
                 Some(Key::Enter) | Some(Key::Char('y')) | Some(Key::Char('Y')) => return,
                 Some(Key::Log) => self.show_log(),
                 Some(Key::Q) | Some(Key::Char('n')) | Some(Key::Esc) | None => {
                     self.quit = true;
                     return;
                 }
+                Some(Key::Char('b')) | Some(Key::Char('B')) => show_table = !show_table,
                 Some(_) => {}
             }
         }
@@ -3199,7 +3282,7 @@ impl Repl {
             let inner = h.saturating_sub(2);
             if w < MIN_W || block_h > inner {
                 self.draw_notice();
-                match self.wait_key() {
+                match self.wait_key(None) {
                     Some(Key::Q) | Some(Key::Esc) | None => return false,
                     Some(_) => {}
                 }
@@ -3224,7 +3307,7 @@ impl Repl {
                 cells.push(Cell::new(c.col, c.row + top + 2, c.text));
             }
             self.draw(&cells);
-            match self.wait_key() {
+            match self.wait_key(None) {
                 Some(Key::Enter) | Some(Key::Char('y')) | Some(Key::Char('Y')) => return true,
                 Some(Key::Q) | Some(Key::Esc) | None => return false,
                 Some(_) => {}
@@ -3271,6 +3354,7 @@ impl Repl {
         for plain in [
             "d 5m · tsumo · win · pung · chow 6d 7d 8d · kong c|a|o 4s · pass",
             "the code you read works (5m, 8p, E, Rd) — the wire names (5d, Red) too",
+            "pasting a command works too — it lands in the line whole",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
                 content.push((1, r, line));
@@ -3297,6 +3381,18 @@ impl Repl {
             r,
             "a tsumo or a win asks for a second ⏎ (any other key goes back)".to_string(),
         ));
+        r += 1;
+        content.push((2, r, "the result frame".bold().to_string()));
+        r += 1;
+        for plain in [
+            "reveals every hand; b toggles the final card table (the river, the winning discard)",
+            "⏎ (or y) the next hand · q / n / esc end the match",
+        ] {
+            for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
+                content.push((1, r, line));
+                r += 1;
+            }
+        }
         r += 1;
         content.push((2, r, "the table".bold().to_string()));
         r += 1;
@@ -3356,7 +3452,7 @@ impl Repl {
         let inner = h.saturating_sub(2);
         if w < MIN_W || block_h > inner {
             self.draw_notice();
-            let _ = self.wait_key();
+            let _ = self.wait_key(None);
             return;
         }
         let top = 1 + (inner - block_h) / 2;
@@ -3371,7 +3467,7 @@ impl Repl {
             cells.push(Cell::new(c.col, c.row + top + 2, c.text));
         }
         self.draw(&cells);
-        let _ = self.wait_key();
+        let _ = self.wait_key(None);
     }
 }
 
@@ -3426,6 +3522,24 @@ mod layout_tests {
     use sikwu::session::Match;
     use sikwu::tile::Honor;
     use std::collections::BTreeMap;
+
+    /// Pasted chunks are folded into the single-line buffer (#8):
+    /// every whitespace run (pasted text often carries newlines)
+    /// becomes one space, and a paste never leads with a space.
+    #[test]
+    fn paste_into_folds_whitespace() {
+        let mut buffer = String::new();
+        paste_into(&mut buffer, "  tsumo\n");
+        assert_eq!(buffer, "tsumo ");
+        paste_into(&mut buffer, "  kong   c 4s");
+        assert_eq!(buffer, "tsumo kong c 4s");
+
+        // A paste of nothing but whitespace leaves an empty buffer
+        // empty.
+        let mut empty = String::new();
+        paste_into(&mut empty, " \n ");
+        assert!(empty.is_empty());
+    }
 
     /// A test-only Repl: a fixed-seed wall, a human at `human`, a
     /// `w × h` window, box glyphs, no pacing.
@@ -3548,6 +3662,12 @@ mod layout_tests {
                     }
                 }
                 Phase::Terminal(outcome) => {
+                    // The final table (the result frame's `b` toggle,
+                    // #5) is drawn on this phase too — it must hold
+                    // the same invariants.
+                    if let Ok((cells, _)) = repl.card_table(&engine, action_h) {
+                        assert_layout(&cells, repl.term_w, repl.term_h);
+                    }
                     repl.match_.record(outcome);
                     return;
                 }
