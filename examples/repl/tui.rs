@@ -368,8 +368,8 @@ impl SelItem {
     }
 
     /// The tile as a one-line label under the scheme (the mini tile
-    /// of the box scheme, the emoji glyph, the english label) — the
-    /// drawn tile bold, the selection underlined.
+    /// of the box scheme, the english label) — the drawn tile bold,
+    /// the selection underlined.
     fn tile_label(kind: TileKind, scheme: Scheme, drawn: bool, selected: bool) -> String {
         let s = match scheme {
             Scheme::Box => tiles::code_styled(kind),
@@ -387,7 +387,6 @@ impl SelItem {
     fn kong_label(kind: KongKind, tile: TileKind, scheme: Scheme) -> String {
         let t: String = match scheme {
             Scheme::Box => tiles::code_styled(tile),
-            Scheme::Emoji => tiles::tile(tile, scheme),
             Scheme::English => tiles::bare_label(tile).to_string(),
         };
         let prefix = match kind {
@@ -402,7 +401,6 @@ impl SelItem {
         let t = |k: TileKind| -> String {
             match scheme {
                 Scheme::Box => tiles::code_styled(k),
-                Scheme::Emoji => tiles::tile(k, scheme),
                 Scheme::English => tiles::bare_label(k).to_string(),
             }
         };
@@ -1375,7 +1373,6 @@ impl Repl {
         let wall_stride = if card_rivers {
             match scheme {
                 Scheme::Box => 5,
-                Scheme::Emoji => 3,
                 Scheme::English => 16,
             }
         } else {
@@ -1435,7 +1432,6 @@ impl Repl {
         let group_widths = if card_rivers {
             match scheme {
                 Scheme::Box => [19usize, 19, 14, 4],
-                Scheme::Emoji => [8, 8, 8, 2],
                 Scheme::English => [35, 35, 26, 8],
             }
         } else {
@@ -3168,10 +3164,7 @@ impl Repl {
         let seat = self.human.expect("the seat is chosen before the welcome");
         let scheme_note = match self.glyphs {
             Scheme::Box => {
-                "tile glyphs: box (compact codes 5m, E, Rd — restart with --tiles emoji or --tiles english)"
-            }
-            Scheme::Emoji => {
-                "tile glyphs: emoji (if they print as boxes, restart with --tiles box)"
+                "tile glyphs: box (compact codes 5m, E, Rd — restart with --tiles english)"
             }
             Scheme::English => "tile glyphs: english labels",
         };

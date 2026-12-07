@@ -10,11 +10,10 @@
 //! Tile glyphs and colors live in [`crate::tiles`]: `box` (the
 //! default) is box-drawn tiles — a 3×4-cell tile for the hand
 //! (`┌──┐/│5m│/└──┘`) and compact codes (`5m`, `E`, `Rd`) for rivers,
-//! melds, and the feed; its widths are exact on every terminal. `emoji`
-//! is the Unicode Mahjong Tiles block 🀀–🀩 (the actual tile pictures);
+//! melds, and the feed; its widths are exact on every terminal.
 //! `english` is bracketed labels such as `[5 char]`, `[2 bamboo]`,
-//! `[3 dots]`. Selectable with `--tiles <box|emoji|english>`. Either
-//! way the stable wire names (`1d`…`9m`, `E`, `R`, `Spring`, …) never
+//! `[3 dots]`. Selectable with `--tiles <box|english>`. Either way
+//! the stable wire names (`1d`…`9m`, `E`, `R`, `Spring`, …) never
 //! change; the engine and its wire format are untouched.
 
 use std::time::Duration;
@@ -893,11 +892,10 @@ options:
       No pause between the AIs' moves. Default: a ~200 ms beat so the
       table stays readable; any key hurries. TUI only — line mode never
       paces.
-  --tiles <box|emoji|english>
+  --tiles <box|english>
       How tiles render (client-side only — the wire names 1m, 5s, E
       never change):
         box      box-drawn tiles with compact codes (5m, E) — the default
-        emoji    the Unicode mahjong tiles 🀀–🀩 (the real tile pictures)
         english  bracketed labels: [5 char], [2 bamboo], [3 dots]
 
 examples:
@@ -925,7 +923,6 @@ fn usage_error(what: &str) -> ! {
 fn parse_tiles(text: &str) -> Option<Scheme> {
     match text {
         "box" => Some(Scheme::Box),
-        "emoji" => Some(Scheme::Emoji),
         "english" => Some(Scheme::English),
         _ => None,
     }
@@ -976,10 +973,10 @@ pub fn run() {
                     Some(value) => match parse_tiles(value) {
                         Some(parsed) => parsed,
                         None => usage_error(&format!(
-                            "--tiles {value:?} is not a scheme (box, emoji, or english)"
+                            "--tiles {value:?} is not a scheme (box or english)"
                         )),
                     },
-                    None => usage_error("--tiles needs a value (box, emoji, or english)"),
+                    None => usage_error("--tiles needs a value (box or english)"),
                 };
             }
             other => usage_error(&format!("unknown option: {other:?}")),
@@ -1172,7 +1169,6 @@ mod tests {
             "--instant",
             "--tiles",
             "box",
-            "emoji",
             "english",
             "0xC0FFEE",
         ] {

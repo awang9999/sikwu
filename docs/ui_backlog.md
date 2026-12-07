@@ -93,7 +93,7 @@ is complete; the rest stay pending.
 
 ## Minor
 
-13. `pending` — Runtime glyph-scheme toggle (`t` cycles box/emoji/english);
+13. `pending` — Runtime glyph-scheme toggle (`t` cycles box/english);
     today restart-only.
 14. `pending` — Closing frame ranks the seats (1st–4th) instead of raw scores.
 15. `pending` — Low-wall indicator (the wall count pulses when short —
@@ -109,7 +109,7 @@ is complete; the rest stay pending.
     screen), `--auto`, `--seat` (E/S/W/N, full names, 1..4; ignored with
     `--auto`), `--seed` (decimal or 0x-hex, default 0xC0FFEE,
     determinism), `--stay`, `--instant` (TUI-only pacing), `--tiles`
-    (box/emoji/english, client-side only), plus run examples. Parse
+    (box/english, client-side only), plus run examples. Parse
     slips now name the offending flag/value specifically (stderr, exit
     2) with a pointer to `--help`. `repl::tests::help_lists_every_option`
     pins the contract: every flag the parser accepts must appear in the

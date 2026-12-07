@@ -1,17 +1,12 @@
 //! Tile glyphs and colors for the REPL — client-side presentation only.
 //!
-//! Three selectable schemes (`--tiles <scheme>`):
+//! Two selectable schemes (`--tiles <scheme>`):
 //!
 //! - `box` (default): box-drawn tiles. The concealed hand renders as a
 //!   row of 3×4-cell tiles (`┌──┐ / │5m│ / └──┘`); rivers, melds, and
 //!   the feed use compact two-cell codes (`5m`, `E`, `Rd`, `Sp`).
 //!   Every glyph is ASCII or box-drawing, so the cell widths are exact
 //!   on every terminal — no font-dependent width, no caret drift.
-//! - `emoji`: the Unicode Mahjong Tiles block (🀀–🀩) — the
-//!   *real tile pictures*, with the proper mahjong coloring baked into
-//!   each glyph. Requires a terminal whose font covers the block; the
-//!   block's cell width is font-dependent (1 or 2 cells), so the
-//!   selector caret is guaranteed aligned only under `box`.
 //! - `english`: bracketed labels in plain English — `[5 char]`,
 //!   `[2 bamboo]`, `[3 dots]`, `[east]`, `[red dragon]` — which render
 //!   in any terminal, colored by suit: characters red, bamboo green,
@@ -31,8 +26,6 @@ pub enum Scheme {
     /// Box-drawn tiles (the default): a 3×4-cell tile for the hand,
     /// compact codes elsewhere. Exact widths on every terminal.
     Box,
-    /// The Unicode Mahjong Tiles block — the real tile pictures.
-    Emoji,
     /// Bracketed English labels: `[5 char]`, `[2 bamboo]`, `[3 dots]`.
     English,
 }
@@ -42,7 +35,6 @@ pub enum Scheme {
 pub fn tile(kind: TileKind, scheme: Scheme) -> String {
     match scheme {
         Scheme::Box => code(kind),
-        Scheme::Emoji => emoji(kind).to_string(),
         Scheme::English => english(kind),
     }
 }
@@ -103,22 +95,20 @@ pub fn flower_styled(f: &Flower) -> String {
     flower_code(*f).to_string().magenta().to_string()
 }
 
-/// The tile the feed shows for a step, under the scheme (box and
-/// english use the compact codes; emoji uses the glyph).
+/// The tile the feed shows for a step, under the scheme (both
+/// schemes use the compact codes, colored like a real tile).
 pub fn feed_tile(kind: TileKind, scheme: Scheme) -> String {
-    match scheme {
-        Scheme::Emoji => emoji(kind).to_string(),
-        Scheme::Box | Scheme::English => code_styled(kind),
-    }
+    let _ = scheme; // the feed is scheme-independent
+    code_styled(kind)
 }
 
 /// One exposed meld as a compact bracketed string under the scheme
 /// (`[chow 4m 5m 6m]`, `[pung 8s]`, `[kong 4p]`, `[ckong 4p]` — a
 /// concealed kong's tile as `??` when it is hidden from the viewer).
 pub fn meld_str(meld: &sikwu::observation::MeldView, scheme: Scheme) -> String {
-    let t = |k: TileKind| match scheme {
-        Scheme::Emoji => emoji(k).to_string(),
-        _ => code_styled(k),
+    let t = |k: TileKind| {
+        let _ = scheme; // melds always use the compact codes
+        code_styled(k)
     };
     match meld.kind {
         sikwu::meld::MeldKind::Chow(chow) => {
@@ -219,8 +209,8 @@ pub const BOX_TILE_W: usize = 4;
 
 /// One *board* tile for a river or a meld under the scheme — exactly
 /// the in-hand tile's rendering: the box scheme gets the 3-row ×
-/// 4-cell bordered tile, the emoji scheme the Mahjong glyph, the
-/// English scheme the bracketed label. `kind` is `None` for a
+/// 4-cell bordered tile, the English scheme the bracketed label.
+/// `kind` is `None` for a
 /// concealed kong the viewer cannot see — a blank `??` tile (the
 /// public observation carries no hidden kind, FR-K4).
 /// One board tile with an explicit emphasis — the claim highlight is
@@ -239,9 +229,9 @@ pub fn board_tile_em(kind: Option<TileKind>, scheme: Scheme, emphasis: Emphasis)
     };
     match scheme {
         Scheme::Box => box_tile(kind, emphasis),
-        // The glyph/label schemes are one line: the claim highlight is
-        // a bold red, every other emphasis stays plain.
-        Scheme::Emoji | Scheme::English => {
+        // The English label is one line: the claim highlight is a bold
+        // red, every other emphasis stays plain.
+        Scheme::English => {
             let line = tile(kind, scheme);
             if emphasis == Emphasis::Claim {
                 vec![line.red().bold().to_string()]
@@ -257,17 +247,17 @@ pub fn board_tile(kind: Option<TileKind>, scheme: Scheme) -> Vec<String> {
 }
 
 /// The display rows one board tile occupies under the scheme (the box
-/// tile is 3 rows, the glyph/label one).
+/// tile is 3 rows, the English label one).
 pub fn board_tile_rows(scheme: Scheme) -> usize {
     match scheme {
         Scheme::Box => 3,
-        Scheme::Emoji | Scheme::English => 1,
+        Scheme::English => 1,
     }
 }
 
 /// The display width of one board tile under the scheme (the box tile
-/// is fixed at 4, the glyph 2, the English label its own length, the
-/// `??` placeholder its scheme's minimum).
+/// is fixed at 4, the English label its own length, the `??` placeholder
+/// its scheme's minimum).
 pub fn board_tile_width(kind: Option<TileKind>, scheme: Scheme) -> usize {
     match kind {
         Some(k) => tile_width(k, scheme),
@@ -429,7 +419,7 @@ pub fn river_chip_wall(ids: &[TileId], per_col: usize) -> (Vec<String>, usize) {
 /// The remaining wall's back: one blank board tile — no character
 /// inside (the face is hidden; the wall's size is read from the count
 /// the table prints beside it). The box scheme gets the 3×4-cell
-/// bordered tile like every other board tile; the glyph schemes get
+/// bordered tile like every other board tile; the English label gets
 /// one blank mark.
 pub fn tile_back(scheme: Scheme) -> Vec<String> {
     match scheme {
@@ -568,12 +558,10 @@ pub fn tile_lines(ids: &[TileId], scheme: Scheme, max: usize) -> Vec<String> {
 }
 
 /// The display width of one tile under the scheme (for wrapping): the
-/// box tile is a fixed 4 cells, the mahjong emoji are full-width (2
-/// cells) in most terminals, the English labels are their own length.
+/// box tile is a fixed 4 cells, the English label its own length.
 pub fn tile_width(kind: TileKind, scheme: Scheme) -> usize {
     match scheme {
         Scheme::Box => BOX_TILE_W,
-        Scheme::Emoji => 2,
         Scheme::English => label(kind).len(),
     }
 }
@@ -866,45 +854,6 @@ fn english(kind: TileKind) -> String {
     }
 }
 
-// -------------------------------------------------------------------
-// The emoji scheme (Unicode Mahjong Tiles block, U+1F000–U+1F02B)
-// -------------------------------------------------------------------
-
-/// The mahjong-block glyph of a tile kind. The block order is fixed
-/// by Unicode: winds/dragons first (U+1F000–U+1F006), then characters
-/// (U+1F007–U+1F00F), bamboo (U+1F010–U+1F018), dots (U+1F019–U+1F021),
-/// flowers (U+1F022–U+1F029).
-fn emoji(kind: TileKind) -> char {
-    match kind {
-        TileKind::Suited(Suit::Dots, rank) => char::from_u32(0x1F019 + (rank - 1) as u32).unwrap(),
-        TileKind::Suited(Suit::Bamboo, rank) => {
-            char::from_u32(0x1F010 + (rank - 1) as u32).unwrap()
-        }
-        TileKind::Suited(Suit::Characters, rank) => {
-            char::from_u32(0x1F007 + (rank - 1) as u32).unwrap()
-        }
-        TileKind::Honor(honor) => match honor {
-            Honor::East => '\u{1F000}',
-            Honor::South => '\u{1F001}',
-            Honor::West => '\u{1F002}',
-            Honor::North => '\u{1F003}',
-            Honor::Red => '\u{1F004}',
-            Honor::Green => '\u{1F005}',
-            Honor::White => '\u{1F006}',
-        },
-        TileKind::Flower(flower) => match flower {
-            Flower::Spring => '\u{1F022}',
-            Flower::Summer => '\u{1F023}',
-            Flower::Autumn => '\u{1F024}',
-            Flower::Winter => '\u{1F025}',
-            Flower::Plum => '\u{1F026}',
-            Flower::Orchid => '\u{1F027}',
-            Flower::Chrysanthemum => '\u{1F028}',
-            Flower::Bamboo => '\u{1F029}',
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1087,16 +1036,16 @@ mod tests {
         assert_eq!(cells(&t[1]), 4);
         assert_eq!(cells(&t[2]), 4);
         assert!(t[1].contains("E"));
-        // The emoji board tile is the bare glyph (2 cells, 1 row).
-        let t = board_tile(Some(TileKind::Honor(Honor::East)), Scheme::Emoji);
+        // The English board tile is the bare label (1 row).
+        let t = board_tile(Some(TileKind::Honor(Honor::East)), Scheme::English);
         assert_eq!(t.len(), 1);
-        assert_eq!(cells(&t[0]), 2);
+        assert!(t[0].contains("east"));
         // A hidden kong is a blank ?? tile in every scheme.
         let t = board_tile(None, Scheme::Box);
         assert_eq!(t.len(), 3);
         assert!(t[1].contains("??"));
         assert_eq!(
-            board_tile(None, Scheme::Emoji),
+            board_tile(None, Scheme::English),
             vec!["??".dim().to_string()]
         );
         assert_eq!(board_tile_width(None, Scheme::Box), BOX_TILE_W);
@@ -1180,12 +1129,10 @@ mod tests {
         assert_eq!(plain(&b[0]), "┌──┐");
         assert_eq!(plain(&b[1]), "│  │");
         assert_eq!(plain(&b[2]), "└──┘");
-        // The glyph schemes' back is a single blank row.
-        for scheme in [Scheme::Emoji, Scheme::English] {
-            let back = tile_back(scheme);
-            assert_eq!(back.len(), 1);
-            assert_eq!(cells(&plain(&back[0])), 1);
-        }
+        // The English label's back is a single blank row.
+        let back = tile_back(Scheme::English);
+        assert_eq!(back.len(), 1);
+        assert_eq!(cells(&plain(&back[0])), 1);
     }
 
     #[test]

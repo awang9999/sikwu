@@ -35,10 +35,27 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task (2026-12-07): repl UI backlog run (example-only,
+- Current task (2026-12-07, after the backlog run): launcher polish
+  + emoji-scheme removal (example-only, `examples/repl/`; the engine in
+  `src/` stays frozen).
+  * #17 (done, commit 2d0ce0b): `--help`/`-h` prints the full option
+    reference (stdout, exit 0) — previously unhandled, it fell into the
+    parse-error path and exited 2. Parse slips now name the offending
+    flag/value specifically (stderr, exit 2). `help_lists_every_option`
+    pins the contract.
+  * Emoji scheme (done, this commit): removed `Scheme::Emoji` entirely
+    (the `--tiles emoji` option, the `emoji()` glyph table, every match
+    arm, the docs, and the welcome/help notes) — the user finds the
+    Unicode Mahjong Tiles experience unnecessary and its width is
+    font-dependent (1–2 cells) anyway, so the selector caret was never
+    guaranteed aligned under it. `--tiles` now takes `box` (default) or
+    `english`. The layout harness and all other code are scheme-generic
+    (Box-only in the tests); `is_wide` keeps the mahjong-block range as
+    a general width table.
+- Previous task (2026-12-07): repl UI backlog run (example-only,
   `examples/repl/`; the engine in `src/` is frozen) — COMPLETE. The
-  full list lives in `docs/ui_backlog.md` (16 items); the run landed
-  in order, one commit per verified checkpoint:
+  full list lives in `docs/ui_backlog.md` (16 items + #17); the run
+  landed in order, one commit per verified checkpoint:
   * #3 specific free-form command errors — 2f28cfa (`parse_free_form`
     → `Result<Command, ParseError>`; `parse_tile` accepts display
     codes as well as wire names).
