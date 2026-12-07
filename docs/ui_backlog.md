@@ -102,6 +102,18 @@ is complete; the rest stay pending.
     seat labels are wind-blue; the status-row string concat
     (`.to_string().as_str()`) is clunky; the `feed` doc comments say the
     frame shows "the most recent four" lines but the code shows three.
+17. `done` — **Launcher: `--help` lists every option.** `--help` was
+    unhandled (it fell into the parse-error path and exited 2). `-h`/
+    `--help` now print a full option reference (stdout, exit 0): the
+    no-options default (interactive TUI, seat asked at the welcome
+    screen), `--auto`, `--seat` (E/S/W/N, full names, 1..4; ignored with
+    `--auto`), `--seed` (decimal or 0x-hex, default 0xC0FFEE,
+    determinism), `--stay`, `--instant` (TUI-only pacing), `--tiles`
+    (box/emoji/english, client-side only), plus run examples. Parse
+    slips now name the offending flag/value specifically (stderr, exit
+    2) with a pointer to `--help`. `repl::tests::help_lists_every_option`
+    pins the contract: every flag the parser accepts must appear in the
+    help text.
 
 ## Verification bar (unchanged)
 

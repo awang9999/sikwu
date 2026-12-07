@@ -30,6 +30,7 @@
 //! cargo run --example repl --features repl-ui -- --auto       # four AIs play a full one-East match (line mode)
 //! cargo run --example repl --features repl-ui -- --tiles emoji    # the 🀀–🀩 tile pictures
 //! cargo run --example repl --features repl-ui -- --tiles english  # bracketed labels
+//! cargo run --example repl --features repl-ui -- --help      # list every option
 //! ```
 //!
 //! `--auto` is deterministic: the same seed replays the identical

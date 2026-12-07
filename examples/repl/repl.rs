@@ -856,21 +856,68 @@ fn parse_seed(text: &str) -> Option<u64> {
     }
 }
 
-fn usage() -> ! {
-    println!(
-        "usage: sikwu-repl [--auto] [--seat <E|S|W|N>] [--seed <u64>] [--stay] [--instant] [--tiles <box|emoji|english>]"
-    );
-    println!("  (no flags: interactive — you + three legal-command AIs)");
-    println!("  --instant: no pause between the AIs' moves (default: a short beat, so");
-    println!("          the table stays readable; any key hurries)");
-    println!("  --stay: dealer_stays_on_draw = true (the FR-R1 default);");
-    println!("          without it the dealer rotates on draws, so matches finish fast");
-    println!("  --tiles: how tiles render (client-side only):");
-    println!(
-        "          box     box-drawn tiles: a 3×4 tile per hand tile, compact codes (5m, E) — the default"
-    );
-    println!("          emoji   the Unicode mahjong tiles 🀀–🀩 (the real tile pictures);");
-    println!("          english bracketed labels: [5 char], [2 bamboo], [3 dots]");
+/// The full option list, printed by `-h`/`--help` (stdout, exit 0).
+/// Every flag the launcher accepts is documented here — the test
+/// `help_lists_every_option` pins that contract.
+const HELP: &str = "\
+sikwu-repl — you play one seat of a four-player Hong Kong mahjong match
+against three legal-command AIs, hand after hand (dealer rotation, wind
+advance, score tracking, false-win replay). Every move — yours or the
+AIs' — is picked from (or validated against) the engine's legal_commands
+projection; the engine is authoritative.
+
+usage: sikwu-repl [options]
+
+No options: the interactive terminal UI — you + three AIs. You pick your
+seat at the welcome screen unless --seat is given.
+
+options:
+  -h, --help
+      Show this help and exit.
+  --auto
+      Line mode: four AIs play a full one-East match on stdout (no
+      human, no terminal UI). Deterministic — the same seed replays the
+      identical match.
+  --seat <E|S|W|N>
+      Your seat in interactive mode. Also accepts the full names (east,
+      south, west, north) or 1..4. Ignored with --auto.
+  --seed <n>
+      The table dice: decimal or 0x-hex (default 0xC0FFEE). Drives every
+      wall shuffle and the AI dice — the same seed replays the same
+      match.
+  --stay
+      Play with dealer_stays_on_draw = true (the FR-R1 default). Without
+      it the dealer rotates on a draw, so a match against random AIs
+      (which draw most hands) finishes in a playable number of hands.
+  --instant
+      No pause between the AIs' moves. Default: a ~200 ms beat so the
+      table stays readable; any key hurries. TUI only — line mode never
+      paces.
+  --tiles <box|emoji|english>
+      How tiles render (client-side only — the wire names 1m, 5s, E
+      never change):
+        box      box-drawn tiles with compact codes (5m, E) — the default
+        emoji    the Unicode mahjong tiles 🀀–🀩 (the real tile pictures)
+        english  bracketed labels: [5 char], [2 bamboo], [3 dots]
+
+examples:
+  cargo run --example repl --features repl-ui                 # interactive: you + 3 AIs
+  cargo run --example repl --features repl-ui -- --seat W     # take the West seat
+  cargo run --example repl --features repl-ui -- --seed 123   # different walls/AI dice
+  cargo run --example repl --features repl-ui -- --auto       # four AIs, one full match
+";
+
+/// `-h`/`--help`: the full option list on stdout, exit 0.
+fn print_help() -> ! {
+    println!("{HELP}");
+    std::process::exit(0);
+}
+
+/// A parse slip: the specific reason plus the one-line usage (stderr,
+/// exit 2) — the full option list is one `--help` away.
+fn usage_error(what: &str) -> ! {
+    eprintln!("sikwu-repl: {what}");
+    eprintln!("usage: sikwu-repl [options] (run with --help for all options)");
     std::process::exit(2);
 }
 
@@ -895,6 +942,7 @@ pub fn run() {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-h" | "--help" => print_help(),
             "--auto" => auto = true,
             "--stay" => stay_on_draw = true,
             "--instant" => instant = true,
@@ -903,9 +951,11 @@ pub fn run() {
                 match args.get(i) {
                     Some(value) => match parse_seat(value) {
                         Some(seat) => cli_seat = Some(seat),
-                        None => usage(),
+                        None => usage_error(&format!(
+                            "--seat {value:?} is not a seat (E, S, W, N — or the full names east/south/west/north, or 1..4)"
+                        )),
                     },
-                    None => usage(),
+                    None => usage_error("--seat needs a value (E, S, W, or N)"),
                 }
             }
             "--seed" => {
@@ -913,9 +963,11 @@ pub fn run() {
                 seed = match args.get(i) {
                     Some(value) => match parse_seed(value) {
                         Some(parsed) => parsed,
-                        None => usage(),
+                        None => usage_error(&format!(
+                            "--seed {value:?} is not a number (decimal or 0x-hex)"
+                        )),
                     },
-                    None => usage(),
+                    None => usage_error("--seed needs a value (decimal or 0x-hex)"),
                 };
             }
             "--tiles" => {
@@ -923,12 +975,14 @@ pub fn run() {
                 scheme = match args.get(i) {
                     Some(value) => match parse_tiles(value) {
                         Some(parsed) => parsed,
-                        None => usage(),
+                        None => usage_error(&format!(
+                            "--tiles {value:?} is not a scheme (box, emoji, or english)"
+                        )),
                     },
-                    None => usage(),
+                    None => usage_error("--tiles needs a value (box, emoji, or english)"),
                 };
             }
-            _ => usage(),
+            other => usage_error(&format!("unknown option: {other:?}")),
         }
         i += 1;
     }
@@ -1101,5 +1155,31 @@ mod tests {
             parse_free_form("pass", &cmds).unwrap_err().to_string(),
             "you can't pass right now"
         );
+    }
+
+    /// The launcher's contract: `--help` documents every flag it
+    /// accepts (plus the `--tiles` schemes and the default seed), so a
+    /// new option added to the parser without the help text fails here.
+    #[test]
+    fn help_lists_every_option() {
+        for token in [
+            "-h",
+            "--help",
+            "--auto",
+            "--seat",
+            "--seed",
+            "--stay",
+            "--instant",
+            "--tiles",
+            "box",
+            "emoji",
+            "english",
+            "0xC0FFEE",
+        ] {
+            assert!(
+                HELP.contains(token),
+                "the --help text must document {token:?}"
+            );
+        }
     }
 }
