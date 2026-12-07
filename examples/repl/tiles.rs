@@ -411,12 +411,17 @@ pub fn river_chip_wall(ids: &[TileId], per_col: usize) -> (Vec<String>, usize) {
         let in_col = i % per_col;
         for (r, c) in chip.iter().enumerate() {
             let row = in_col * 2 + r;
-            if in_col > 0 {
+            // The separator is one space *between columns* (a chip is
+            // 4 cells, so a column stride of 5): key it on `col`, not
+            // `in_col` — keying it on the row-within-column left a
+            // spurious leading space on the first column's lower chips
+            // (5 cells wide in a 4-wide strip, overflowing into the
+            // center) and left adjacent columns touching.
+            if col > 0 {
                 out[row].push(' ');
             }
             out[row].push_str(c);
         }
-        let _ = col;
     }
     (out, cols * 5 - 1)
 }

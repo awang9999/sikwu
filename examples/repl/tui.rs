@@ -886,6 +886,17 @@ fn cell_centered(row: usize, text: String, w: usize) -> Cell {
     Cell::new(col, row, text)
 }
 
+/// A line centered within the column range `[col0, col0+width)`,
+/// clipped to `width` when it is wider (the card table's center
+/// region — between the side strips — is narrower than the window,
+/// and a line wider than it would spill into a strip and collide
+/// with the side walls).
+fn cell_centered_in(row: usize, text: String, col0: usize, width: usize) -> Cell {
+    let text = tiles::clip_cells(&text, width);
+    let col = col0 + width.saturating_sub(tiles::cells(&text)) / 2;
+    Cell::new(col, row, text)
+}
+
 /// A cell right-aligned to `w - 2` (the margin on the right is two
 /// cells, mirroring the left margin of the table).
 fn cell_right(row: usize, text: &str, w: usize) -> Cell {
@@ -1593,10 +1604,15 @@ impl Repl {
                 let feed_n = cm.min(3);
                 (feed_n, cm - feed_n)
             };
-            // The side wall's column capacity (the wall band runs
-            // from the third row down to the row above your meld
-            // band).
-            let sw_avail = hi.saturating_sub(2 + mo);
+            // The side wall's column capacity. The wall block is
+            // top-anchored at row 4 (below the opposite label row and
+            // the side seats' two label rows) and must clear your meld
+            // band (top at `hi - mo + 1`), so it has rows
+            // `4 ..= hi - mo` = `hi - 3 - mo`. This must match the fit
+            // loop above exactly — the loop vetted `strip_cols` with
+            // this same budget, and a larger `per_col` here would
+            // render a wall block one row into the meld band.
+            let sw_avail = hi.saturating_sub(3 + mo);
             let per_col = (sw_avail / side_rows_per).max(1);
             // The zone block degrades gracefully when the zone's top
             // part is too small: the last-discard tile drops out
@@ -1664,6 +1680,39 @@ impl Repl {
         let meld0 = hi - mo + 1;
         let side_wall0 = 4usize;
 
+        // The side walls' overflow is bounded to one column per side:
+        // beyond that, a long river in a deep game would eat the
+        // center (the clear region below). The walls show their most
+        // recent `strip + one overflow column` tiles; the older ones
+        // are still narrated in the feed. Every center-region element
+        // (the opposite river/melds, the zone block, the feed, your
+        // label/river/melds) is constrained to the clear region (the
+        // center minus the reserved overflow columns), so none of
+        // them can spill into an overflow column.
+        const MAX_OVERFLOW_COLS: usize = 1;
+        let cs = 2 + strip_w;
+        let ov_cols_l = obs.rivers[left.index()]
+            .len()
+            .saturating_sub(strip_cols * per_col)
+            .div_ceil(per_col)
+            .min(MAX_OVERFLOW_COLS);
+        let ov_cols_r = obs.rivers[right.index()]
+            .len()
+            .saturating_sub(strip_cols * per_col)
+            .div_ceil(per_col)
+            .min(MAX_OVERFLOW_COLS);
+        let ovl_zone = wall_stride * ov_cols_l;
+        let ovr_zone = wall_stride * ov_cols_r;
+        let zone_avail = cw.saturating_sub(ovl_zone).saturating_sub(ovr_zone).max(1);
+        // The most recent tiles each side wall may show (the strip
+        // plus its bounded overflow), oldest dropped beyond that.
+        let show_l = obs.rivers[left.index()]
+            .len()
+            .min((strip_cols + ov_cols_l) * per_col);
+        let show_r = obs.rivers[right.index()]
+            .len()
+            .min((strip_cols + ov_cols_r) * per_col);
+
         // The top and bottom seats: their rivers (full board tiles in
         // the card tier, compact code lines in the compact tier) and
         // their melds (tile groups while they fit, compact text
@@ -1679,6 +1728,18 @@ impl Repl {
                 self.river_code_rows(&obs.rivers[you.index()], cw),
             )
         };
+        // The river band holds `river_max` discards (`ro` lines); an
+        // exhausted game's river runs longer, so keep only the most
+        // recent `ro` lines (the band's height) — the older discards
+        // stay narrated in the feed, and the bands do not move.
+        let trim_river = |mut v: Vec<String>| {
+            if v.len() > ro {
+                v = v.split_off(v.len() - ro);
+            }
+            v
+        };
+        let opp_river = trim_river(opp_river);
+        let you_river = trim_river(you_river);
         let (m_op, m_you) = if card_rivers {
             (
                 self.meld_rows(&melds_of(opposite), scheme, cw),
@@ -1720,28 +1781,23 @@ impl Repl {
         // The opposite seat, pinned to the top: the river
         // top-anchored in its band, the melds top-anchored in their
         // band — none of these rows moves as tiles are added.
+        let clear_col0 = cs + ovl_zone;
         for (i, row) in opp_river.iter().enumerate() {
-            cells.push(cell_centered(top_river0 + i, row.clone(), w));
+            cells.push(cell_centered_in(
+                top_river0 + i,
+                row.clone(),
+                clear_col0,
+                zone_avail,
+            ));
         }
         for (i, row) in m_op.iter().enumerate() {
-            cells.push(cell_centered(top_meld0 + i, row.clone(), w));
+            cells.push(cell_centered_in(
+                top_meld0 + i,
+                row.clone(),
+                clear_col0,
+                zone_avail,
+            ));
         }
-        // The middle zone's clear region: the center, minus the rare
-        // overflow columns beside the strips (river tiles beyond the
-        // strip's capacity — one column per side, the same columns
-        // the fit check reserved).
-        let cs = 2 + strip_w;
-        let ov_l = obs.rivers[left.index()]
-            .len()
-            .saturating_sub(strip_cols * per_col);
-        let ov_r = obs.rivers[right.index()]
-            .len()
-            .saturating_sub(strip_cols * per_col);
-        let ov_cols_l = ov_l.div_ceil(per_col);
-        let ov_cols_r = ov_r.div_ceil(per_col);
-        let ovl_zone = wall_stride * ov_cols_l;
-        let ovr_zone = wall_stride * ov_cols_r;
-        let zone_avail = cw.saturating_sub(ovl_zone).saturating_sub(ovr_zone).max(1);
         // The zone block in its fitted form, vertically centered in
         // the zone's top part — fully centered, and still, because
         // the zone and the feed slice are fixed. (The fit already
@@ -1814,12 +1870,29 @@ impl Repl {
         if obs.dealer == you {
             you_label.push_str(" · dealer");
         }
-        cells.push(cell_centered(you_label0, you_label, w));
+        // Constrained to the clear region (the center minus the rare
+        // overflow columns beside the strips), exactly like the zone
+        // block and the feed — a full-window centering would spill the
+        // unbounded label into the side strips at a narrow window, and
+        // the river rows into an overflow column in an exhausted game.
+        cells.push(cell_centered_in(
+            you_label0, you_label, clear_col0, zone_avail,
+        ));
         for (i, row) in you_river.iter().enumerate() {
-            cells.push(cell_centered(you_river0 + i, row.clone(), w));
+            cells.push(cell_centered_in(
+                you_river0 + i,
+                row.clone(),
+                clear_col0,
+                zone_avail,
+            ));
         }
         for (i, row) in m_you.iter().enumerate() {
-            cells.push(cell_centered(meld0 + i, row.clone(), w));
+            cells.push(cell_centered_in(
+                meld0 + i,
+                row.clone(),
+                clear_col0,
+                zone_avail,
+            ));
         }
         // The side strips: the labels in a fixed two-row block below
         // the opposite label row, the vertical wall top-anchored
@@ -1829,7 +1902,7 @@ impl Repl {
         for (i, line) in label_l.iter().take(2).enumerate() {
             cells.push(Cell::new(2, 2 + i, line.clone()));
         }
-        let ids_l = &obs.rivers[left.index()];
+        let ids_l = &obs.rivers[left.index()][obs.rivers[left.index()].len() - show_l..];
         let main_l = ids_l.len().min(strip_cols * per_col);
         let (l_wall, _) = if card_rivers {
             tiles::river_tile_wall(&ids_l[..main_l], scheme, per_col)
@@ -1839,11 +1912,10 @@ impl Repl {
         for (i, row) in l_wall.iter().enumerate() {
             cells.push(Cell::new(2, side_wall0 + i, row.clone()));
         }
-        // The rare overflow: river tiles beyond the strip's capacity
-        // (only in a fully exhausted game) take one extra column
-        // beside the strip, top-anchored in the wall band — the
-        // feed's slice and the zone block stay clear (the fit check
-        // reserved their rows and cells).
+        // The bounded overflow: the wall's most recent tiles beyond the
+        // strip's capacity take one extra column beside the strip,
+        // top-anchored in the wall band — the feed's slice and the zone
+        // block stay clear (the fit check reserved their rows and cells).
         if main_l < ids_l.len() {
             let (extra, _) = if card_rivers {
                 tiles::river_tile_wall(&ids_l[main_l..], scheme, per_col)
@@ -1864,7 +1936,7 @@ impl Repl {
         for (i, line) in label_r.iter().take(2).enumerate() {
             cells.push(cell_right(2 + i, line, w));
         }
-        let ids_r = &obs.rivers[right.index()];
+        let ids_r = &obs.rivers[right.index()][obs.rivers[right.index()].len() - show_r..];
         let main_r = ids_r.len().min(strip_cols * per_col);
         let (r_wall, _) = if card_rivers {
             tiles::river_tile_wall(&ids_r[..main_r], scheme, per_col)
@@ -3343,4 +3415,197 @@ pub fn run_tui(repl: &mut Repl) {
     }
     repl.play_match_tui();
     repl.closing();
+}
+
+// ---------------------------------------------------------------------
+// Layout regression tests (#12): the card table's geometry, driven
+// headlessly with a fixed seed across a grid of terminal sizes. No
+// process is spawned (a live-pty golden test could hang `cargo test`,
+// which the no-unbounded-processes rule forbids); instead the pure
+// renderer is exercised directly and its invariants asserted —
+// including the #11 wall/meld separation, which is exactly a
+// same-row, overlapping-column cell collision.
+// ---------------------------------------------------------------------
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use sikwu::rules::Ruleset;
+    use sikwu::session::Match;
+    use sikwu::tile::Honor;
+    use std::collections::BTreeMap;
+
+    /// A test-only Repl: a fixed-seed wall, a human at `human`, a
+    /// `w × h` window, box glyphs, no pacing.
+    fn test_repl(human: Seat, w: usize, h: usize) -> Repl {
+        Repl {
+            rng: repl::SplitMix64::new(0xC0FFEE),
+            human: Some(human),
+            match_: Match::new(
+                Ruleset::default(),
+                Seat::East,
+                Honor::East,
+                [Points::new(0); 4],
+            ),
+            last_wall: TileId::all(),
+            hand_no: 1,
+            prev_hand: Vec::new(),
+            last_drawn: None,
+            last_discard: None,
+            glyphs: Scheme::Box,
+            seed: 0xC0FFEE,
+            feed: Vec::new(),
+            quit: false,
+            quit_mid_hand: false,
+            last_error: None,
+            term_w: w,
+            term_h: h,
+            sticky_pass: None,
+            ai_pace: Duration::ZERO,
+        }
+    }
+
+    /// The layout invariants every card-table frame must satisfy:
+    /// (1) every cell is inside the frame, and (2) no two cells claim
+    /// an overlapping (column, row) region — the #11 wall-over-meld
+    /// collision is exactly such a same-row overlap.
+    fn assert_layout(cells: &[Cell], w: usize, h: usize) {
+        for (i, c) in cells.iter().enumerate() {
+            assert!(c.col < w, "cell {i} at col {col} ≥ width {w}", col = c.col);
+            assert!(c.row < h, "cell {i} at row {row} ≥ height {h}", row = c.row);
+        }
+        // Group by row; within a row the column ranges must be disjoint.
+        let mut by_row: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for c in cells {
+            by_row
+                .entry(c.row)
+                .or_default()
+                .push((c.col, tiles::cells(&c.text)));
+        }
+        for (row, spans) in by_row {
+            let mut spans = spans;
+            spans.sort_by_key(|&(col, _)| col);
+            for pair in spans.windows(2) {
+                let (a0, aw) = pair[0];
+                let (b0, bw) = pair[1];
+                let a1 = a0 + aw;
+                let b1 = b0 + bw;
+                assert!(
+                    a1 <= b0,
+                    "overlapping cells at row {row}: [{}:{}) and [{}:{})",
+                    a0,
+                    a1,
+                    b0,
+                    b1
+                );
+            }
+        }
+    }
+
+    /// Drive one hand headlessly to its terminal outcome (the AIs pick
+    /// from `legal_commands` with the fixed-seed RNG), rendering the
+    /// card table at every in-game state and asserting the layout
+    /// invariants on each frame that fits.
+    fn drive_hand(repl: &mut Repl, max_steps: usize) {
+        let mut wall = TileId::all();
+        repl.rng.shuffle(&mut wall);
+        repl.last_wall = wall;
+        let setup = repl.match_.next_setup(wall);
+        let (mut engine, _deal) = Engine::begin_hand(setup)
+            .unwrap_or_else(|e| panic!("the test's setup must be valid: {e}"));
+        // The action area the selector frame reserves (note + status).
+        let action_h = 2;
+        let mut steps = 0usize;
+        loop {
+            steps += 1;
+            assert!(
+                steps <= max_steps,
+                "hand did not terminate in {max_steps} steps"
+            );
+            match &engine.state().phase {
+                Phase::InTurn { seat, .. } => {
+                    if let Ok((cells, _)) = repl.card_table(&engine, action_h) {
+                        assert_layout(&cells, repl.term_w, repl.term_h);
+                    }
+                    let commands = engine.legal_commands(*seat);
+                    assert!(!commands.is_empty(), "a discard is always legal");
+                    let cmd = repl.rng.pick(&commands);
+                    let events = engine.apply(cmd).expect("legal_commands is never rejected");
+                    if let Some(last) = events.iter().find_map(|e| match &e.kind {
+                        EventKind::Discard { by, tile } => Some((*by, *tile)),
+                        _ => None,
+                    }) {
+                        repl.last_discard = Some(last);
+                    }
+                }
+                Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
+                    if let Ok((cells, _)) = repl.card_table(&engine, action_h) {
+                        assert_layout(&cells, repl.term_w, repl.term_h);
+                    }
+                    for index in 0..4 {
+                        let seat = Seat::from_index(index).expect("a seat index is in 0..4");
+                        if matches!(engine.state().phase, Phase::Terminal(_)) {
+                            break;
+                        }
+                        let commands = engine.legal_commands(seat);
+                        if commands.is_empty() {
+                            continue;
+                        }
+                        let cmd = repl.rng.pick(&commands);
+                        engine.apply(cmd).expect("legal_commands is never rejected");
+                    }
+                }
+                Phase::Terminal(outcome) => {
+                    repl.match_.record(outcome);
+                    return;
+                }
+                _ => unreachable!("the engine's phase has exactly four forms"),
+            }
+        }
+    }
+
+    /// The golden sweep: every seat × a grid of terminal sizes × a few
+    /// hands (so the rivers grow and the side walls reach their
+    /// boundary heights). Fixed seed ⇒ deterministic.
+    #[test]
+    fn card_table_layout_invariants_across_windows() {
+        let sizes: [(usize, usize); 8] = [
+            (44, 12),
+            (44, 20),
+            (52, 16),
+            (60, 20),
+            (80, 24),
+            (80, 30),
+            (100, 24),
+            (120, 40),
+        ];
+        let seats = [Seat::East, Seat::South, Seat::West, Seat::North];
+        let hands = 2;
+        for &seat in &seats {
+            for &(w, h) in &sizes {
+                let mut repl = test_repl(seat, w, h);
+                for _ in 0..hands {
+                    repl.hand_no += 1;
+                    drive_hand(&mut repl, 400);
+                }
+            }
+        }
+    }
+
+    /// The minimum playable window must serve the deal state (the
+    /// table fits before the first move) — the frame's advertised
+    /// floor.
+    #[test]
+    fn card_table_fits_the_minimum_window_at_deal() {
+        for seat in [Seat::East, Seat::South, Seat::West, Seat::North] {
+            let mut repl = test_repl(seat, 44, 20);
+            let mut wall = TileId::all();
+            repl.rng.shuffle(&mut wall);
+            let setup = repl.match_.next_setup(wall);
+            let (engine, _deal) = Engine::begin_hand(setup).expect("valid setup");
+            let Ok((cells, _)) = repl.card_table(&engine, 2) else {
+                panic!("the deal state must fit a 44×20 window (seat {seat:?})");
+            };
+            assert_layout(&cells, 44, 20);
+        }
+    }
 }

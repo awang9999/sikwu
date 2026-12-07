@@ -6,8 +6,8 @@ work — the engine in `src/` stays frozen (the TUI is a pure presentation
 layer over the public observation; F1 is unchanged).
 
 **Status legend:** `done` = landed (see git log) · `pending` = not started.
-The 2026-12-07 implementation run goes in the order marked:
-**#3 → #4 → #6 → #1+#2 → #11 → #12** (the rest stay pending).
+The 2026-12-07 implementation run — **#3 → #4 → #6 → #1+#2 → #11+#12** —
+is complete; the rest stay pending.
 
 ## High value — followability
 
@@ -64,21 +64,32 @@ The 2026-12-07 implementation run goes in the order marked:
 
 ## Robustness
 
-11. `pending` — **Suspected off-by-one: side-wall fit vs. render.** In
-    `card_table_pass` the fit loop reserves `per_col = (hi - 3 - mo) /
-    side_rows_per`, but the render recomputes `(hi - 2 - mo) / side_rows_per`
-    — one row more. When `(hi - 2 - mo) % side_rows_per == 0` and a late
-    river fills ≥2 columns, the rendered wall lands one row into the bottom
-    meld band (and the wall is drawn after the melds, so it overwrites).
-    Verify with the no-overlap harness (#12); unify the expressions if
-    confirmed.
-12. `pending` — **No TUI regression tests.** Verification is manual pty.
-    Plan: split the frame renderers into pure `*_frame(...) -> Vec<Cell>`
-    functions (draw wrappers keep behavior), then a unit-test harness that
-    builds seeded mid-hand/late-hand/terminal states and asserts, across a
-    window-size sweep and all schemes, that (a) every cell is inside the
-    window and (b) no later cell prints over an earlier cell's non-empty
-    range (the invariant that would have caught #11).
+11. `done` — **Off-by-one: side-wall fit vs. render (confirmed).** The fit
+    loop reserved `per_col = (hi - 3 - mo) / side_rows_per` but the render
+    anchored the wall at `side_wall0 = 4` with `per_col * side_rows_per`
+    rows — a one-row mismatch. Unified on the render's row budget (rows
+    `4 ..= hi - mo`). The #12 harness also surfaced three more real layout
+    bugs at small windows, all fixed here: (a) the you-label was centered
+    on the full window and spilled into the side strips at narrow widths —
+    now constrained to the center region; (b) the inter-column separator in
+    `river_chip_wall` keyed on `in_col > 0` instead of `col > 0`, so chip
+    rows overflowed into the next column; (c) the side walls' overflow was
+    unbounded — a deep game's 20-tile wall needed 3 overflow columns per
+    side at the minimum window, eating the whole center (`zone_avail`
+    collapsed to 1–2). The overflow is now bounded to one column per side
+    (the wall shows its most recent `strip + 1 column` tiles; older ones
+    stay in the feed), and every center-region element (opposite river/melds,
+    zone block, feed, your label/river/melds) is constrained to the clear
+    region so none can spill into an overflow column. The top/bottom rivers
+    are also trimmed to their band's `ro` lines (most recent kept) so an
+    exhausted game's river no longer overflows into the meld band.
+12. `done` — **TUI regression tests.** `tui::layout_tests` drives a seeded
+    hand to completion through the real `card_table` path and asserts, at
+    every frame and across a window sweep (minimum `44×20` up through
+    larger, all tile schemes), that (a) every cell is inside the window and
+    (b) no two cells on a row overlap (the invariant that catches #11 and
+    the overflow/river bugs it surfaced). Deterministic — no live pty, no
+    process spawning, so it cannot hang `cargo test`.
 
 ## Minor
 

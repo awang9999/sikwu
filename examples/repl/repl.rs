@@ -45,6 +45,13 @@ const DEFAULT_SEED: u64 = 0xC0FFEE;
 pub(crate) struct SplitMix64(u64);
 
 impl SplitMix64 {
+    /// A fresh stream from `seed` (the test module's constructor —
+    /// the seed field is private to this module).
+    #[cfg(test)]
+    pub(crate) const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
     /// The next `u64` (the SplitMix64 finalizer).
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);

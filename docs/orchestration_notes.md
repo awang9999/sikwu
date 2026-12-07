@@ -36,15 +36,41 @@ session reads it first. "Open questions" is the single register the human
 answers from.
 
 - Current task (2026-12-07): repl UI backlog run (example-only,
-  `examples/repl/`; the engine in `src/` is frozen). The full list
-  lives in `docs/ui_backlog.md` (16 items); implementing in the
-  order #3 (specific free-form command errors) → #4 (tsumo/ron
-  confirm) → #6 (help/welcome cover the features) → #1+#2 (AI
-  pacing + on-turn indicator + `f` event log) → #11 (verify the
-  side-wall fit/render off-by-one) → #12 (pure `*_frame` refactor +
-  no-overlap invariant test harness). Commits at each verified
-  checkpoint. Process rule for this run: every command time-limited
-  (`timeout`), no indefinite processes.
+  `examples/repl/`; the engine in `src/` is frozen) — COMPLETE. The
+  full list lives in `docs/ui_backlog.md` (16 items); the run landed
+  in order, one commit per verified checkpoint:
+  * #3 specific free-form command errors — 2f28cfa (`parse_free_form`
+    → `Result<Command, ParseError>`; `parse_tile` accepts display
+    codes as well as wire names).
+  * #4 tsumo/ron confirm + #6 help/welcome cover the features —
+    b398733 (selector asks a second ⏎/y on tsumo/win; `h` covers
+    keybindings, command forms, display codes, border colors, tenpai
+    line, claim pulse, confirm, seat orientation).
+  * #1 AI pacing + on-turn marker + #2 `f` event log — d00dae4
+    (`--instant` flag, 200 ms `ai_pace`, board frame with last-action
+    note + hurry line, `Key::Log` scrollable overlay, feed raised to
+    200, hand separators, bold on-turn seat label).
+  * #11 side-wall fit/render off-by-one + #12 layout regression
+    harness — this commit. The off-by-one was real (fit reserved
+    `per_col = (hi-3-mo)/side_rows_per`, the render anchored the wall
+    at row 4 with `per_col*side_rows_per` rows); unified on the
+    render's row budget. `tui::layout_tests` drives a seeded hand to
+    completion through the real `card_table` path and asserts, at
+    every frame across a window sweep (44×20 → larger, all schemes),
+    that every cell is in-window and no two cells on a row overlap.
+    The harness surfaced and fixed three more small-window layout
+    bugs: the you-label spilled into the side strips (now constrained
+    to the center/clear region), the `river_chip_wall` inter-column
+    separator keyed on `in_col > 0` instead of `col > 0`, and the
+    unbounded side-wall overflow ate the whole center in a deep game
+    (now bounded to one column per side, most-recent tiles kept; the
+    top/bottom rivers trim to their band's `ro` lines). Full bar
+    green (build, 21 example tests incl. the harness, 299 lib +
+    integration, clippy 0 both feature modes, fmt, doc).
+  Remaining backlog items (#5 #7 #8 #9 #10 #13 #14 #15 #16) stay
+  pending. Process rule held for the run: every command time-limited
+  (`timeout`), no indefinite processes; the interactive TUI was never
+  launched from the agent.
 - Previous task (landed): TUI polish — the claim flash: highlight the
   discard under claim and pulse the claim/rob prompt. User request:
   "highlighting the discard + flash the claim prompt when a window
