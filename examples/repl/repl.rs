@@ -17,6 +17,8 @@
 //! way the stable wire names (`1d`…`9m`, `E`, `R`, `Spring`, …) never
 //! change; the engine and its wire format are untouched.
 
+use std::time::Duration;
+
 use crate::tiles::{self, Scheme};
 use sikwu::Match;
 use sikwu::command::{Command, KongKind};
@@ -203,8 +205,9 @@ pub(crate) struct Repl {
     pub(crate) glyphs: Scheme,
     /// The CLI seed (the TUI's welcome frame).
     pub(crate) seed: u64,
-    /// The TUI's event feed: recent actions, newest last (the frame
-    /// shows the most recent four).
+    /// The TUI's event feed: the match's actions, newest last (the
+    /// board frame shows the most recent three; `f` opens the whole
+    /// log).
     pub(crate) feed: Vec<String>,
     /// Set when the user quits (mid-hand or at a pause).
     pub(crate) quit: bool,
@@ -227,6 +230,11 @@ pub(crate) struct Repl {
     /// tier that fits the new size. TUI-only; `--auto` never reads
     /// it.
     pub(crate) sticky_pass: Option<usize>,
+    /// The beat between the AIs' moves (the default 200 ms keeps the
+    /// table readable — the AIs otherwise play back-to-back and the
+    /// human misses the hand); zero with `--instant`. TUI-only; the
+    /// `--auto` line mode never paces.
+    pub(crate) ai_pace: Duration,
 }
 
 impl Repl {
@@ -314,12 +322,13 @@ impl Repl {
         self.last_drawn.filter(|_| in_turn)
     }
 
-    /// Append a line to the TUI's event feed (the feed keeps the last
-    /// few; the frame shows the most recent four).
+    /// Append a line to the TUI's event feed (the feed keeps the
+    /// whole match — 200 lines — for the `f` log; the board frame
+    /// shows the most recent three).
     pub(crate) fn feed_push(&mut self, line: String) {
         self.feed.push(line);
-        if self.feed.len() > 8 {
-            let drop = self.feed.len() - 8;
+        if self.feed.len() > 200 {
+            let drop = self.feed.len() - 200;
             self.feed.drain(..drop);
         }
     }
@@ -842,9 +851,11 @@ fn parse_seed(text: &str) -> Option<u64> {
 
 fn usage() -> ! {
     println!(
-        "usage: sikwu-repl [--auto] [--seat <E|S|W|N>] [--seed <u64>] [--stay] [--tiles <box|emoji|english>]"
+        "usage: sikwu-repl [--auto] [--seat <E|S|W|N>] [--seed <u64>] [--stay] [--instant] [--tiles <box|emoji|english>]"
     );
     println!("  (no flags: interactive — you + three legal-command AIs)");
+    println!("  --instant: no pause between the AIs' moves (default: a short beat, so");
+    println!("          the table stays readable; any key hurries)");
     println!("  --stay: dealer_stays_on_draw = true (the FR-R1 default);");
     println!("          without it the dealer rotates on draws, so matches finish fast");
     println!("  --tiles: how tiles render (client-side only):");
@@ -872,12 +883,14 @@ pub fn run() {
     let mut cli_seat: Option<Seat> = None;
     let mut seed = DEFAULT_SEED;
     let mut stay_on_draw = false;
+    let mut instant = false;
     let mut scheme = Scheme::Box;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--auto" => auto = true,
             "--stay" => stay_on_draw = true,
+            "--instant" => instant = true,
             "--seat" => {
                 i += 1;
                 match args.get(i) {
@@ -941,6 +954,11 @@ pub fn run() {
         term_w: 0,
         term_h: 0,
         sticky_pass: None,
+        ai_pace: if instant {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(200)
+        },
     };
 
     if auto {

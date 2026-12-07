@@ -152,6 +152,9 @@ use sikwu::tile::{TileId, TileKind};
 /// The minimum window width at which a game frame is coherent; below
 /// it the TUI shows the resize notice instead.
 const MIN_W: usize = 44;
+/// The smallest height the card table is aimed at (the "too small"
+/// stand-in below this width says "needs about 44 × 20").
+const MIN_H: usize = 20;
 
 // ---------------------------------------------------------------------
 // Terminal guard
@@ -201,11 +204,15 @@ impl Drop for TermGuard {
 enum Key {
     Left,
     Right,
+    Up,
+    Down,
     Enter,
     Backspace,
     Esc,
     Q,
     H,
+    /// The event log overlay.
+    Log,
     /// The window was resized — the caller simply redraws.
     Resize,
     Char(char),
@@ -220,11 +227,14 @@ fn to_key(k: &KeyEvent) -> Option<Key> {
     match k.code {
         KeyCode::Left => Some(Key::Left),
         KeyCode::Right => Some(Key::Right),
+        KeyCode::Up => Some(Key::Up),
+        KeyCode::Down => Some(Key::Down),
         KeyCode::Enter => Some(Key::Enter),
         KeyCode::Backspace => Some(Key::Backspace),
         KeyCode::Esc => Some(Key::Esc),
         KeyCode::Char('q') | KeyCode::Char('Q') => Some(Key::Q),
         KeyCode::Char('h') | KeyCode::Char('H') => Some(Key::H),
+        KeyCode::Char('f') | KeyCode::Char('F') => Some(Key::Log),
         KeyCode::Char(c) => Some(Key::Char(c)),
         _ => None,
     }
@@ -950,25 +960,32 @@ impl Repl {
     /// The resize notice with the card table's required size: the
     /// table reports how big the window must be to hold the rivers
     /// and melds as tiles.
-    fn draw_notice_req(&self, rw: usize, rh: usize) {
+    /// The "too small" stand-in cells: a frame that does not fit the
+    /// window (the window is re-measured on every resize event, so
+    /// the real frame returns as soon as it fits).
+    fn notice_req_cells(&self, rw: usize, rh: usize) -> Vec<Cell> {
         let w = self.term_w;
         let h = self.term_h;
-        self.draw_notice_lines(
+        self.notice_cells(
             "the terminal is too small for the card table",
             &format!(
                 "you have {} × {} — the table needs about {} × {}",
                 w, h, rw, rh
             ),
-        );
+        )
     }
 
-    /// The notice's shared layout: the outer box, then a small
-    /// centered block — the title, a blank, the size line, the hint.
-    /// The lines wrap to the inner width; when the window is too
-    /// short for the whole block, the block drops lines from the
-    /// bottom. The box is always drawn, so the frame never leaves
-    /// content outside the border.
-    fn draw_notice_lines(&self, title: &str, detail: &str) {
+    fn draw_notice_req(&self, rw: usize, rh: usize) {
+        self.draw(&self.notice_req_cells(rw, rh));
+    }
+
+    /// The notice's shared layout as positioned cells: the outer box,
+    /// then a small centered block — the title, a blank, the size
+    /// line, the hint. The lines wrap to the inner width; when the
+    /// window is too short for the whole block, the block drops lines
+    /// from the bottom. The box is always drawn, so the frame never
+    /// leaves content outside the border.
+    fn notice_cells(&self, title: &str, detail: &str) -> Vec<Cell> {
         let w = self.term_w;
         let h = self.term_h;
         let mut rows: Vec<String> = vec![title.bold().to_string(), String::new()];
@@ -991,7 +1008,15 @@ impl Repl {
                 cells.push(cell_centered(top + i, text.clone(), w));
             }
         }
-        self.draw(&cells);
+        cells
+    }
+
+    /// Draw the resize notice: the "too small" stand-in shown while a
+    /// frame does not fit the window (the window is re-measured on
+    /// every resize event, so the real frame returns as soon as it
+    /// fits).
+    fn draw_notice_lines(&self, title: &str, detail: &str) {
+        self.draw(&self.notice_cells(title, detail));
     }
 
     /// The frame's outer border: a box touching all four edges of
@@ -1450,12 +1475,28 @@ impl Repl {
         // line at all (otherwise they would spill into the center).
         let side_meld_visible = |strip_w: usize| strip_w >= group_widths[0];
 
+        // The seat holding the turn (an in-turn phase only — in a
+        // claims window every seat is being asked, so no single
+        // label is marked): its seat label renders bold, so the eye
+        // can follow play while the AIs move.
+        let on_turn = match engine.state().phase {
+            Phase::InTurn { seat, .. } => Some(seat),
+            _ => None,
+        };
+
         // The side strips' width is a fixed point: the wall's column
         // count depends on the rows left for it (the content zone
         // minus your meld band), which depend on the strip width —
         // and the labels want at most two rows. The strip never
         // takes the center below 21 columns.
-        let label_of = |s: Seat| self.seat_label(&obs, s, false, obs.scores[s.index()]);
+        let label_of = |s: Seat| {
+            let label = self.seat_label(&obs, s, false, obs.scores[s.index()]);
+            if on_turn == Some(s) {
+                label.bold().to_string()
+            } else {
+                label
+            }
+        };
         let max_strip = (w.saturating_sub(4 + 21) / (2 * wall_stride)).max(1);
         // Fit the fixed bands into a window of `hc` rows: the pure
         // geometry — the side strip's fixed point, the bands' sizes,
@@ -1767,6 +1808,9 @@ impl Repl {
         // fixed bands — your river does not move as the opposite
         // seat's grows.
         let mut you_label = self.seat_label(&obs, you, true, obs.scores[you.index()]);
+        if on_turn == Some(you) {
+            you_label = you_label.bold().to_string();
+        }
         if obs.dealer == you {
             you_label.push_str(" · dealer");
         }
@@ -2030,6 +2074,104 @@ impl Repl {
         };
         cells.push(Cell::new(1, h - 2, status));
         self.draw(&cells);
+    }
+
+    /// The board between prompts: the card table, the last action as
+    /// a dim note above the bottom border, and the hurry hint as the
+    /// status row (the pacing frame shown while the AIs move).
+    fn board_frame(&mut self, engine: &Engine, note: &str) -> Vec<Cell> {
+        let w = self.term_w;
+        let h = self.term_h;
+        if w < MIN_W {
+            return self.notice_req_cells(MIN_W, MIN_H);
+        }
+        let action_h = usize::from(!note.is_empty()) + 1; // note + status
+        let (mut cells, _) = match self.card_table(engine, action_h) {
+            Ok(t) => t,
+            Err((rw, rh)) => return self.notice_req_cells(rw, rh),
+        };
+        let top = h.saturating_sub(1 + action_h);
+        if !note.is_empty() {
+            cells.push(Cell::new(2, top, note.to_string().dim().to_string()));
+        }
+        let status = if w >= 54 {
+            "any key to hurry the AIs · f the log · q quit"
+        } else {
+            "key hurry · f log · q quit"
+        };
+        cells.push(Cell::new(1, h - 2, status.dim().to_string()));
+        cells
+    }
+
+    fn draw_board_frame(&mut self, engine: &Engine, note: &str) {
+        let cells = self.board_frame(engine, note);
+        self.draw(&cells);
+    }
+
+    /// One beat of pacing after an AI move (the AIs otherwise play
+    /// back-to-back and the human misses the hand — the default beat
+    /// is 200 ms, zero with `--instant`): the board frame with the
+    /// last action as the note. Any key hurries (skips the rest of
+    /// the beat), `f` the log, `q` quits.
+    fn pace(&mut self, engine: &Engine) {
+        if self.ai_pace == Duration::ZERO {
+            return;
+        }
+        let note = self.feed.last().cloned().unwrap_or_default();
+        self.draw_board_frame(engine, &note);
+        match self.wait_key_timed(self.ai_pace) {
+            Waited::Key(Key::Q) | Waited::End => self.quit = true,
+            Waited::Key(Key::Log) => self.show_log(),
+            // A timeout or any other key: the beat is over.
+            _ => {}
+        }
+    }
+
+    /// The event log overlay (`f`): the whole feed, newest at the
+    /// bottom, ↑/↓ to scroll, any other key closes. The feed keeps
+    /// the whole match (the board frame shows the most recent three).
+    fn show_log(&mut self) {
+        let w = self.term_w;
+        let h = self.term_h;
+        // The header, a blank, the lines, the status: rows 1, 2,
+        // 3..3+take-1, h-2 — the block fits strictly inside the box.
+        let avail = h.saturating_sub(5);
+        let total = self.feed.len();
+        let take = avail.min(total);
+        let max_back = total.saturating_sub(take);
+        let mut back = 0usize; // lines back from the newest
+        loop {
+            let start = total - take - back;
+            let mut cells = self.outer_box();
+            let shown = if back == 0 && take == total {
+                format!("event log — {total} lines (all)")
+            } else {
+                format!(
+                    "event log — {}–{} of {} (newest at the bottom)",
+                    start + 1,
+                    start + take,
+                    total
+                )
+            };
+            cells.push(cell_centered(1, shown.bold().to_string(), w));
+            for (i, line) in self.feed[start..start + take].iter().enumerate() {
+                cells.push(Cell::new(2, 3 + i, line.clone().dim().to_string()));
+            }
+            cells.push(Cell::new(
+                1,
+                h - 2,
+                "↑/↓ scroll · any other key to close".dim().to_string(),
+            ));
+            self.draw(&cells);
+            let Some(key) = self.wait_key() else {
+                return;
+            };
+            match key {
+                Key::Up => back = (back + 1).min(max_back),
+                Key::Down => back = back.saturating_sub(1),
+                _ => return,
+            }
+        }
     }
 
     /// The hand rows for the claims-phase view: under the box scheme
@@ -2643,6 +2785,13 @@ impl Repl {
                     }
                     buffer.push('q');
                 }
+                Key::Log => {
+                    if buffer.is_empty() {
+                        self.show_log();
+                    } else {
+                        buffer.push('f');
+                    }
+                }
                 Key::H => {
                     if buffer.is_empty() {
                         self.draw_help();
@@ -2651,7 +2800,8 @@ impl Repl {
                         buffer.push('h');
                     }
                 }
-                Key::Resize => {} // the loop redraws at the new size
+                Key::Up | Key::Down => {} // the selector moves horizontally only
+                Key::Resize => {}         // the loop redraws at the new size
                 Key::Char(c) => buffer.push(c),
             }
         }
@@ -2807,6 +2957,7 @@ impl Repl {
             self.draw_result_frame(engine, outcome);
             match self.wait_key() {
                 Some(Key::Enter) | Some(Key::Char('y')) | Some(Key::Char('Y')) => return,
+                Some(Key::Log) => self.show_log(),
                 Some(Key::Q) | Some(Key::Char('n')) | Some(Key::Esc) | None => {
                     self.quit = true;
                     return;
@@ -2821,6 +2972,12 @@ impl Repl {
     /// are set).
     fn play_hand_tui(&mut self, engine: &mut Engine) -> Option<Outcome> {
         loop {
+            // A quit from a pause (q / a failed key read) ends the
+            // hand without pretending it was played.
+            if self.quit {
+                self.quit_mid_hand = true;
+                return None;
+            }
             match &engine.state().phase {
                 Phase::InTurn { seat, source } => {
                     if Some(*seat) == self.human {
@@ -2840,6 +2997,7 @@ impl Repl {
                         );
                         let cmd = self.rng.pick(&commands);
                         self.ai_apply(engine, cmd, *seat);
+                        self.pace(engine);
                     }
                 }
                 Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
@@ -2865,6 +3023,7 @@ impl Repl {
                         } else {
                             let cmd = self.rng.pick(&commands);
                             self.ai_apply(engine, cmd, seat);
+                            self.pace(engine);
                         }
                     }
                 }
@@ -2897,6 +3056,7 @@ impl Repl {
             self.last_wall = wall;
 
             let setup = self.match_.next_setup(wall);
+            let dealer = setup.dealer;
             let (mut engine, deal) = Engine::begin_hand(setup)
                 .unwrap_or_else(|e| panic!("the match's setup must always be valid: {e}"));
             // A fresh hand: the previous drawn-tile baseline and the
@@ -2904,6 +3064,9 @@ impl Repl {
             self.prev_hand.clear();
             self.last_drawn = None;
             self.last_discard = None;
+            // The hand's banner in the event log (the board frame's
+            // note and the `f` log both show it).
+            self.feed_push(format!("══ hand {} — dealer {dealer:?} ══", self.hand_no));
 
             for event in &deal {
                 if let EventKind::FlowerExposed { by, flower } = &event.kind {
@@ -3023,6 +3186,7 @@ impl Repl {
             "← / →      move the underbracket",
             "⏎          play the selected move · submit a typed command",
             "esc        clear the typed text (quit when the text is empty)",
+            "f          the event log (any key closes it)",
             "h          this help · q leave the table",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
