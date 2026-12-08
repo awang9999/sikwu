@@ -252,9 +252,11 @@ fully in, the following is still open. Same verification bar.
    and the melds sit in their own bottom-anchored band at the
    content zone's bottom — in the card tier each meld is a row band
    of bordered board tiles (the dim meld word over the group's
-   tiles, wrapped to the strip's width when a group outgrows it; up
-   to the game's four-meld limit), the compact tier keeps the
-   compact text. The band's height is the worse side seat's actual
+   tiles; the strip starts at the wall-column count that fits the
+   widest side group's full tile row — three, four for a kong — so
+   a group never splits across two lines, two tiles over one; up to
+   the game's four-meld limit), the compact tier keeps the compact
+   text. The band's height is the worse side seat's actual
    row count (`sm`, independent of the center's `mo`), the wall's
    budget is rows `4 ..= hi - sm - 1`, and a pass whose band would
    rise above the wall's first row degrades instead of spilling.
@@ -264,7 +266,9 @@ fully in, the following is still open. Same verification bar.
    updated `side_melds_render_in_the_strips` (word + tile codes +
    borders in the strips), the new
    `side_wall_keeps_space_above_the_side_melds` (the guaranteed
-   space row, from the cells alone), and
+   space row, from the cells alone),
+   `side_meld_tiles_render_on_one_row` (the exact bordered shape of
+   a chow's one line), and
    `side_meld_tile_rows_stack_groups_and_wrap`; the golden layout
    sweep re-asserts the in-window/no-overlap invariants.
 

@@ -18,7 +18,8 @@
 //! the middle — with at least one row of space below the wall, and
 //! their exposed melds beneath that, bottom-anchored in the strip:
 //! in the card tier each meld is a row band of bordered board tiles
-//! (the meld's word over its tiles, up to the game's four-meld
+//! (the meld's word over its tiles — the strip widens as needed so
+//! the group's tiles sit on one row — up to the game's four-meld
 //! limit), in the compact tier the compact text. Every seat —
 //! including yours — shows its score, river, and exposed melds, so
 //! the table reads like a physical mahjong table.
@@ -1607,8 +1608,9 @@ impl Repl {
     /// down and then toward the middle, with at least one row of
     /// space below the wall; their exposed melds sit beneath that
     /// space, bottom-anchored in the strip (one meld per row band —
-    /// the meld's word over its tiles, wrapped to the strip — in the
-    /// card tier, the compact text in the compact tier). The middle
+    /// the meld's word over its tiles, the strip widened so the
+    /// group's tiles sit on one row — in the card tier, the compact
+    /// text in the compact tier). The middle
     /// holds the remaining wall as a single blank tile (the tile
     /// back) with the wall's count beside it, and beneath it the
     /// last discard —
@@ -1897,6 +1899,27 @@ impl Repl {
             }
         };
         let max_strip = (w.saturating_sub(4 + 21) / (2 * wall_stride)).max(1);
+        // The card tier's box-scheme side melds render one group per
+        // row band: the group's full row of tiles (three — four for a
+        // kong) must fit the strip on one line. A narrower strip
+        // splits the group (two tiles, then one below), which breaks
+        // the meld's row — so the strip starts at the wall-column
+        // count that fits the widest side group (the strip width is
+        // `cols × wall_stride − 1`, and `n` columns hold an `n`
+        // -tile row exactly). The English tier's group is a vertical
+        // stack of labels — one label per line, never split — and
+        // the compact tier's melds are text, so no minimum applies
+        // there.
+        let meld_min_cols = if card_rivers && scheme == Scheme::Box {
+            melds_of(left)
+                .iter()
+                .chain(melds_of(right).iter())
+                .map(|m| usize::from(matches!(m.kind, sikwu::meld::MeldKind::Kong { .. })) + 3)
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        };
         // Fit the fixed bands into a window of `hc` rows: the pure
         // geometry — the side strip's fixed point, the bands' sizes,
         // and the middle zone. `None` when the bands do not fit
@@ -1904,7 +1927,7 @@ impl Repl {
         // last-discard tile, then the wall back itself).
         let fit = |hc: usize| -> Option<BandGeo> {
             let hi = hc.saturating_sub(2 + action_h);
-            let mut strip_cols = 1usize;
+            let mut strip_cols = meld_min_cols.max(1);
             loop {
                 let strip_w = strip_cols * wall_stride - 1;
                 let cw = w.saturating_sub(4 + 2 * strip_w);
@@ -4566,6 +4589,129 @@ mod layout_tests {
         assert!(
             found,
             "no frame with a left-side wall and meld appeared in 12 hands — the test's seed needs a different one"
+        );
+    }
+
+    /// The card tier's side meld tiles render on one row: the strip
+    /// is forced wide enough to hold the widest group's full row of
+    /// tiles (three, four for a kong), so a chow never renders as
+    /// two tiles with one below (the wrap at the strip's natural
+    /// two-column width, before the floor). Pinned by the exact
+    /// bordered shape — the top border row plus the middle row
+    /// carrying the chow's three tile codes.
+    #[test]
+    fn side_meld_tiles_render_on_one_row() {
+        let mut repl = test_repl(Seat::East, 120, 40, Scheme::Box);
+        let mut wall = TileId::all();
+        let mut found = false;
+        for _hand in 0..12 {
+            repl.rng.shuffle(&mut wall);
+            repl.last_wall = wall;
+            let setup = repl.match_.next_setup(wall);
+            let (mut engine, _deal) = Engine::begin_hand(setup)
+                .unwrap_or_else(|e| panic!("the test's setup must be valid: {e}"));
+            loop {
+                // The left seat (South for the East viewer) with a
+                // chow?
+                let chow = engine
+                    .observe(Seat::East)
+                    .melds
+                    .iter()
+                    .find(|m| {
+                        m.by == Seat::South && matches!(m.kind, sikwu::meld::MeldKind::Chow(_))
+                    })
+                    .cloned();
+                if let Some(meld) = chow {
+                    if let Ok((cells, _)) = repl.card_table(&engine, 2, false) {
+                        // The cells' texts, placed at their columns,
+                        // one string per row.
+                        let mut grid: BTreeMap<usize, Vec<char>> = BTreeMap::new();
+                        for c in &cells {
+                            let text: Vec<char> = strip_ansi(&c.text).chars().collect();
+                            let row = grid.entry(c.row).or_default();
+                            if c.col + text.len() > row.len() {
+                                row.resize(c.col + text.len(), ' ');
+                            }
+                            for (i, ch) in text.iter().enumerate() {
+                                row[c.col + i] = *ch;
+                            }
+                        }
+                        let rows: Vec<String> =
+                            grid.into_values().map(|v| v.iter().collect()).collect();
+                        // The card tier renders bordered tiles (the
+                        // compact tier's chips carry no `┌` at all).
+                        if rows.iter().any(|r| r.contains('┌')) {
+                            let sikwu::meld::MeldKind::Chow(c) = &meld.kind else {
+                                unreachable!("the frame's chow meld")
+                            };
+                            let [a, b, d] = c.tiles();
+                            // The box tile is three rows tall: the
+                            // top border, the code row, the bottom
+                            // border — the chow's one row is the
+                            // top border's row plus the code row
+                            // beneath it.
+                            let top = "┌──┐ ┌──┐ ┌──┐";
+                            let mid = format!(
+                                "│{}│ │{}│ │{}│",
+                                tiles::code(a),
+                                tiles::code(b),
+                                tiles::code(d)
+                            );
+                            assert!(
+                                rows.windows(2)
+                                    .any(|w| w[0].contains(top) && w[1].contains(&mid)),
+                                "no strip row holds the chow's three tiles on one line — the group is split:\n{}",
+                                rows.join("\n")
+                            );
+                            found = true;
+                            break;
+                        }
+                    }
+                    // The compact tier served this frame: keep
+                    // stepping for a card-tier one.
+                }
+                if matches!(engine.state().phase, Phase::Terminal(_)) {
+                    if let Phase::Terminal(outcome) = &engine.state().phase {
+                        repl.match_.record(outcome);
+                    }
+                    break; // the hand is over: the next one
+                }
+                match &engine.state().phase {
+                    Phase::InTurn { seat, .. } => {
+                        let commands = engine.legal_commands(*seat);
+                        let cmd = repl.rng.pick(&commands);
+                        let events = engine.apply(cmd).expect("legal_commands is never rejected");
+                        if let Some(last) = events.iter().find_map(|e| match &e.kind {
+                            EventKind::Discard { by, tile } => Some((*by, *tile)),
+                            _ => None,
+                        }) {
+                            repl.last_discard = Some(last);
+                        }
+                    }
+                    Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
+                        for index in 0..4 {
+                            let seat = Seat::from_index(index).expect("a seat index is in 0..4");
+                            if matches!(engine.state().phase, Phase::Terminal(_)) {
+                                break;
+                            }
+                            let commands = engine.legal_commands(seat);
+                            if commands.is_empty() {
+                                continue;
+                            }
+                            let cmd = repl.rng.pick(&commands);
+                            engine.apply(cmd).expect("legal_commands is never rejected");
+                        }
+                    }
+                    _ => unreachable!("the engine's phase has exactly four forms"),
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        assert!(
+            found,
+            "no card-tier frame with a left-side chow appeared in 12 hands — the test's seed needs a different one"
         );
     }
 
