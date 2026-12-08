@@ -53,6 +53,7 @@ feature flag is needed:
 
 ```sh
 cargo run -p sikwu-repl          # interactive: pick a seat, play hand after hand
+just repl                        # via the justfile (extra args pass through)
 ```
 
 The table shows every seat's score, river, and melds with the event
@@ -63,7 +64,10 @@ play, `h` for help, `f` for the full event log. Useful options (see
 ```sh
 cargo run -p sikwu-repl -- --seat W          # take the West seat (E/S/W/N)
 cargo run -p sikwu-repl -- --seed 123        # different walls/AI dice; same seed = same match
+cargo run -p sikwu-repl -- --stay            # dealer stays on a draw (the FR-R1 default)
 cargo run -p sikwu-repl -- --auto            # no human: four AIs play a full match on stdout
+cargo run -p sikwu-repl -- --instant         # no pause between the AIs' moves
+cargo run -p sikwu-repl -- --no-flash        # still prompts: the pulsing stops (claims, short wall)
 cargo run -p sikwu-repl -- --tiles english   # bracketed labels instead of box-drawn tiles
 ```
 
