@@ -1044,6 +1044,26 @@ fn wind_number(wind: Honor) -> u8 {
     }
 }
 
+/// The help block's fit in a window of height `h`: the highest
+/// content row that renders (exclusive), and whether the block
+/// overflowed. An overflowing block loses its tail — which
+/// includes the "any key to continue" hint — and one extra row,
+/// kept clear as the spacer above the marker that takes the last
+/// row (a marker over a content row would overlap). Pure, so the
+/// rule is testable without a terminal.
+fn help_fit(content: &[(usize, usize, String)], h: usize) -> (usize, bool) {
+    let last = content.iter().map(|&(_, r, _)| r).max().unwrap_or(0);
+    let truncated = last + 1 >= h;
+    (
+        if truncated {
+            h.saturating_sub(3)
+        } else {
+            h.saturating_sub(1)
+        },
+        truncated,
+    )
+}
+
 impl Repl {
     /// Draw a frame: a full-screen clear, then every element at its
     /// absolute (col, row). Line wrap is disabled, so each element
@@ -3686,9 +3706,23 @@ impl Repl {
         }
         r += 1;
         content.push((2, r, "any key to continue".dim().to_string()));
+        // A block that overflows the window used to lose its tail —
+        // including the "any key to continue" hint — with no sign
+        // that more exists. The marker takes the last row instead,
+        // telling the reader both that the help continues and how to
+        // close the frame (one content row gives way to it).
+        let (limit, truncated) = help_fit(&content, h);
         let mut cells = self.outer_box();
-        for (col, row, text) in content.into_iter().filter(|(_, row, _)| *row + 1 < h) {
-            cells.push(Cell::new(col, row, text));
+        for (col, row, text) in content.iter().filter(|&&(_, r, _)| r < limit) {
+            cells.push(Cell::new(*col, *row, text.clone()));
+        }
+        if truncated {
+            let marker = if w >= 65 {
+                "… more help — resize taller to see it all · any key to continue"
+            } else {
+                "… more help · any key to continue"
+            };
+            cells.push(Cell::new(1, h - 2, marker.yellow().to_string()));
         }
         self.draw(&cells);
     }
@@ -4306,5 +4340,24 @@ mod layout_tests {
         let short = strip_ansi(&repl.header_border(&obs, 30).text);
         assert!(short.contains("(1/4)"), "progress: {short:?}");
         assert!(!short.contains("dealer"), "short form: {short:?}");
+    }
+
+    /// The help block's fit rule (#12): a block that fits renders
+    /// its last row (the "any key to continue" hint) and carries no
+    /// marker; a block that overflows loses its tail — and one
+    /// extra row, kept clear as the marker's spacer — so the marker
+    /// can take the last row without overlapping a content row.
+    #[test]
+    fn help_fit_marks_the_truncation() {
+        let fits: Vec<(usize, usize, String)> =
+            (0..12).map(|i| (1, 2 + i, "line".to_string())).collect();
+        // Last row 13: 13 + 1 < 20 — the block fits; every row
+        // renders (rows below 19).
+        assert_eq!(help_fit(&fits, 20), (19, false));
+        let over: Vec<(usize, usize, String)> =
+            (0..30).map(|i| (1, 2 + i, "line".to_string())).collect();
+        // Last row 31: 31 + 1 >= 20 — the block overflows; rows
+        // render below 17 (17 stays clear, 18 is the marker's).
+        assert_eq!(help_fit(&over, 20), (17, true));
     }
 }
