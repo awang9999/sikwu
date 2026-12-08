@@ -183,3 +183,94 @@ feature-mode split: the root `Cargo.toml` sets `default-members = [".",
 "repl"]`, so a bare workspace command covers the engine *and* the repl
 (before the fix a bare `cargo test`/`clippy` at the root silently tested
 the engine alone).
+
+---
+
+## Backlog II — 2026-12-07 (fresh survey after #1–#17 landed)
+
+A second full read of the current `repl/` crate: the first backlog is
+fully in, the following is still open. Same verification bar.
+
+### Input handling
+
+1. `done` — **Ctrl-C is unhandled and leaks into the command
+   buffer.** Raw-mode ^C arrived as `Char('\u{3}')` and landed in the
+   input buffer as an invisible control character (submitting it
+   yielded a cryptic "no such command"); in the other frames it was a
+   silent no-op. `to_key` now maps it to a dedicated `Key::CtrlC` and
+   drops the other C0 control characters (they are never command
+   text); every frame treats Ctrl-C as the abort key — it clears a
+   pending input buffer, cancels a selector/confirm, and leaves the
+   match from the other frames (the closing frame still prints). Fix
+   found while landing it: during a pending tsumo/win confirm, Esc/`q`
+   quit the whole game instead of honoring the confirm's own "any
+   other key goes back" promise — now both return to the selection.
+   The help screen shows `esc / ^c` for the abort. Pinned by
+   `ctrl_c_maps_to_the_abort_key_and_controls_are_dropped`.
+2. `pending` — **No ↑/↓ anywhere it helps.** `Key::Up | Key::Down`
+   are no-ops in `selector_loop` (row-wise selection or history
+   recall); the log overlay scrolls one line per press, no
+   PageUp/PageDown or top/bottom jump.
+3. `pending` — **Long typed input hides its own caret.** The status
+   line is clipped at the window edge, pushing the soft caret and the
+   tail of the buffer off-screen (cap or scrolled view).
+
+### Documented layout limits
+
+4. `pending` — **The bottom band moves one row when the action
+   area's height changes between phases** (a claims frame is a row
+   taller than a discard frame) — the "fixed bands" promise breaks at
+   the moment a claim opens.
+5. `pending` — **A side seat with four exposed melds on a very tight
+   window spills its fourth meld line onto the note row.**
+
+### Followability
+
+6. `done` — **The newest river tile isn't emphasized.** The last
+   discard was only visible in the middle zone's block, which
+   degrades away first on tight windows — and the side rivers are
+   vertical walls where recency is easy to lose. Every river now
+   marks its newest tile: `Emphasis::Latest` — a bold white border in
+   the box scheme (strong but neutral: distinct from the dim plain
+   border, the cyan draw, the yellow selection, and the red claim) and
+   a bold label in the English scheme; the claim's bold red mark stays
+   while the discard is under claim. Covers the card-tier rows and
+   side walls (the bounded overflow column included — the mark rides
+   when the newest tile sits past the main wall) and the compact
+   tier's code lines and chips; the result frame's revealed hands stay
+   plain (a hand is not a river). The help legend names the mark.
+   Pinned by `latest_emphasis_is_a_bold_white_tile`,
+   `river_rows_mark_the_newest_tile`,
+   `river_walls_mark_the_newest_tile`,
+   `code_rows_mark_the_newest_code`; the layout sweep re-asserts the
+   in-window/no-overlap invariants with the marks on.
+7. `done` — **No match progress in the header.** A "hand N of M"
+   total would lie — the dealer keeps the deal on their own win and
+   false hands replay, so the hand count is open-ended even under the
+   default rules. The always-true signal is the prevailing wind (the
+   game runs all four winds, FR-M3): the header now reads
+   `hand 5 · round East (1/4)`, and the short degraded form keeps the
+   progress (the dealer name drops first). Pinned by
+   `header_shows_the_wind_progress`.
+8. `pending` — **Scores jump without context.** The seat labels show
+   the new absolute score with no per-seat Δ since the last hand.
+9. `pending` — **The event log is flat.** Hand separators are
+   unstyled; no jump-to-hand or search over the 200-line feed.
+
+### Polish / accessibility
+
+10. `pending` — **No colorless mode** (`--no-color` / `NO_COLOR`)
+    for monochrome terminals.
+11. `pending` — **No opt-out of the flashing** (`--no-flash` for the
+    claim prompt and short-wall pulses).
+12. `pending` — **Help silently truncates on short windows** (no
+    "… more" marker, no pagination).
+13. `pending` — **Fan names are unexplained** in the result frame
+    (no glossary or reference).
+14. `pending` — **Context-sensitive status line** (the key help is
+    width-adaptive but phase-static).
+
+### Bigger / optional
+
+15. `pending` — **Mouse support** (crossterm can deliver mouse
+    events; there are none today).
