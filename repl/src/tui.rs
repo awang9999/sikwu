@@ -2428,14 +2428,17 @@ impl Repl {
         }
         let note = self.feed.last().cloned().unwrap_or_default();
         let wall_short = engine.observe(self.viewer()).wall.live_remaining <= 10;
+        // `--no-flash`: the count keeps its "!" mark but stays still
+        // (the pulse is what the flag disables, not the marker).
+        let pulse_ok = wall_short && !self.no_flash;
         let deadline = std::time::Instant::now() + self.ai_pace;
         let mut pulse_on = false;
         loop {
-            let cells = self.board_frame(engine, &note, None, Some(wall_short && pulse_on));
+            let cells = self.board_frame(engine, &note, None, Some(pulse_ok && pulse_on));
             self.draw(&cells);
             let now = std::time::Instant::now();
             let beat_left = deadline.saturating_duration_since(now);
-            let wait = if wall_short {
+            let wait = if pulse_ok {
                 Duration::from_millis(500).min(beat_left)
             } else {
                 beat_left
@@ -2448,7 +2451,7 @@ impl Repl {
                 Waited::Key(Key::Log) => self.show_log(),
                 Waited::Key(_) => return, // any other key hurries (incl. a stray P)
                 Waited::Timeout => {
-                    if wall_short && beat_left > Duration::ZERO {
+                    if pulse_ok && beat_left > Duration::ZERO {
                         pulse_on = !pulse_on;
                     }
                     if std::time::Instant::now() >= deadline {
@@ -3032,8 +3035,12 @@ impl Repl {
         // A claim/rob window is a decision: the discard is marked red
         // (see the middle zone) and the prompt pulses bold ↔ dim on a
         // timer to draw the eye. The in-turn hand selector is left
-        // still — there is no window to answer there.
-        let flash = !hand_is_selector && !engine.observe(self.viewer()).my_claims.is_empty();
+        // still — there is no window to answer there. `--no-flash`
+        // leaves the prompt still too (the red discard stays the
+        // marker; only the blink goes).
+        let flash = !hand_is_selector
+            && !engine.observe(self.viewer()).my_claims.is_empty()
+            && !self.no_flash;
         let mut on = true;
         loop {
             let claim_flash = if flash { Some(on) } else { None };
@@ -3639,6 +3646,7 @@ impl Repl {
             "a green tenpai line — one draw from a win",
             "a pulsing prompt — answer the open claim window",
             "the wall count — × N, plain dim; × N ! pulsing bold when ≤ 10 tiles remain",
+            "--no-flash — the pulses stay still (the marks remain)",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
                 content.push((1, r, line));
@@ -3904,6 +3912,7 @@ mod layout_tests {
             term_h: h,
             sticky_pass: None,
             ai_pace: Duration::ZERO,
+            no_flash: false,
         }
     }
 
