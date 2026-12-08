@@ -223,10 +223,29 @@ fully in, the following is still open. Same verification bar.
 
 ### Documented layout limits
 
-4. `pending` — **The bottom band moves one row when the action
-   area's height changes between phases** (a claims frame is a row
-   taller than a discard frame) — the "fixed bands" promise breaks at
-   the moment a claim opens.
+4. `done` — **The bottom band moved one row when the action area's
+   height changed between phases** (a claims frame is a row taller
+   than a discard frame) — the "fixed bands" promise broke at the
+   moment a claim opened. Closed by the action-area reservation:
+   `Repl::reserved_action_h` bounds the play frames' action area at
+   its worst case across the phases (note, tenpai, hand, selector,
+   caret, status — plus the transient error row for `full`), and
+   `card_table_reserved` budgets the table for the richest
+   reservation that fits the window and covers the frame's actual
+   height (full → common → the frame's own height). The bottom
+   band's anchor is now a function of the window and the pass alone,
+   so the band stays put when the phase changes; on a window too
+   small for the reservation (or once the board has grown past it —
+   a meld band eats the side wall's budget) the frame's own height
+   serves, as before. A side river whose budget cannot hold a single
+   column now fails the pass (the resize notice) instead of rendering
+   a board with invisible side rivers — the reservation made that
+   geometry reachable. Pinned by
+   `the_bottom_band_stays_put_across_phases` (the you label's row is
+   identical in the discard and the claims frame),
+   `the_action_reservation_covers_the_worst_case_frames` (the bound
+   components), and `a_side_river_without_a_column_fails_the_pass`
+   (the fit predicate).
 5. `done` — **A side seat with four exposed melds on a very tight
    window spilled its fourth meld line onto the note row.** Closed
    by #17: the side melds live in their own bottom-anchored band in

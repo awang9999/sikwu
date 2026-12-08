@@ -76,13 +76,20 @@
 //! last discard's full tile drops to the one-line form first, then
 //! the line drops out (the discard stays narrated in the feed), then
 //! the wall back itself (the count drops with it).
-//! One known limit: the bottom band moves one row when the action
-//! area's height changes between phases (a claims frame is a row
-//! taller than a discard frame). (The side seats' melds used to spill
-//! onto the note row on a very tight window when a side seat held
-//! four exposed melds; they now have their own bottom-anchored band
-//! in the strips, and a pass whose band would not fit degrades to
-//! the compact tier or the resize notice instead.)
+//! The action area (note, hand, selector, status — the frames'
+//! prompts) is budgeted at its worst case across the play frames
+//! (a claims frame is a row or two taller than a discard frame), so
+//! the bottom band's anchor is a function of the window and the pass
+//! alone — the band never moves when the phase changes. On a window
+//! too small for the reservation (or once the board has grown past
+//! it — a meld band eats the side wall's budget), the frame's own
+//! height serves and the band may move between phases there; the
+//! hand-result frame (the reveal) is a pause screen and serves its
+//! own height too. (The side seats' melds used to spill onto the
+//! note row on a very tight window when a side seat held four
+//! exposed melds; they now have their own bottom-anchored band in
+//! the strips, and a pass whose band would not fit degrades to the
+//! compact tier or the resize notice instead.)
 //!
 //! ```text
 //! ┌──────────hand 1 · round East (1/4) · dealer East─────────────────┐
@@ -1709,6 +1716,78 @@ impl Repl {
             .expect("the four passes all returned a result above"))
     }
 
+    /// The two reservation levels for the play frames' action area
+    /// (backlog II #4): `(full, common)` — the worst-case height of
+    /// the action area across the play frames (the selector frames
+    /// — discard, claims, confirm — and the pacing board frame),
+    /// with and without the transient rows (the flashed error, the
+    /// tenpai readout). The card table budgets the action area for
+    /// the reservation, so the bottom band's anchor (`hi`) is a
+    /// function of the window and the pass alone — the band never
+    /// moves when the phase changes.
+    ///
+    /// The components, at their worst (every bound is
+    /// over-estimated on purpose — an over-reservation costs a row
+    /// of empty space, an under-reservation would render the action
+    /// area over the band): the note (two wrapped lines, the third
+    /// is cut with a "…"), the tenpai readout (two lines — the
+    /// longest wait list wraps to two at the minimum width), the
+    /// hand (three box-tile rows; the compact and english forms are
+    /// truncated to two), the selector (the your-turn hand as
+    /// items — two wrapped lines at most, the big tile mode vetted
+    /// to one; the claims phase's options are narrower than the
+    /// hand's labels, so the same bound), the caret, and the status
+    /// row.
+    fn reserved_action_h(scheme: Scheme, wrap: usize) -> (usize, usize) {
+        let hand = if scheme == Scheme::Box { 3 } else { 2 };
+        let hand_sel = if scheme == Scheme::Box {
+            2
+        } else {
+            // The english label is 15 cells; the greedy wrap of 14
+            // of them at `wrap` cells per row (a 15-cell item plus
+            // the joining gap fits `k` per row while
+            // `16·k − 1 ≤ wrap`).
+            let per_row = ((wrap + 1) / 16).max(1);
+            14_usize.div_ceil(per_row)
+        };
+        let claims = hand + hand_sel + 1; // hand + claims selector + caret
+        let your_turn = hand_sel + 1; // the hand as the selector + caret
+        let common = 2 + claims.max(your_turn) + 1; // note + … + status
+        let full = common + 1 + 2; // + the error row + the tenpai line
+        (full, common)
+    }
+
+    /// The card table with the play frames' action area reserved
+    /// (backlog II #4): the bands are budgeted for the worst-case
+    /// action height, so the bottom band stays put when the phase
+    /// changes (a claims frame is a row or two taller than a
+    /// discard frame). The richest reservation that both fits the
+    /// window and covers the frame's actual action height serves;
+    /// when the window is too small for the reservations (or the
+    /// board has grown past them — a meld band eats the side wall's
+    /// budget), the frame's own height serves and the bands may
+    /// move between phases there, as before the reservation.
+    fn card_table_reserved(
+        &mut self,
+        engine: &Engine,
+        actual: usize,
+        pulse: bool,
+    ) -> Result<(Vec<Cell>, usize), (usize, usize)> {
+        let wrap = self.term_w.saturating_sub(4);
+        let (full, common) = Self::reserved_action_h(self.glyphs, wrap);
+        let mut last = (self.term_w, self.term_h);
+        for r in [full, common, actual] {
+            if r < actual {
+                continue; // the content would overflow the reservation
+            }
+            match self.card_table(engine, r, pulse) {
+                Ok(t) => return Ok(t),
+                Err(req) => last = req,
+            }
+        }
+        Err(last)
+    }
+
     /// One card-table pass: the fitted bands and the positioned
     /// cells, or the smallest taller window that would fit them.
     #[allow(clippy::too_many_arguments)] // a full-pass renderer: each input is distinct
@@ -2041,6 +2120,17 @@ impl Repl {
             // (or the band).
             let sw_avail = hi.saturating_sub(5 + sm);
             let per_col = sw_avail / side_rows_per;
+            // A side river that cannot show a single column is not
+            // a table: the pass fails (the ladder serves a lower
+            // tier or the resize notice) rather than rendering a
+            // board whose side rivers are invisible. An empty side
+            // river (the deal) has nothing to show, so it does not
+            // fail.
+            if per_col == 0
+                && (!obs.rivers[left.index()].is_empty() || !obs.rivers[right.index()].is_empty())
+            {
+                return None;
+            }
             // The zone block degrades gracefully when the zone's top
             // part is too small: the last-discard tile drops out
             // first (the discard stays narrated in the feed), then
@@ -2477,8 +2567,16 @@ impl Repl {
     /// with a "…"), the hand (claims phase only — on your turn the
     /// selector *is* the hand, and its compact form marks a
     /// truncation the same way), the selector, and the key help.
+    ///
+    /// The table's bands are budgeted for the reserved action area
+    /// (the worst-case height of the play frames — backlog II #4),
+    /// so the bottom band stays put when the phase changes; the
+    /// frame's own (shorter) content is drawn bottom-pinned in the
+    /// reserved area, leaving the spare rows empty. Returns the
+    /// frame's cells (the caller draws them), or the resize notice
+    /// when no reservation — and not the frame's own height — fits.
     #[allow(clippy::too_many_arguments)] // a full-frame renderer: each input is distinct
-    fn draw_select_frame(
+    fn select_frame(
         &mut self,
         engine: &Engine,
         note: &str,
@@ -2488,7 +2586,7 @@ impl Repl {
         hand_is_selector: bool,
         claim_flash: Option<bool>,
         confirming: bool,
-    ) {
+    ) -> Vec<Cell> {
         let w = self.term_w;
         let h = self.term_h;
 
@@ -2534,41 +2632,39 @@ impl Repl {
                 )
             }
         };
-        let base_action_h = usize::from(error.is_some())
+        let actual = usize::from(error.is_some())
             + note_rows
             + hand_rows.len()
             + sel_rows.len()
             + usize::from(caret.is_some())
+            + tenpai_wrap.len()
             + 1; // the status row
-        let mut action_h = base_action_h + tenpai_wrap.len();
-        let (mut cells, _) = match self.card_table(engine, action_h, false) {
+        let (mut cells, _) = match self.card_table_reserved(engine, actual, false) {
             Ok(t) => t,
-            Err((rw, rh)) => {
+            Err((rw, rh)) if tenpai_wrap.is_empty() => {
+                return self.notice_req_cells(rw, rh);
+            }
+            Err(_) => {
                 // The tenpai line pushed the table past its fit: drop
                 // the readout and retry, so it degrades rather than
                 // the frame failing on a tight window.
-                if tenpai_wrap.is_empty() {
-                    self.draw_notice_req(rw, rh);
-                    return;
-                }
+                let dropped = tenpai_wrap.len();
                 tenpai_wrap.clear();
-                action_h = base_action_h;
-                match self.card_table(engine, action_h, false) {
+                match self.card_table_reserved(engine, actual - dropped, false) {
                     Ok(t) => t,
-                    Err((rw, rh)) => {
-                        self.draw_notice_req(rw, rh);
-                        return;
-                    }
+                    Err((rw, rh)) => return self.notice_req_cells(rw, rh),
                 }
             }
         };
         if w < MIN_W {
-            self.draw_notice();
-            return;
+            return self.notice_req_cells(MIN_W, MIN_H);
         }
         // The table's box spans the full terminal height; the action
-        // area is drawn inside it, directly above the bottom border.
-        let action_top = h.saturating_sub(1 + action_h);
+        // area is drawn inside it, directly above the bottom border,
+        // bottom-pinned in the reserved area (the status row on
+        // row `h - 2`, the table's bands above the reservation's
+        // top).
+        let action_top = h.saturating_sub(1 + actual);
         let mut r = action_top;
         if let Some(err) = error {
             cells.push(Cell::new(2, r, err.as_str().red().to_string()));
@@ -2640,7 +2736,7 @@ impl Repl {
             )
         };
         cells.push(Cell::new(1, h - 2, status));
-        self.draw(&cells);
+        cells
     }
 
     /// The board between prompts: the card table, the last action as
@@ -2662,8 +2758,13 @@ impl Repl {
         if w < MIN_W {
             return self.notice_req_cells(MIN_W, MIN_H);
         }
+        // The pacing frame's action area (note + status) is far
+        // shorter than the play frames' worst case — the table
+        // budgets the reservation anyway (backlog II #4), so the
+        // bottom band stays put between the pacing beats and your
+        // turn.
         let action_h = usize::from(!note.is_empty()) + 1; // note + status
-        let (mut cells, _) = match self.card_table(engine, action_h, pulse == Some(true)) {
+        let (mut cells, _) = match self.card_table_reserved(engine, action_h, pulse == Some(true)) {
             Ok(t) => t,
             Err((rw, rh)) => return self.notice_req_cells(rw, rh),
         };
@@ -3383,7 +3484,7 @@ impl Repl {
                 }
                 _ => note.to_string(),
             };
-            self.draw_select_frame(
+            let cells = self.select_frame(
                 engine,
                 &note,
                 sel,
@@ -3393,6 +3494,7 @@ impl Repl {
                 claim_flash,
                 confirm.is_some(),
             );
+            self.draw(&cells);
             // The input buffer is the paste sink: a bracketed paste
             // lands in it whole (whitespace folded to single spaces).
             let waited = if flash {
@@ -4772,6 +4874,231 @@ mod layout_tests {
             }
         }
     }
+
+    /// The bottom band never moves when the phase changes (backlog
+    /// II #4): a claims frame is a row or two taller than a discard
+    /// frame (it shows the hand plus the claim selector), and the
+    /// table budgets the action area's worst case, so the band's
+    /// anchor is a function of the window and the pass alone. Drive
+    /// hands until the human gets both frames — the your-turn
+    /// discard frame and a claims frame on the same board (no meld
+    /// exposed between the captures — a meld grows the band in
+    /// place, its anchor staying put while the label rides up over
+    /// the new rows) — and assert the "you" label sits on the same
+    /// row in both. The window is the tightest width: there the
+    /// two frames' heights differ the most (the english-width
+    /// frames would be the same height, and the test would pass
+    /// without the reservation).
+    #[test]
+    fn the_bottom_band_stays_put_across_phases() {
+        let mut repl = test_repl(Seat::East, 44, 30, Scheme::Box);
+        let viewer = repl.viewer();
+        let label_row = |cells: &[Cell]| -> Option<usize> {
+            cells
+                .iter()
+                .find(|c| strip_ansi(&c.text).starts_with("you (east)"))
+                .map(|c| c.row)
+        };
+        for _hand in 0..50 {
+            let mut wall = TileId::all();
+            repl.rng.shuffle(&mut wall);
+            let setup = repl.match_.next_setup(wall);
+            let (mut engine, _deal) = Engine::begin_hand(setup)
+                .unwrap_or_else(|e| panic!("the test's setup must be valid: {e}"));
+            let mut your_turn_row: Option<usize> = None;
+            let mut your_turn_melds: Option<usize> = None;
+            let mut claims_row: Option<usize> = None;
+            let mut steps = 0usize;
+            loop {
+                steps += 1;
+                assert!(steps <= 300, "the hand must terminate");
+                match &engine.state().phase {
+                    Phase::InTurn { seat, source } => {
+                        if Some(*seat) == repl.human && your_turn_row.is_none() {
+                            let note = repl.in_turn_note(&engine, *seat, source);
+                            let mut sel = repl.build_hand_selector(&engine, *seat);
+                            let cells = repl.select_frame(
+                                &engine, &note, &mut sel, "", &None,
+                                true, // the selector is the hand
+                                None, false,
+                            );
+                            your_turn_row = label_row(&cells);
+                            assert!(your_turn_row.is_some(), "the you label renders");
+                            your_turn_melds = Some(engine.observe(viewer).melds.len());
+                        }
+                        let commands = engine.legal_commands(*seat);
+                        assert!(!commands.is_empty(), "a discard is always legal");
+                        let cmd = repl.rng.pick(&commands);
+                        engine
+                            .apply(cmd)
+                            .expect("a legal command is never rejected");
+                    }
+                    Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
+                        for index in 0..4 {
+                            let seat = Seat::from_index(index).expect("a seat index is in 0..4");
+                            if matches!(engine.state().phase, Phase::Terminal(_)) {
+                                break;
+                            }
+                            let commands = engine.legal_commands(seat);
+                            if commands.is_empty() {
+                                continue;
+                            }
+                            // The claims frame: the hand plus the
+                            // claim selector — the frame a row or
+                            // two taller than the discard frame.
+                            if Some(seat) == repl.human
+                                && claims_row.is_none()
+                                && your_turn_row.is_some()
+                                && Some(engine.observe(viewer).melds.len()) == your_turn_melds
+                            {
+                                let note = repl.claims_note(&engine);
+                                let mut sel =
+                                    Selector::new(commands.clone(), repl.glyphs, TileMode::Mini);
+                                let cells = repl.select_frame(
+                                    &engine, &note, &mut sel, "", &None,
+                                    false, // the hand is shown separately
+                                    None, false,
+                                );
+                                claims_row = label_row(&cells);
+                                assert!(claims_row.is_some(), "the you label renders");
+                            }
+                            // The seat's answer. The human passes
+                            // (the window stays closest to the
+                            // captured board); the AIs take a random
+                            // legal command — re-derived per seat,
+                            // as the play loop does: the window may
+                            // have closed on an earlier pass, and the
+                            // legal set of the new phase (an InTurn
+                            // discard) is what applies.
+                            let cmd = if Some(seat) == repl.human {
+                                commands
+                                    .into_iter()
+                                    .find(|c| matches!(c, Command::Pass { .. }))
+                                    .expect("an eligible seat's claims include a pass")
+                            } else {
+                                repl.rng.pick(&commands)
+                            };
+                            engine
+                                .apply(cmd)
+                                .expect("a legal command is never rejected");
+                        }
+                    }
+                    Phase::Terminal(_) => break,
+                    _ => unreachable!("the engine's phase has exactly four forms"),
+                }
+            }
+            if let (Some(you), Some(claims)) = (your_turn_row, claims_row) {
+                assert_eq!(
+                    you, claims,
+                    "the bottom band's anchor moved between the discard frame \
+                     (you label at row {you}) and the claims frame (row {claims})"
+                );
+                return;
+            }
+        }
+        panic!("no hand offered a your-turn frame and a same-board claims frame");
+    }
+
+    /// The action-area reservation's components (backlog II #4):
+    /// `(full, common)` — the worst-case play-frame height with and
+    /// without the transient rows (the flashed error, the tenpai
+    /// readout). Box: note 2 + hand 3 + selector 2 + caret 1 +
+    /// status 1 = 9 common, 12 full. English: the hand is two
+    /// truncated lines; the hand-as-selector is the greedy wrap of
+    /// 14 fifteen-cell labels — `k` per row while `16k − 1 ≤ wrap`
+    /// (two at the minimum width → 7 rows → 16/13; four at 76 →
+    /// 13/10; seven at 116 → 11/8).
+    #[test]
+    fn the_action_reservation_covers_the_worst_case_frames() {
+        assert_eq!(Repl::reserved_action_h(Scheme::Box, 40), (12, 9));
+        assert_eq!(Repl::reserved_action_h(Scheme::Box, 200), (12, 9));
+        assert_eq!(Repl::reserved_action_h(Scheme::English, 40), (16, 13));
+        assert_eq!(Repl::reserved_action_h(Scheme::English, 76), (13, 10));
+        assert_eq!(Repl::reserved_action_h(Scheme::English, 116), (11, 8));
+    }
+
+    /// A side river whose budget cannot hold a single column is not
+    /// a table: the pass fails (the resize notice) rather than
+    /// rendering a board whose side rivers are invisible — the fit
+    /// predicate the action-area reservation (backlog II #4) makes
+    /// reachable on tight windows. At the required height the table
+    /// serves again and the layout invariants hold.
+    ///
+    /// The geometry: an 80×20 window, the box tier's full
+    /// reservation (12 rows) as the action area. The band budget
+    /// fits (the compact tier's river band is one line at the wide
+    /// center), but the side wall's budget (`hi − 5 − sm` = 1 row)
+    /// holds fewer rows than one column needs (2 compact, 3 card).
+    /// The deal shows nothing in the strips — an empty river needs
+    /// no column — so the pass serves; with non-empty side rivers
+    /// it must fail.
+    #[test]
+    fn a_side_river_without_a_column_fails_the_pass() {
+        let mut repl = test_repl(Seat::East, 80, 20, Scheme::Box);
+        let mut wall = TileId::all();
+        repl.rng.shuffle(&mut wall);
+        let (mut engine0, _d0) =
+            Engine::begin_hand(repl.match_.next_setup(wall)).expect("a valid setup");
+        repl.card_table(&engine0, 12, false)
+            .expect("the deal serves — the empty side rivers show nothing");
+        // Drive (first legal discard, everyone passes the claims —
+        // no melds, `sm` stays 0) until both side seats have
+        // discarded. For the East human the side seats are South
+        // (left) and North (right).
+        let mut steps = 0usize;
+        loop {
+            steps += 1;
+            assert!(steps <= 300, "the side rivers fill early in the hand");
+            match &engine0.state().phase {
+                Phase::InTurn { seat, .. } => {
+                    let cmds = engine0.legal_commands(*seat);
+                    engine0.apply(cmds[0]).expect("the first legal command");
+                }
+                Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
+                    for index in 0..4 {
+                        let seat = Seat::from_index(index).expect("a seat index is in 0..4");
+                        if matches!(engine0.state().phase, Phase::Terminal(_)) {
+                            break;
+                        }
+                        let cmds = engine0.legal_commands(seat);
+                        if cmds.is_empty() {
+                            continue;
+                        }
+                        engine0
+                            .apply(*cmds.last().expect("pass is last in a claims window"))
+                            .expect("pass is legal in a claims window");
+                    }
+                }
+                Phase::Terminal(_) => {
+                    panic!("the hand ended before the side rivers filled");
+                }
+                _ => unreachable!("the engine's phase has exactly four forms"),
+            }
+            let obs = engine0.observe(Seat::East);
+            if !obs.rivers[1].is_empty() && !obs.rivers[3].is_empty() {
+                // The side rivers are non-empty: the columnless pass
+                // must fail now.
+                let err = match repl.card_table(&engine0, 12, false) {
+                    Ok(_) => panic!("the columnless pass must fail with non-empty side rivers"),
+                    Err(e) => e,
+                };
+                assert_eq!(err.0, 80, "the width is unchanged: {err:?}");
+                assert!(
+                    err.1 > 20,
+                    "the required height must be taller than the failing window: {err:?}"
+                );
+                // At the required height the table serves again and
+                // the invariants hold.
+                let mut tall = test_repl(Seat::East, 80, err.1, Scheme::Box);
+                let (cells, _) = tall
+                    .card_table(&engine0, 12, false)
+                    .expect("the required height fits");
+                assert_layout(&cells, 80, err.1);
+                return;
+            }
+        }
+    }
+    // scratch probe — appended to layout_tests temporarily
 
     /// The wall count's short-wall marker (backlog #15): ≤ 10 live
     /// tiles (one seat's draw cycle) get the "!" — red+bold while a
