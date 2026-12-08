@@ -261,14 +261,43 @@ fully in, the following is still open. Same verification bar.
 
 10. `pending` — **No colorless mode** (`--no-color` / `NO_COLOR`)
     for monochrome terminals.
-11. `pending` — **No opt-out of the flashing** (`--no-flash` for the
-    claim prompt and short-wall pulses).
-12. `pending` — **Help silently truncates on short windows** (no
-    "… more" marker, no pagination).
-13. `pending` — **Fan names are unexplained** in the result frame
-    (no glossary or reference).
-14. `pending` — **Context-sensitive status line** (the key help is
-    width-adaptive but phase-static).
+11. `done` — **No opt-out of the flashing** (`--no-flash` for the
+    claim prompt and short-wall pulses). The TUI flag gates both
+    pulses: the claim prompt stays still in its own colors (the red
+    discard under claim stays the marker; only the blink goes), and
+    the short-wall pulse is skipped (the wall count still shows). The
+    help screen's pulse line mentions the opt-out.
+12. `done` — **Help silently truncates on short windows** (no
+    "… more" marker, no pagination). A truncated help block now ends
+    in a yellow marker on the last row — `… more help — resize taller
+    to see it all · any key to continue` (narrow windows get a
+    shortened form). The fit rule is a pure helper (`help_fit`) with
+    a test: a block that overflows loses its tail *and* one row kept
+    clear as the marker's spacer, so the marker never overlaps a
+    content row.
+13. `done` — **Fan names are unexplained** in the result frame
+    (no glossary or reference). `?` on the result/terminal pause
+    opens a read-only overlay: every `FanName` the engine can score
+    (34), each with its faan and a one-line gloss — the names the
+    frame prints (the Debug names, as rendered). The engine is
+    frozen, so a coverage test pins the glossary against the engine's
+    full variant list: a fan the engine can emit but the glossary
+    misses (or a ghost the engine cannot score) fails the build.
+    Scrolls like the log; the help screen and the result-frame status
+    rows advertise the key.
+14. `done` — **Context-sensitive status line** (the key help is
+    width-adaptive but phase-static). The selector frame's status
+    row now serves its three phases with their own keys: the in-turn
+    discard (`⏎` plays a tile, a command may be typed), the claims
+    window (`⏎` takes the preselected claim, 1/2/3 pick by
+    position), and the tsumo/win confirm (`⏎` confirms — its esc/q go
+    BACK, not quit, so the quit hint is dropped there). The wording
+    is a pure helper (`select_status`) with a test that checks the
+    phase split, the width tiers, and that every variant fits its
+    tier's usable width (the row is drawn at col 1 inside the 2-cell
+    border margin) — which surfaced a latent clip: the full in-turn
+    line is 54 cells, so it now starts at `w >= 56` instead of 54,
+    where it used to be silently clipped at the border.
 
 ### Bigger / optional
 
