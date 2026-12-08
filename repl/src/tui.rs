@@ -3491,6 +3491,37 @@ impl Repl {
         self.draw(&cells);
     }
 
+    /// The final standing line: the seats ranked by score (backlog
+    /// #14) — ties share a rank, the next rank skips (1, 1, 3) —
+    /// with the human's seat marked "you" (bold) and the others in
+    /// the wind-blue direction word. Pure formatting over the match
+    /// layer's own bookkeeping; the closing frame bolds it.
+    pub(crate) fn ranked_scores(&self) -> String {
+        let s = &self.match_.scores;
+        let mut ranking: Vec<(usize, Points)> = (0..4).map(|i| (i, s[i])).collect();
+        ranking.sort_by(|a, b| b.1.to_json().total_cmp(&a.1.to_json()).then(a.0.cmp(&b.0)));
+        let mut rank_of = [0u8; 4];
+        let mut rank: u8 = 0;
+        for (pos, &(i, p)) in ranking.iter().enumerate() {
+            if pos > 0 && p != ranking[pos - 1].1 {
+                rank = (pos + 1) as u8;
+            }
+            rank_of[i] = rank.max(1); // the top rank is 1, never 0
+        }
+        (0..4)
+            .map(|i| {
+                let seat = Seat::from_index(i).expect("a seat index is in 0..4");
+                let name = if self.human == Some(seat) {
+                    "you".bold().to_string()
+                } else {
+                    format!("{:?}", seat).to_lowercase().blue().to_string()
+                };
+                format!("{}\u{2029}. {name} {}", rank_of[i], s[i].to_json())
+            })
+            .collect::<Vec<_>>()
+            .join("  ")
+    }
+
     /// The closing frame (any key exits).
     fn closing(&mut self) {
         let w = self.term_w;
@@ -3506,18 +3537,10 @@ impl Repl {
         if self.match_.game_over() {
             body.push("the one-East match is over (FR-M3)".to_string());
         }
-        let s = &self.match_.scores;
-        body.push(
-            format!(
-                "final scores: E {}  S {}  W {}  N {}",
-                s[0].to_json(),
-                s[1].to_json(),
-                s[2].to_json(),
-                s[3].to_json()
-            )
-            .bold()
-            .to_string(),
-        );
+        // The final standing: the seats ranked by score (backlog
+        // #14) — ties share a rank, the next rank skips (1, 1, 3).
+        // The human's seat is marked "you".
+        body.push(self.ranked_scores().bold().to_string());
         body.push(format!("hands played: {}", self.match_.hands_played()));
         body.push("thanks for playing — press any key".dim().to_string());
 
@@ -3785,6 +3808,64 @@ mod layout_tests {
                 }
             }
         }
+    }
+
+    /// The closing frame's ranking (backlog #14): 1st-to-4th by
+    /// score, ties share a rank (1, 1, 3 — the next rank skips),
+    /// and the human's seat is marked "you". The match bookkeeping
+    /// is irrelevant (the ranking is pure over `match_.scores`), so
+    /// the scores are set directly. The line carries a U+2029 after
+    /// each rank (so the frame can break it on a narrow window);
+    /// the test collapses it and checks the plain string.
+    #[test]
+    fn ranked_scores_orders_and_marks_the_human() {
+        use sikwu::scoring::payout::Points;
+        let plain = |s: &str| -> String {
+            let mut out = String::new();
+            let mut ch = s.chars().peekable();
+            while let Some(c) = ch.next() {
+                if c == '\x1b' {
+                    for c2 in ch.by_ref() {
+                        if c2 == '[' {
+                            continue; // CSI introducer, not a terminator
+                        }
+                        if ('@'..='~').contains(&c2) {
+                            break;
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        // E leads; S and W tie for second (the seat-order tie-break
+        // puts S in the earlier slot); N last. The "you" mark follows
+        // the human's seat. (Quarter points: 400 = 100 points.)
+        for human in [Seat::East, Seat::South, Seat::West, Seat::North] {
+            let mut repl = test_repl(human, 80, 24, Scheme::Box);
+            repl.match_.scores = [
+                Points::new(400),
+                Points::new(200),
+                Points::new(200),
+                Points::new(0),
+            ];
+            let mut line = plain(&repl.ranked_scores());
+            line = line.replace('\u{2029}', "");
+            let expect = format!(
+                "1. {e} 100  2. {s} 50  2. {w} 50  4. {n} 0",
+                e = if human == Seat::East { "you" } else { "east" },
+                s = if human == Seat::South { "you" } else { "south" },
+                n = if human == Seat::North { "you" } else { "north" },
+                w = if human == Seat::West { "you" } else { "west" },
+            );
+            assert_eq!(line, expect, "human = {human:?}");
+        }
+        // An all-tie match: everyone is 1st.
+        let mut repl = test_repl(Seat::North, 80, 24, Scheme::Box);
+        repl.match_.scores = [Points::new(0); 4];
+        let line = plain(&repl.ranked_scores()).replace('\u{2029}', "");
+        assert_eq!(line, "1. east 0  1. south 0  1. west 0  1. you 0");
     }
 
     /// The `T` key cycles the scheme and clears the sticky card-table

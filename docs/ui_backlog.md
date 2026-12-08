@@ -134,7 +134,13 @@ is complete; the rest stay pending.
    `cycle_scheme_toggles_and_clears_sticky`; the help screen, the
    welcome note, the `--tiles` reference, and the crate docs all point
    at the toggle.
-14. `pending` — Closing frame ranks the seats (1st–4th) instead of raw scores.
+14. `done` — Closing frame ranks the seats (1st–4th) instead of raw scores.
+    The `ranked_scores` line (pure over `match_.scores`, so the closing
+    frame bolds it and the test drives it directly) orders the seats by
+    score, ties share a rank (1, 1, 3), and the human's seat is marked
+    "you" (bold, like in-game). Pinned by
+    `ranked_scores_orders_and_marks_the_human` (every human seat; an
+    all-tie match is all 1st).
 15. `pending` — Low-wall indicator (the wall count pulses when short —
     exhaustion is a strategic signal).
 16. `done` — Cosmetics: the seat-choice labels now wear the same wind-blue
