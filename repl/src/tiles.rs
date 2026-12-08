@@ -141,6 +141,8 @@ pub enum Emphasis {
     Selected,
     /// A live claim's discarded tile — bold red: the tile you can take.
     Claim,
+    /// That seat's most recent discard (bold white border, bold code).
+    Latest,
 }
 
 /// A box-drawn hand tile: exactly 3 rows × 4 cells, ASCII +
@@ -200,6 +202,17 @@ pub fn box_tile(kind: TileKind, emphasis: Emphasis) -> Vec<String> {
                 colorize(kind, inner).bold().to_string(),
             )
         }
+        Emphasis::Latest => {
+            // A seat's most recent discard: a bold white border —
+            // strong but neutral, distinct from the draw (cyan), the
+            // selection (yellow), and the claim (red).
+            (
+                "┌──┐".white().bold().to_string(),
+                "└──┘".white().bold().to_string(),
+                "│".white().bold().to_string(),
+                colorize(kind, inner).bold().to_string(),
+            )
+        }
     };
     vec![top, format!("{side}{label}{side}"), bottom]
 }
@@ -230,13 +243,14 @@ pub fn board_tile_em(kind: Option<TileKind>, scheme: Scheme, emphasis: Emphasis)
     match scheme {
         Scheme::Box => box_tile(kind, emphasis),
         // The English label is one line: the claim highlight is a bold
-        // red, every other emphasis stays plain.
+        // red, the newest tile a bold label, every other emphasis stays
+        // plain.
         Scheme::English => {
             let line = tile(kind, scheme);
-            if emphasis == Emphasis::Claim {
-                vec![line.red().bold().to_string()]
-            } else {
-                vec![line]
+            match emphasis {
+                Emphasis::Claim => vec![line.red().bold().to_string()],
+                Emphasis::Latest => vec![line.bold().to_string()],
+                _ => vec![line],
             }
         }
     }
@@ -272,14 +286,24 @@ pub fn board_tile_width(kind: Option<TileKind>, scheme: Scheme) -> usize {
 /// space-joined and greedily wrapped to at most `wrap` display cells.
 /// Each tile row yields [`board_tile_rows`] display rows (3 for the
 /// box scheme). An empty river yields no rows.
-pub fn river_tile_rows(ids: &[TileId], scheme: Scheme, wrap: usize) -> Vec<String> {
+///
+/// `tail` is the emphasis of the river's newest tile (its last
+/// element) — `None` keeps every tile plain.
+pub fn river_tile_rows(
+    ids: &[TileId],
+    scheme: Scheme,
+    wrap: usize,
+    tail: Option<Emphasis>,
+) -> Vec<String> {
     let rows_per = board_tile_rows(scheme);
     let mut out: Vec<String> = Vec::new();
     let mut rows: Vec<String> = vec![String::new(); rows_per];
     let mut used = 0usize;
     let mut any = false;
-    for id in ids {
-        let t = board_tile(Some(id.kind()), scheme);
+    let last = ids.len().saturating_sub(1);
+    for (i, id) in ids.iter().enumerate() {
+        let em = tail.filter(|_| i == last).unwrap_or(Emphasis::Plain);
+        let t = board_tile_em(Some(id.kind()), scheme, em);
         let tw = board_tile_width(Some(id.kind()), scheme);
         let next = if any { used + 1 + tw } else { tw };
         if next > wrap && any {
@@ -310,7 +334,15 @@ pub fn river_tile_rows(ids: &[TileId], scheme: Scheme, wrap: usize) -> Vec<Strin
 /// the widest board tile in the wall (tiles are left-aligned in their
 /// column). Returns the display rows and the wall's total width in
 /// cells; an empty river yields no rows and zero width.
-pub fn river_tile_wall(ids: &[TileId], scheme: Scheme, per_col: usize) -> (Vec<String>, usize) {
+///
+/// `tail` is the emphasis of the river's newest tile (its last
+/// element) — `None` keeps every tile plain.
+pub fn river_tile_wall(
+    ids: &[TileId],
+    scheme: Scheme,
+    per_col: usize,
+    tail: Option<Emphasis>,
+) -> (Vec<String>, usize) {
     if ids.is_empty() {
         return (Vec::new(), 0);
     }
@@ -322,9 +354,16 @@ pub fn river_tile_wall(ids: &[TileId], scheme: Scheme, per_col: usize) -> (Vec<S
         .max()
         .unwrap_or(2)
         .max(2);
+    // The wall's last tile is the river's newest — it wears the tail
+    // emphasis.
+    let last = ids.len() - 1;
     let tiles: Vec<Vec<String>> = ids
         .iter()
-        .map(|id| board_tile(Some(id.kind()), scheme))
+        .enumerate()
+        .map(|(i, id)| {
+            let em = tail.filter(|_| i == last).unwrap_or(Emphasis::Plain);
+            board_tile_em(Some(id.kind()), scheme, em)
+        })
         .collect();
     // A single column is only as tall as its tiles; multiple
     // columns are as tall as a full column (the first ones are
@@ -361,21 +400,52 @@ pub fn river_tile_wall(ids: &[TileId], scheme: Scheme, per_col: usize) -> (Vec<S
 /// empty wall yields no rows.
 /// One river chip: a 2-row × 4-cell bordered tile carrying the
 /// suit-colored compact code, top row `╭4p╮`, bottom row `╰──╯`.
-/// The compact tier's side walls stack these vertically.
-fn river_chip(kind: TileKind) -> [String; 2] {
-    let code = code_styled(kind);
+/// The compact tier's side walls stack these vertically. `tail` is
+/// the chip's emphasis — the wall's newest tile wears a bold white
+/// frame, the discard under claim a bold red one (the box tile's
+/// border-color signal in chip form); the default chip is dim.
+fn river_chip(kind: TileKind, tail: Option<Emphasis>) -> [String; 2] {
+    let (top_c, bot_c, bottom, code) = match tail {
+        Some(Emphasis::Claim) => (
+            "╭".red().bold().to_string(),
+            "╮".red().bold().to_string(),
+            format!(
+                "{}{}{}",
+                "╰".red().bold(),
+                "──".red().bold(),
+                "╯".red().bold()
+            ),
+            code_styled(kind).bold().to_string(),
+        ),
+        Some(Emphasis::Latest) => (
+            "╭".white().bold().to_string(),
+            "╮".white().bold().to_string(),
+            format!(
+                "{}{}{}",
+                "╰".white().bold(),
+                "──".white().bold(),
+                "╯".white().bold()
+            ),
+            code_styled(kind).bold().to_string(),
+        ),
+        _ => (
+            "╭".dim().to_string(),
+            "╮".dim().to_string(),
+            format!("{}{}{}", "╰".dim(), "──".dim(), "╯".dim()),
+            code_styled(kind),
+        ),
+    };
     let cw = cells(&code);
     let pad_l = (4 - 2 - cw) / 2;
     let pad_r = 4 - 2 - cw - pad_l;
     let top = format!(
         "{}{}{}{}{}",
-        "╭".dim(),
+        top_c,
         " ".repeat(pad_l),
         code,
         " ".repeat(pad_r),
-        "╮".dim()
+        bot_c
     );
-    let bottom = format!("{}{}{}", "╰".dim(), "──".dim(), "╯".dim());
     [top, bottom]
 }
 
@@ -387,16 +457,24 @@ fn river_chip(kind: TileKind) -> [String; 2] {
 /// column occupies 5 cells. Returns the display rows and the wall's
 /// total width in cells; an empty river returns `(Vec::new(), 0)`.
 /// The compact card tier's side walls use this half-height wall.
-pub fn river_chip_wall(ids: &[TileId], per_col: usize) -> (Vec<String>, usize) {
+///
+/// `tail` is the emphasis of the river's newest chip (its last
+/// element) — `None` keeps every chip dim.
+pub fn river_chip_wall(
+    ids: &[TileId],
+    per_col: usize,
+    tail: Option<Emphasis>,
+) -> (Vec<String>, usize) {
     if ids.is_empty() {
         return (Vec::new(), 0);
     }
     let per_col = per_col.max(1);
     let cols = ids.len().div_ceil(per_col);
     let height = (if cols <= 1 { ids.len() } else { per_col }) * 2;
+    let last = ids.len() - 1;
     let mut out: Vec<String> = vec![String::new(); height];
     for (i, id) in ids.iter().enumerate() {
-        let chip = river_chip(id.kind());
+        let chip = river_chip(id.kind(), tail.filter(|_| i == last));
         let col = i / per_col;
         let in_col = i % per_col;
         for (r, c) in chip.iter().enumerate() {
@@ -1058,7 +1136,7 @@ mod tests {
         let ids: Vec<TileId> = [0, 4, 8, 12, 36, 40, 72, 76, 108].map(|i| all[i]).to_vec();
         // 9 box tiles at 5 cells each (4 + the joining space) need 44
         // cells for 9 on one row — a 30-cell wrap holds 6 + 3.
-        let rows = river_tile_rows(&ids, Scheme::Box, 30);
+        let rows = river_tile_rows(&ids, Scheme::Box, 30, None);
         assert_eq!(rows.len(), 6, "two tile rows of 3 display rows");
         for row in &rows {
             assert!(cells(row) <= 30, "{row:?} too wide");
@@ -1070,7 +1148,7 @@ mod tests {
         assert_eq!(cells(&rows[4]), cells(&rows[5]));
         // river order is kept (the first tile's box is at the left edge)
         assert!(plain(&rows[1]).starts_with(&format!("│{}│", code(ids[0].kind()))));
-        assert!(river_tile_rows(&ids[0..0], Scheme::Box, 30).is_empty());
+        assert!(river_tile_rows(&ids[0..0], Scheme::Box, 30, None).is_empty());
     }
 
     #[test]
@@ -1080,7 +1158,7 @@ mod tests {
         let all = TileId::all();
         // Five distinct tiles (1p 2p 3p 1s 2s).
         let ids: Vec<TileId> = [0, 4, 8, 36, 40].map(|i| all[i]).to_vec();
-        let (rows, width) = river_chip_wall(&ids, 3);
+        let (rows, width) = river_chip_wall(&ids, 3, None);
         assert_eq!(rows.len(), 6);
         assert_eq!(width, 2 * 5 - 1);
         // Column 0 holds the first discards: chip 0 on the top row,
@@ -1090,11 +1168,11 @@ mod tests {
         // Chip 3 (the fourth discard) starts column 1 on the top row.
         assert!(rows[0].contains(code(ids[3].kind()).as_str()));
         // A single partial column is only as tall as its chips.
-        let (rows1, width1) = river_chip_wall(&ids[..2], 3);
+        let (rows1, width1) = river_chip_wall(&ids[..2], 3, None);
         assert_eq!(rows1.len(), 4);
         assert_eq!(width1, 4);
         // An empty river yields nothing.
-        let (rows0, width0) = river_chip_wall(&[], 3);
+        let (rows0, width0) = river_chip_wall(&[], 3, None);
         assert!(rows0.is_empty());
         assert_eq!(width0, 0);
     }
@@ -1105,7 +1183,7 @@ mod tests {
         // Seven tiles with distinct codes (1p 2p 3p 1s 2s 1m E).
         let ids: Vec<TileId> = [0, 4, 8, 36, 40, 72, 108].map(|i| all[i]).to_vec();
         // 7 tiles, 2 per column: 4 columns, 6 display rows (box).
-        let (rows, width) = river_tile_wall(&ids, Scheme::Box, 2);
+        let (rows, width) = river_tile_wall(&ids, Scheme::Box, 2, None);
         assert_eq!(rows.len(), 6);
         assert_eq!(width, 4 * 5 - 1);
         for row in &rows {
@@ -1120,7 +1198,121 @@ mod tests {
         );
         // the wall keeps river order down the columns
         assert!(plain(&rows[4]).contains(&format!("│{}│", code(ids[1].kind()))));
-        assert!(river_tile_wall(&ids[0..0], Scheme::Box, 2) == (Vec::new(), 0));
+        assert!(river_tile_wall(&ids[0..0], Scheme::Box, 2, None) == (Vec::new(), 0));
+    }
+
+    /// The `Latest` emphasis (a seat's most recent discard): a bold
+    /// white border in the box scheme — strong but neutral, distinct
+    /// from the dim plain border, the cyan draw, the yellow
+    /// selection, and the red claim — and a bold label in the English
+    /// scheme (the claim stays bold red). The SGR codes are
+    /// crossterm's 256-color forms (`38;5;15` white, `38;5;9` red,
+    /// `38;5;14` cyan, `38;5;3` yellow, `2` dim, `1` bold).
+    #[test]
+    fn latest_emphasis_is_a_bold_white_tile() {
+        let k = TileKind::Honor(Honor::East);
+        let t = box_tile(k, Emphasis::Latest);
+        assert_eq!(t.len(), 3);
+        for row in &t {
+            assert_eq!(cells(row), 4);
+            assert!(row.contains("\x1b[1m"), "bold: {row:?}");
+            assert!(row.contains("\x1b[38;5;15m"), "white: {row:?}");
+            assert!(!row.contains("\x1b[2m"), "not dim: {row:?}");
+            assert!(!row.contains("\x1b[38;5;14m"), "not cyan: {row:?}");
+            assert!(!row.contains("\x1b[38;5;3m"), "not yellow: {row:?}");
+        }
+        // The English label is bold under Latest; the claim stays
+        // bold red; the plain label (a suited tile — winds are bold
+        // by themselves) carries no bold.
+        let suited = TileKind::Suited(Suit::Characters, 5);
+        let latest = board_tile_em(Some(suited), Scheme::English, Emphasis::Latest);
+        assert_eq!(latest.len(), 1);
+        assert!(latest[0].contains("\x1b[1m"), "bold label: {:?}", latest[0]);
+        let claim = board_tile_em(Some(suited), Scheme::English, Emphasis::Claim);
+        assert!(
+            claim[0].contains("\x1b[38;5;9m"),
+            "red claim: {:?}",
+            claim[0]
+        );
+        let plain_l = board_tile(Some(suited), Scheme::English);
+        assert!(
+            !plain_l[0].contains("\x1b[1m"),
+            "plain label: {:?}",
+            plain_l[0]
+        );
+    }
+
+    /// The river renderers mark the river's newest tile (its last
+    /// element) with the tail emphasis: the styling changes, the
+    /// glyphs never do, and every other tile stays byte-identical to
+    /// the plain rendering.
+    #[test]
+    fn river_rows_mark_the_newest_tile() {
+        let all = TileId::all();
+        let ids: Vec<TileId> = [0, 4, 8].map(|i| all[i]).to_vec(); // 1p 2p 3p
+        let plain_rows = river_tile_rows(&ids, Scheme::Box, 100, None);
+        let tail_rows = river_tile_rows(&ids, Scheme::Box, 100, Some(Emphasis::Latest));
+        assert_eq!(plain_rows.len(), tail_rows.len(), "same shape");
+        // The newest tile sits at the row's right end: its three
+        // display rows wear the Latest emphasis (the plain
+        // rendering's dim border is gone).
+        let last = board_tile_em(Some(ids[2].kind()), Scheme::Box, Emphasis::Latest);
+        for r in 0..3 {
+            assert!(
+                tail_rows[r].ends_with(&last[r]),
+                "row {r}: {:?}",
+                tail_rows[r]
+            );
+            assert!(!plain_rows[r].ends_with(&last[r]));
+        }
+        // The first tile is untouched.
+        let first = board_tile(Some(ids[0].kind()), Scheme::Box);
+        for r in 0..3 {
+            assert!(
+                tail_rows[r].starts_with(&first[r]),
+                "row {r}: {:?}",
+                tail_rows[r]
+            );
+        }
+        // A one-tile river: the tile itself wears the mark.
+        let one = river_tile_rows(&ids[2..], Scheme::Box, 100, Some(Emphasis::Latest));
+        assert_eq!(one[0], last[0]);
+        // An empty river yields nothing (no panic on the tail).
+        assert!(river_tile_rows(&[], Scheme::Box, 100, Some(Emphasis::Latest)).is_empty());
+    }
+
+    /// The walls (box tiles and compact chips) mark the river's
+    /// newest tile the same way — it is the wall's last tile, where
+    /// ever that sits (a lone partial column here).
+    #[test]
+    fn river_walls_mark_the_newest_tile() {
+        let all = TileId::all();
+        let ids: Vec<TileId> = [0, 4, 8, 36, 40].map(|i| all[i]).to_vec();
+        // Box wall: 2 per column — columns [0,1] [2,3] [4]; the
+        // newest tile (2s) sits alone in the last column's top rows.
+        let plain_w = river_tile_wall(&ids, Scheme::Box, 2, None);
+        let tail_w = river_tile_wall(&ids, Scheme::Box, 2, Some(Emphasis::Latest));
+        assert_eq!(plain_w.0.len(), tail_w.0.len());
+        let last = board_tile_em(Some(ids[4].kind()), Scheme::Box, Emphasis::Latest);
+        for r in 0..3 {
+            assert!(
+                tail_w.0[r].ends_with(&last[r]),
+                "row {r}: {:?}",
+                tail_w.0[r]
+            );
+            assert!(!plain_w.0[r].ends_with(&last[r]));
+        }
+        // Chip wall: the newest chip wears the bold white frame, the
+        // claim emphasis the bold red one; the plain wall is dim.
+        let plain_c = river_chip_wall(&ids, 2, None);
+        let tail_c = river_chip_wall(&ids, 2, Some(Emphasis::Latest));
+        let chip = river_chip(ids[4].kind(), Some(Emphasis::Latest));
+        assert!(tail_c.0[0].ends_with(&chip[0]), "{:?}", tail_c.0[0]);
+        assert!(tail_c.0[1].ends_with(&chip[1]));
+        assert!(!plain_c.0[0].ends_with(&chip[0]));
+        let claim_c = river_chip_wall(&ids, 2, Some(Emphasis::Claim));
+        let claim_chip = river_chip(ids[4].kind(), Some(Emphasis::Claim));
+        assert!(claim_c.0[0].ends_with(&claim_chip[0]));
     }
 
     #[test]

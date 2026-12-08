@@ -9,7 +9,11 @@
 //! beside it, and beneath it the last discard — a full tile labelled
 //! with its discarding seat in the roomiest zones, one labelled line
 //! in the compact language (`north · discards 5s`) in the tighter
-//! ones. The two side seats' rivers
+//! ones. Each river's newest tile also wears a bold white border
+//! (the claim's red while it is under claim), so every seat's last
+//! discard stays visible in its own river — including when the
+//! middle zone's block degrades away on a tight window. The two side
+//! seats' rivers
 //! grow vertically: columns of tiles, filled down and then toward
 //! the middle. Every seat — including yours — shows its score, river,
 //! and exposed melds, so the table reads like a physical mahjong
@@ -1282,13 +1286,33 @@ impl Repl {
         tiles::wrap_cells(&text, wrap.max(4), 0)
     }
 
-    fn river_code_rows(&self, ids: &[sikwu::tile::TileId], wrap: usize) -> Vec<String> {
+    /// `tail` is the emphasis of the river's newest code (its last
+    /// element) — bold, or red+bold while it is the discard under
+    /// claim (the zone block's claim line does the same).
+    fn river_code_rows(
+        &self,
+        ids: &[sikwu::tile::TileId],
+        wrap: usize,
+        tail: Option<Emphasis>,
+    ) -> Vec<String> {
         if ids.is_empty() {
             return Vec::new();
         }
+        let last = ids.len() - 1;
         let text = ids
             .iter()
-            .map(|id| tiles::code_styled(id.kind()))
+            .enumerate()
+            .map(|(i, id)| {
+                let s = tiles::code_styled(id.kind());
+                if i != last {
+                    return s;
+                }
+                match tail {
+                    Some(Emphasis::Claim) => s.red().bold().to_string(),
+                    Some(_) => s.bold().to_string(),
+                    None => s,
+                }
+            })
             .collect::<Vec<_>>()
             .join(" ");
         tiles::wrap_cells(&text, wrap.max(4), 0)
@@ -1542,6 +1566,27 @@ impl Repl {
         // rob-kong phase `current_discard` is `None`, so the ordinary
         // last discard stays unmarked.)
         let emphasize = obs.current_discard.is_some();
+        // Each river's newest tile wears the tail emphasis: the
+        // claim's red mark while it is under claim, a bold white mark
+        // otherwise (every seat's last discard stays visible in its
+        // own river — including when the middle zone's block degrades
+        // away on a tight window).
+        let tail_of = |seat: Seat| -> Option<Emphasis> {
+            if obs.rivers[seat.index()].is_empty() {
+                return None;
+            }
+            Some(
+                if obs
+                    .current_discard
+                    .as_ref()
+                    .is_some_and(|(s, _)| *s == seat)
+                {
+                    Emphasis::Claim
+                } else {
+                    Emphasis::Latest
+                },
+            )
+        };
 
         // The content zone: the rows inside the box above the action
         // area (rows 1..=hi). Every seat's content lives in a *fixed*
@@ -1850,13 +1895,18 @@ impl Repl {
         // otherwise). The side seats' melds are always compact text.
         let (opp_river, you_river): (Vec<String>, Vec<String>) = if card_rivers {
             (
-                tiles::river_tile_rows(&obs.rivers[opposite.index()], scheme, cw),
-                tiles::river_tile_rows(&obs.rivers[you.index()], scheme, cw),
+                tiles::river_tile_rows(
+                    &obs.rivers[opposite.index()],
+                    scheme,
+                    cw,
+                    tail_of(opposite),
+                ),
+                tiles::river_tile_rows(&obs.rivers[you.index()], scheme, cw, tail_of(you)),
             )
         } else {
             (
-                self.river_code_rows(&obs.rivers[opposite.index()], cw),
-                self.river_code_rows(&obs.rivers[you.index()], cw),
+                self.river_code_rows(&obs.rivers[opposite.index()], cw, tail_of(opposite)),
+                self.river_code_rows(&obs.rivers[you.index()], cw, tail_of(you)),
             )
         };
         // The river band holds `river_max` discards (`ro` lines); an
@@ -2032,10 +2082,15 @@ impl Repl {
         }
         let ids_l = &obs.rivers[left.index()][obs.rivers[left.index()].len() - show_l..];
         let main_l = ids_l.len().min(strip_cols * per_col);
+        // The river's newest tile sits in the overflow column when
+        // there is one — the emphasis rides that slice, not the main
+        // wall.
+        let tail_l = tail_of(left);
+        let tail_main_l = tail_l.filter(|_| ids_l.len() <= main_l);
         let (l_wall, _) = if card_rivers {
-            tiles::river_tile_wall(&ids_l[..main_l], scheme, per_col)
+            tiles::river_tile_wall(&ids_l[..main_l], scheme, per_col, tail_main_l)
         } else {
-            tiles::river_chip_wall(&ids_l[..main_l], per_col)
+            tiles::river_chip_wall(&ids_l[..main_l], per_col, tail_main_l)
         };
         for (i, row) in l_wall.iter().enumerate() {
             cells.push(Cell::new(2, side_wall0 + i, row.clone()));
@@ -2046,9 +2101,9 @@ impl Repl {
         // block stay clear (the fit check reserved their rows and cells).
         if main_l < ids_l.len() {
             let (extra, _) = if card_rivers {
-                tiles::river_tile_wall(&ids_l[main_l..], scheme, per_col)
+                tiles::river_tile_wall(&ids_l[main_l..], scheme, per_col, tail_l)
             } else {
-                tiles::river_chip_wall(&ids_l[main_l..], per_col)
+                tiles::river_chip_wall(&ids_l[main_l..], per_col, tail_l)
             };
             for (i, row) in extra.iter().enumerate() {
                 cells.push(Cell::new(
@@ -2066,19 +2121,24 @@ impl Repl {
         }
         let ids_r = &obs.rivers[right.index()][obs.rivers[right.index()].len() - show_r..];
         let main_r = ids_r.len().min(strip_cols * per_col);
+        // The tail emphasis rides the overflow column when there is
+        // one (the newest tile is the river's last, past the main
+        // wall's capacity) — the same split as the left wall.
+        let tail_r = tail_of(right);
+        let tail_main_r = tail_r.filter(|_| ids_r.len() <= main_r);
         let (r_wall, _) = if card_rivers {
-            tiles::river_tile_wall(&ids_r[..main_r], scheme, per_col)
+            tiles::river_tile_wall(&ids_r[..main_r], scheme, per_col, tail_main_r)
         } else {
-            tiles::river_chip_wall(&ids_r[..main_r], per_col)
+            tiles::river_chip_wall(&ids_r[..main_r], per_col, tail_main_r)
         };
         for (i, row) in r_wall.iter().enumerate() {
             cells.push(cell_right(side_wall0 + i, row, w));
         }
         if main_r < ids_r.len() {
             let (extra, _) = if card_rivers {
-                tiles::river_tile_wall(&ids_r[main_r..], scheme, per_col)
+                tiles::river_tile_wall(&ids_r[main_r..], scheme, per_col, tail_r)
             } else {
-                tiles::river_chip_wall(&ids_r[main_r..], per_col)
+                tiles::river_chip_wall(&ids_r[main_r..], per_col, tail_r)
             };
             for (i, row) in extra.iter().enumerate() {
                 cells.push(Cell::new(
@@ -2777,7 +2837,8 @@ impl Repl {
             }
             let ids = hand_of(seat);
             let hand_rows = if board {
-                tiles::river_tile_rows(&ids, self.glyphs, wrap)
+                // A revealed hand is not a river — no tail emphasis.
+                tiles::river_tile_rows(&ids, self.glyphs, wrap, None)
             } else {
                 tiles::tile_lines(&ids, self.glyphs, wrap)
             };
@@ -3551,6 +3612,7 @@ impl Repl {
         r += 1;
         for plain in [
             "cyan border — the tile you just drew (shown last, preselected)",
+            "bold white border — that seat's most recent discard",
             "yellow border — your selection · red, bold — the discard under claim",
             "a green tenpai line — one draw from a win",
             "a pulsing prompt — answer the open claim window",
@@ -3765,6 +3827,32 @@ mod layout_tests {
             let ev = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
             assert_eq!(to_key(&ev), None, "control char {c:?} is dropped");
         }
+    }
+
+    /// The compact tier's code rows mark the newest code (the last)
+    /// bold — red+bold while it is the discard under claim (the zone
+    /// block's claim line does the same) — and plain otherwise.
+    #[test]
+    fn code_rows_mark_the_newest_code() {
+        let all = TileId::all();
+        let ids: Vec<TileId> = [0, 4, 8].map(|i| all[i]).to_vec(); // 1p 2p 3p
+        let r = test_repl(Seat::East, 80, 24, Scheme::Box);
+        let rows = r.river_code_rows(&ids, 100, Some(Emphasis::Latest));
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0].ends_with(&tiles::code_styled(ids[2].kind()).bold().to_string()),
+            "{:?}",
+            rows[0]
+        );
+        let claim = r.river_code_rows(&ids, 100, Some(Emphasis::Claim));
+        assert!(
+            claim[0].ends_with(&tiles::code_styled(ids[2].kind()).red().bold().to_string()),
+            "{:?}",
+            claim[0]
+        );
+        let plain = r.river_code_rows(&ids, 100, None);
+        assert!(plain[0].ends_with(&tiles::code_styled(ids[2].kind())));
+        assert!(!plain[0].contains("\x1b[1m"), "no bold on a plain river");
     }
 
     /// A test-only Repl: a fixed-seed wall, a human at `human`, a
