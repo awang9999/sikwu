@@ -167,6 +167,7 @@ use sikwu::event::EventKind;
 use sikwu::hand::Seat;
 use sikwu::observation::MeldView;
 use sikwu::phase::{Outcome, Phase, PhasePublic, TurnSource};
+use sikwu::scoring::fans::FanName;
 use sikwu::scoring::payout::Points;
 use sikwu::tile::{Honor, TileId, TileKind};
 
@@ -176,6 +177,109 @@ const MIN_W: usize = 44;
 /// The smallest height the card table is aimed at (the "too small"
 /// stand-in below this width says "needs about 44 × 20").
 const MIN_H: usize = 20;
+
+/// The fan glossary (backlog II #13): every `FanName` the engine
+/// can score, with its faan and a one-line gloss — the names the
+/// result frame prints (the Debug names, as rendered). The faan
+/// values are the engine's (the frozen docs in
+/// `scoring/fans.rs`); the test `fan_glossary_covers_every_fan`
+/// pins the list against the engine's variants.
+const FAN_GLOSSARY: [(FanName, u8, &str); 34] = [
+    (FanName::AllChows, 1, "all four sets are chows"),
+    (FanName::AllPungs, 3, "all four sets are pungs or kongs"),
+    (FanName::MixedOneSuit, 3, "one suit plus at least one honor"),
+    (
+        FanName::FullFlush,
+        7,
+        "every tile one suit, no honors (subsumes MixedOneSuit)",
+    ),
+    (
+        FanName::MixedOrphans,
+        1,
+        "only terminals and honors, at least one of each",
+    ),
+    (
+        FanName::SmallDragons,
+        5,
+        "two dragon pungs and a pair of the third",
+    ),
+    (FanName::GreatDragons, 8, "three dragon pungs, any pair"),
+    (FanName::SmallWinds, 6, "three wind pungs and a wind pair"),
+    (FanName::SevenPairs, 4, "seven pairs, no melds"),
+    (FanName::AllHonors, 10, "every tile an honor"),
+    (
+        FanName::FourConcealedPungs,
+        10,
+        "four concealed pungs or kongs",
+    ),
+    (FanName::AllOrphans, 10, "every tile a 1 or 9, no honors"),
+    (FanName::NineGates, 10, "the nine-gates shape"),
+    (
+        FanName::GreatWinds,
+        13,
+        "a pung or kong of each of the four winds",
+    ),
+    (FanName::FourKongs, 13, "four kongs"),
+    (FanName::ThirteenOrphans, 13, "the thirteen-orphans shape"),
+    (FanName::SeatWind, 1, "a pung or kong of your seat wind"),
+    (
+        FanName::PrevailingWind,
+        1,
+        "a pung or kong of the round wind",
+    ),
+    (FanName::RedDragon, 1, "a pung or kong of the red dragon"),
+    (
+        FanName::GreenDragon,
+        1,
+        "a pung or kong of the green dragon",
+    ),
+    (
+        FanName::WhiteDragon,
+        1,
+        "a pung or kong of the white dragon",
+    ),
+    (FanName::NoFlowers, 1, "the winner exposed no flowers"),
+    (
+        FanName::OwnWindFlower,
+        1,
+        "a plant flower matching the winner's seat",
+    ),
+    (
+        FanName::OwnWindSeason,
+        1,
+        "a season matching the winner's seat",
+    ),
+    (FanName::AllFourFlowers, 2, "all four plant flowers"),
+    (FanName::AllFourSeasons, 2, "all four seasons"),
+    (
+        FanName::SelfPick,
+        1,
+        "the winning tile was the winner's own draw",
+    ),
+    (FanName::ConcealedHand, 1, "the hand won fully concealed"),
+    (FanName::RobTheKong, 1, "the win robbed a kong"),
+    (
+        FanName::LastCatch,
+        1,
+        "the winning tile was the last tile of the hand",
+    ),
+    (
+        FanName::WinOnKong,
+        1,
+        "the win came from a kong-replacement draw",
+    ),
+    (
+        FanName::KongOnKong,
+        8,
+        "the win came from a double-kong draw",
+    ),
+    (FanName::Heavenly, 13, "the dealer won on the initial deal"),
+    (
+        FanName::Earthly,
+        13,
+        "a non-dealer won on the first discard",
+    ),
+];
 
 // ---------------------------------------------------------------------
 // Terminal guard
@@ -2529,6 +2633,61 @@ impl Repl {
         }
     }
 
+    /// The fan glossary overlay (`?` on the result frame): every fan
+    /// the engine can score, with its faan and a one-line gloss —
+    /// the names the result frame prints (the Debug names, as
+    /// rendered). Read top-down; ↑/↓ to scroll, any other key
+    /// closes.
+    fn show_fans(&mut self) {
+        let w = self.term_w;
+        let h = self.term_h;
+        let wrap = w.saturating_sub(4);
+        let mut lines: Vec<String> = Vec::new();
+        for (name, faan, gloss) in FAN_GLOSSARY.iter() {
+            lines.extend(styled_wrap(
+                format!("{name:?} ({faan}) — {gloss}"),
+                wrap,
+                2,
+                |s| s.dim().to_string(),
+            ));
+        }
+        let avail = h.saturating_sub(5);
+        let total = lines.len();
+        let take = avail.min(total);
+        let max_front = total.saturating_sub(take);
+        let mut front = 0usize; // lines forward from the first
+        loop {
+            let shown = if front == 0 && take == total {
+                format!("fan reference — {total} lines (all)")
+            } else {
+                format!(
+                    "fan reference — lines {}–{} of {total}",
+                    front + 1,
+                    front + take
+                )
+            };
+            let mut cells = self.outer_box();
+            cells.push(cell_centered(1, shown.bold().to_string(), w));
+            for (i, line) in lines[front..front + take].iter().enumerate() {
+                cells.push(Cell::new(2, 3 + i, line.clone()));
+            }
+            cells.push(Cell::new(
+                1,
+                h - 2,
+                "↑/↓ scroll · any other key to close".dim().to_string(),
+            ));
+            self.draw(&cells);
+            let Some(key) = self.wait_key(None) else {
+                return;
+            };
+            match key {
+                Key::Down => front = (front + 1).min(max_front),
+                Key::Up => front = front.saturating_sub(1),
+                _ => return,
+            }
+        }
+    }
+
     /// The hand rows for the claims-phase view: under the box scheme
     /// (when the hand fits on one row) a 3-row block of box tiles
     /// (the drawn tile emphasized); otherwise the compact
@@ -2613,7 +2772,7 @@ impl Repl {
         cells.push(Cell::new(
             1,
             h - 2,
-            "⏎ next hand · q end the match".dim().to_string(),
+            "⏎ next hand · ? fans · q end the match".dim().to_string(),
         ));
         self.draw(&cells);
     }
@@ -2789,13 +2948,15 @@ impl Repl {
         let mut all = self.outer_box();
         all.push(self.header_border(&obs, w));
         all.extend(cells);
-        all.push(Cell::new(
-            1,
-            h - 2,
-            "⏎ next hand · b final table · q end the match"
-                .dim()
-                .to_string(),
-        ));
+        // The status row advertises the frame's own keys (`b` the
+        // final table, `?` the fan glossary) — and degrades on narrow
+        // windows like the other status rows.
+        let status = if w >= 56 {
+            "⏎ next hand · b final table · ? fans · q end the match"
+        } else {
+            "⏎ next hand · b table · ? fans · q end"
+        };
+        all.push(Cell::new(1, h - 2, status.dim().to_string()));
         self.draw(&all);
         true
     }
@@ -3408,6 +3569,9 @@ impl Repl {
                     return;
                 }
                 Some(Key::Char('b')) | Some(Key::Char('B')) => show_table = !show_table,
+                // The fan glossary: the names the frame prints, with
+                // their faan and a one-line gloss each.
+                Some(Key::Char('?')) => self.show_fans(),
                 Some(_) => {}
             }
         }
@@ -3684,6 +3848,7 @@ impl Repl {
         r += 1;
         for plain in [
             "reveals every hand; b toggles the final card table (the river, the winning discard)",
+            "? the fan glossary — every fan the frame can print, with its faan",
             "⏎ (or y) the next hand · q / n / esc end the match",
             "1/2/3 pick the n-th claim option in a claims window",
         ] {
@@ -4359,5 +4524,73 @@ mod layout_tests {
         // Last row 31: 31 + 1 >= 20 — the block overflows; rows
         // render below 17 (17 stays clear, 18 is the marker's).
         assert_eq!(help_fit(&over, 20), (17, true));
+    }
+
+    /// The fan glossary (#13) covers every `FanName` the engine can
+    /// score — the names the result frame prints — so every reveal
+    /// is readable. The engine is frozen, so its variant list is
+    /// spelled out here: a fan the engine can emit but the glossary
+    /// misses (or a ghost the engine cannot score) fails this test.
+    #[test]
+    fn fan_glossary_covers_every_fan() {
+        let engine_fans: [FanName; 34] = [
+            FanName::AllChows,
+            FanName::AllPungs,
+            FanName::MixedOneSuit,
+            FanName::FullFlush,
+            FanName::MixedOrphans,
+            FanName::SmallDragons,
+            FanName::GreatDragons,
+            FanName::SmallWinds,
+            FanName::SevenPairs,
+            FanName::AllHonors,
+            FanName::FourConcealedPungs,
+            FanName::AllOrphans,
+            FanName::NineGates,
+            FanName::GreatWinds,
+            FanName::FourKongs,
+            FanName::ThirteenOrphans,
+            FanName::SeatWind,
+            FanName::PrevailingWind,
+            FanName::RedDragon,
+            FanName::GreenDragon,
+            FanName::WhiteDragon,
+            FanName::NoFlowers,
+            FanName::OwnWindFlower,
+            FanName::OwnWindSeason,
+            FanName::AllFourFlowers,
+            FanName::AllFourSeasons,
+            FanName::SelfPick,
+            FanName::ConcealedHand,
+            FanName::RobTheKong,
+            FanName::LastCatch,
+            FanName::WinOnKong,
+            FanName::KongOnKong,
+            FanName::Heavenly,
+            FanName::Earthly,
+        ];
+        let glossed: Vec<String> = FAN_GLOSSARY
+            .iter()
+            .map(|(name, _, _)| format!("{name:?}"))
+            .collect();
+        assert_eq!(
+            glossed.len(),
+            glossed
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            "the glossary names a fan twice"
+        );
+        for fan in engine_fans {
+            assert!(
+                glossed.contains(&format!("{fan:?}")),
+                "the glossary misses {fan:?}"
+            );
+        }
+        assert_eq!(
+            glossed.len(),
+            engine_fans.len(),
+            "the glossary names a fan the engine cannot score"
+        );
     }
 }
