@@ -57,9 +57,11 @@ is complete; the rest stay pending.
    border colors (cyan drawn / yellow selected / red under claim), the
    tenpai line, the claim pulse, and the tsumo/win confirm. The welcome
    frame points at `h`.
-7. `pending` — **Silent truncations.** The action-area note is hard-capped
-   at 2 wrapped lines (a third line vanishes); the claims-phase hand in mini
-   mode does `truncate(2)` with no ellipsis. Add a "…" marker or size to fit.
+7. `done` — **Silent truncations.** The action-area note is hard-capped
+   at 2 wrapped lines and the claims-phase hand in mini mode truncates to 2
+   lines; both now mark the cut with a trailing "…" on the last kept line
+   (a third line would cost a row the bands may not have, so the content
+   stays cut — only the silence is gone).
 8. `done` — **Input buffer has no caret.** The cursor is hidden globally;
    the typed command shows as `> 5m` with no insertion point. A soft
    (inverted) cursor cell at the buffer end. Related: crossterm paste events

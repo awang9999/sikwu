@@ -2064,9 +2064,10 @@ impl Repl {
     /// beneath it in the middle), its box spanning the full terminal
     /// height, and the
     /// action area drawn inside the box above the bottom border: a
-    /// flashed error, the note, the hand (claims phase only — on
-    /// your turn the selector *is* the hand), the selector, and the
-    /// key help.
+    /// flashed error, the note (two wrapped lines — a third is cut
+    /// with a "…"), the hand (claims phase only — on your turn the
+    /// selector *is* the hand, and its compact form marks a
+    /// truncation the same way), the selector, and the key help.
     #[allow(clippy::too_many_arguments)] // a full-frame renderer: each input is distinct
     fn draw_select_frame(
         &mut self,
@@ -2087,8 +2088,14 @@ impl Repl {
         // resize can make the big tiles no longer fit, or fit again).
         sel.refresh_mode(wrap);
         let (sel_rows, caret) = sel.layout(wrap);
-        let note_wrap = tiles::wrap_cells(note, wrap, 0);
+        let mut note_wrap = tiles::wrap_cells(note, wrap, 0);
         let note_rows = note_wrap.len().min(2);
+        // Mark a silent truncation (backlog #7): a third wrapped
+        // line would cost a row the bands may not have, so the last
+        // kept line carries a "…" when more follows.
+        if note_wrap.len() > 2 {
+            note_wrap[1].push_str(" …");
+        }
         let (hand_rows, hand_big) = if hand_is_selector {
             (Vec::new(), false)
         } else {
@@ -2359,7 +2366,14 @@ impl Repl {
             let prefix = format!("your hand ({}): ", n);
             let avail = wrap.saturating_sub(tiles::cells(&prefix));
             let mut rows = tiles::tile_lines(&obs.hand, self.glyphs, avail);
+            // Mark a silent truncation (backlog #7): a third line
+            // would cost a row the action area may not have, so the
+            // last kept line carries a "…" when more follows.
+            let truncated = rows.len() > 2;
             rows.truncate(2);
+            if truncated {
+                rows.last_mut().expect("two lines were kept").push_str(" …");
+            }
             let rows = rows
                 .into_iter()
                 .enumerate()
