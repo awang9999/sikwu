@@ -60,7 +60,8 @@
 //! tile, feed) between them at a fixed position. Adding tiles to a
 //! river or a
 //! meld grows its band's content in place and never moves an anchor
-//! row; the wall block stays centered in the middle zone. The top
+//! row; the wall back stays centered in the middle zone (the count
+//! and the discard's label hang to its right). The top
 //! border carries only the hand header — every seat's state lives
 //! inside the box (the opposite seat's label in row 1, the side
 //! seats' in their strips); the action area (note, hand, selector,
@@ -1514,10 +1515,12 @@ impl Repl {
     /// with the wall's count beside it, and, beneath it, the last
     /// discard in the chosen [`ZoneVariant`] (a full board tile under
     /// a label, one labelled line in the compact language
-    /// `west · discards 8s`, or nothing). Every row is centered on
-    /// the block's widest row; the caller centers the block in the
-    /// fixed middle zone's top part. The rows are plain styled
-    /// strings.
+    /// `west · discards 8s`, or nothing). The rows are
+    /// left-aligned on the tile back's left edge (the back's column
+    /// 0) — the back renders intact, and the count and the
+    /// discard's label hang to its right; the caller anchors the
+    /// block on the back in the fixed middle zone's top part. The
+    /// rows are plain styled strings.
     fn zone_rows(
         &self,
         wall_n: usize,
@@ -1594,14 +1597,12 @@ impl Repl {
                 ZoneVariant::Back => {}
             }
         }
-        // Center every row on the block's widest row.
-        let width = out.iter().map(|r| tiles::cells(r)).max().unwrap_or(0);
-        out.into_iter()
-            .map(|row| {
-                let w = tiles::cells(&row);
-                format!("{}{}", " ".repeat((width - w) / 2), row)
-            })
-            .collect()
+        // The rows are left-aligned on the back's left edge: the
+        // back's three rows share their left column (centering them
+        // on the count's wider middle row would slide the middle row
+        // off the border rows and break the tile), and the count
+        // and the label rows hang to the back's right.
+        out
     }
 
     /// The card table: a bordered rectangle in which every river and
@@ -1617,11 +1618,14 @@ impl Repl {
     /// vertical walls of tiles: columns of tiles, filled down and
     /// then toward the middle. The middle
     /// holds the remaining wall as a single blank tile (the tile
-    /// back) with the wall's count beside it, and beneath it the
-    /// last discard —
-    /// a full tile labelled with its discarding seat in the roomiest
-    /// zones, one labelled line in the compact language in the
-    /// tighter ones; the recent feed fills the spare middle rows.
+    /// back) with the wall's count beside it — the back is centered
+    /// in the middle zone, its rows left-aligned on the back's left
+    /// edge (the count and the discard's label hang to its right) —
+    /// and beneath it the
+    /// last discard: a full tile labelled with its discarding seat
+    /// in the roomiest zones, one labelled line in the compact
+    /// language in the tighter ones; the recent feed fills the
+    /// spare middle rows.
     ///
     /// Returns the table's cells (absolute rows `0..th-1`, the
     /// bottom border on row `th-1`) and the total height, or the
@@ -2295,7 +2299,19 @@ impl Repl {
         }
         let v_off = t.saturating_sub(zone.len()) / 2;
         let zw = zone.iter().map(|r| tiles::cells(r)).max().unwrap_or(0);
-        let zone_col0 = cs + ovl_zone + zone_avail.saturating_sub(zw) / 2;
+        // The block's anchor is the tile back — its left edge is the
+        // block's column 0 (the rows are left-aligned on it): center
+        // the back in the clear region, clamped so the widest row
+        // (the back's middle row with the count, or a label) never
+        // overflows the region (the ladder vetted `zw <=
+        // zone_avail`).
+        let back_w = tiles::tile_back(scheme)
+            .iter()
+            .map(|r| tiles::cells(r))
+            .max()
+            .unwrap_or(0);
+        let block_left = ((zone_avail - back_w) / 2).min(zone_avail - zw);
+        let zone_col0 = cs + ovl_zone + block_left;
         for (i, row) in zone.iter().enumerate() {
             cells.push(Cell::new(zone_col0, mid0 + v_off + i, row.clone()));
         }
@@ -4825,6 +4841,68 @@ mod layout_tests {
         assert!(
             p.contains("× 11") && !p.contains("× 11 !"),
             "no marker on a long wall"
+        );
+    }
+
+    /// The wall back renders intact (backlog #15): the count hangs
+    /// to the back's middle row's right, so the back's three rows
+    /// must share their left edge — centering the block on its
+    /// widest row used to slide the middle row left of the border
+    /// rows and break the tile.
+    #[test]
+    fn wall_back_keeps_its_rows_aligned() {
+        let zone = test_repl(Seat::East, 80, 24, Scheme::Box).zone_rows(
+            4,
+            None,
+            Scheme::Box,
+            ZoneVariant::Back,
+            false,
+            false,
+        );
+        let top = strip_ansi(&zone[0]);
+        let mid = strip_ansi(&zone[1]);
+        let bot = strip_ansi(&zone[2]);
+        assert!(
+            top.starts_with("┌──┐") && mid.starts_with("│  │") && bot.starts_with("└──┘"),
+            "the back's rows start at the block's column 0: {zone:?}"
+        );
+        // The count rides the middle row, to the back's right.
+        assert!(
+            mid.contains("× 4 !"),
+            "the count rides the middle row: {zone:?}"
+        );
+
+        // The full variant's discard tile sits in the same column
+        // (left-aligned on the back's left edge too) — the label
+        // row hangs to the right of it.
+        use sikwu::tile::Suit;
+
+        let full = test_repl(Seat::East, 80, 24, Scheme::Box).zone_rows(
+            4,
+            Some((Seat::West, TileKind::Suited(Suit::Bamboo, 9))),
+            Scheme::Box,
+            ZoneVariant::Full,
+            false,
+            false,
+        );
+        for (i, start) in [
+            (0, "┌──┐"),
+            (1, "│  │"),
+            (2, "└──┘"),
+            (4, "┌──┐"),
+            (5, "│"),
+            (6, "└──┘"),
+        ] {
+            let row = strip_ansi(&full[i]);
+            assert!(
+                row.starts_with(start),
+                "full block row {i} starts at column 0: {row:?}"
+            );
+        }
+        let label = strip_ansi(&full[3]);
+        assert!(
+            label.starts_with("west · discards"),
+            "the label row sits on the back's column: {label:?}"
         );
     }
 

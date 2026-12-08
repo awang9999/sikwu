@@ -155,7 +155,13 @@ is complete. A 2026-12-08 run landed **#7 → #9 → #14 → #16 → #15**; the 
     pinned by `wall_count_marks_the_short_wall`: marker present in
     every phase at 10, absent at 11, pulse bold only on the on
     phase, no effect on a long wall), and the help screen's tile
-    legend documents the count's forms.
+    legend documents the count's forms. The block's rows are
+    left-aligned on the tile back's left edge — the back renders
+    intact (the count hangs to the middle row's right; centering the
+    block on its widest row used to slide the middle row left of the
+    border rows) — and the placement anchors on the back, centering
+    it in the clear region (pinned by
+    `wall_back_keeps_its_rows_aligned`).
 16. `done` — Cosmetics: the seat-choice labels now wear the same wind-blue
     as the in-game seat labels (the seat chosen wears the color it wears at
     the table); the status-row's `.to_string().as_str()` concat is a named
