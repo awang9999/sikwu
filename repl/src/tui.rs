@@ -1148,6 +1148,34 @@ fn wind_number(wind: Honor) -> u8 {
     }
 }
 
+/// The selector frame's status row (backlog II #14): the key help,
+/// phase-aware. One row serves three phases with different keys —
+/// the in-turn discard (`⏎` plays a tile, a command may be typed),
+/// the claims window (`⏎` takes the preselected claim, 1/2/3 pick
+/// by position), and the tsumo/win confirm (`⏎` confirms; its
+/// esc/q go BACK, not quit — so the quit hint is dropped there).
+/// Width-adaptive: each line is only shown in the tier whose usable
+/// width (the window minus the 2-cell border margin, the row is
+/// drawn at col 1) holds it — the full in-turn line is 54 cells, so
+/// it needs `w >= 56`, not 54. Pure, so the wording and the fit
+/// are testable without a terminal.
+fn select_status(confirming: bool, in_turn: bool, w: usize) -> &'static str {
+    if confirming {
+        // 28 cells — it fits every window the frame accepts.
+        "⏎ confirm · esc or q go back"
+    } else if in_turn {
+        if w >= 56 {
+            "←/→ choose · ⏎ play · type a command · h help · q quit"
+        } else {
+            "←/→ move · ⏎ play · h help · q quit"
+        }
+    } else if w >= 54 {
+        "←/→ choose · ⏎ claim · 1/2/3 pick · h help · q quit"
+    } else {
+        "←/→ move · ⏎ claim · h help · q quit"
+    }
+}
+
 /// The help block's fit in a window of height `h`: the highest
 /// content row that renders (exclusive), and whether the block
 /// overflowed. An overflowing block loses its tail — which
@@ -2340,6 +2368,7 @@ impl Repl {
         error: &Option<String>,
         hand_is_selector: bool,
         claim_flash: Option<bool>,
+        confirming: bool,
     ) {
         let w = self.term_w;
         let h = self.term_h;
@@ -2471,16 +2500,14 @@ impl Repl {
                 Selector::caret_str(cw),
             ));
         }
-        // The status row: the key help (shortened on narrow windows),
-        // or the typed command.
+        // The status row: the key help, phase-aware (backlog II #14),
+        // or the typed command. The row serves three phases with
+        // different keys — the in-turn discard, the claims window,
+        // and the tsumo/win confirm (whose esc/q go BACK, not quit).
         let status = if buffer.is_empty() {
-            if w >= 54 {
-                "←/→ choose · ⏎ play · type a command · h help · q quit"
-                    .dim()
-                    .to_string()
-            } else {
-                "←/→ move · ⏎ play · h help · q quit".dim().to_string()
-            }
+            select_status(confirming, hand_is_selector, w)
+                .dim()
+                .to_string()
         } else {
             // A soft (reversed) caret marks the insertion point —
             // the real cursor is hidden for the whole TUI. It sits
@@ -3244,6 +3271,7 @@ impl Repl {
                 &error,
                 hand_is_selector,
                 claim_flash,
+                confirm.is_some(),
             );
             // The input buffer is the paste sink: a bracketed paste
             // lands in it whole (whitespace folded to single spaces).
@@ -4524,6 +4552,79 @@ mod layout_tests {
         // Last row 31: 31 + 1 >= 20 — the block overflows; rows
         // render below 17 (17 stays clear, 18 is the marker's).
         assert_eq!(help_fit(&over, 20), (17, true));
+    }
+
+    /// The selector status row is phase-aware (#14): the in-turn
+    /// discard, the claims window, and the tsumo/win confirm each
+    /// carry their own keys — a confirm's esc/q go back (no quit
+    /// hint), a claims window advertises `⏎ claim` and `1/2/3 pick`,
+    /// and every variant fits the usable width of the tier that
+    /// shows it (the window minus the 2-cell border margin — the row
+    /// is drawn at col 1), so nothing is clipped at the border.
+    #[test]
+    fn select_status_is_phase_aware() {
+        // In-turn: the discard keys.
+        assert_eq!(
+            select_status(false, true, 80),
+            "←/→ choose · ⏎ play · type a command · h help · q quit"
+        );
+        assert_eq!(
+            select_status(false, true, 44),
+            "←/→ move · ⏎ play · h help · q quit"
+        );
+        // Claims: the claim keys (the row the discard prompt used to share).
+        assert_eq!(
+            select_status(false, false, 80),
+            "←/→ choose · ⏎ claim · 1/2/3 pick · h help · q quit"
+        );
+        assert_eq!(
+            select_status(false, false, 44),
+            "←/→ move · ⏎ claim · h help · q quit"
+        );
+        // Confirm: the declaration keys — no quit hint (esc/q go
+        // back), one line (28 cells) that fits every accepted window.
+        assert_eq!(
+            select_status(true, true, 80),
+            "⏎ confirm · esc or q go back"
+        );
+        assert_eq!(
+            select_status(true, false, 44),
+            "⏎ confirm · esc or q go back"
+        );
+        // The width tiers: the full in-turn line (54 cells) starts at
+        // w >= 56, the claims line (51 cells) at w >= 54.
+        assert_eq!(
+            select_status(false, true, 56),
+            "←/→ choose · ⏎ play · type a command · h help · q quit"
+        );
+        assert_eq!(
+            select_status(false, true, 55),
+            "←/→ move · ⏎ play · h help · q quit"
+        );
+        assert_eq!(
+            select_status(false, false, 54),
+            "←/→ choose · ⏎ claim · 1/2/3 pick · h help · q quit"
+        );
+        assert_eq!(
+            select_status(false, false, 53),
+            "←/→ move · ⏎ claim · h help · q quit"
+        );
+        // Every variant fits its tier's usable width — checked across
+        // a spread of window sizes, not just the tier edges.
+        for (confirming, in_turn) in [(false, true), (false, false), (true, false), (true, true)] {
+            for w in [44usize, 53, 54, 55, 56, 80, 120] {
+                let usable = w.saturating_sub(2);
+                let line = select_status(confirming, in_turn, w);
+                assert!(
+                    tiles::cells(line) <= usable,
+                    "{} ({} cells) overflows a {}-cell window ({} usable)",
+                    line,
+                    tiles::cells(line),
+                    w,
+                    usable
+                );
+            }
+        }
     }
 
     /// The fan glossary (#13) covers every `FanName` the engine can
