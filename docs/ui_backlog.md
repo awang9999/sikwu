@@ -248,25 +248,25 @@ fully in, the following is still open. Same verification bar.
 17. `done` — **The side melds were cramped text under the river.**
    #16's compact text shared the bottom band with your melds, and
    a long wall grew right up against it. The side strips are
-   restructured: the wall keeps at least one row of space below it,
-   and the melds sit in their own bottom-anchored band at the
-   content zone's bottom — in the card tier each meld is a row band
-   of bordered board tiles (the dim meld word over the group's
-   tiles; the strip starts at the wall-column count that fits the
-   widest side group's full tile row — three, four for a kong — so
-   a group never splits across two lines, two tiles over one; up to
-   the game's four-meld limit), the compact tier keeps the compact
-   text. The band's height is the worse side seat's actual
-   row count (`sm`, independent of the center's `mo`), the wall's
-   budget is rows `4 ..= hi - sm - 1`, and a pass whose band would
-   rise above the wall's first row degrades instead of spilling.
-   A zero budget (`per_col == 0`, the space too small for one tile)
-   shows no wall tiles at all — the overflow column included — so a
-   tile can never render into the space or the band. Pinned by the
-   updated `side_melds_render_in_the_strips` (word + tile codes +
-   borders in the strips), the new
-   `side_wall_keeps_space_above_the_side_melds` (the guaranteed
-   space row, from the cells alone),
+   restructured: the melds sit right below the seat labels,
+   top-anchored at row 4, and the wall is top-anchored below them,
+   one row of space in between — in the card tier each meld is a
+   row band of bordered board tiles (the dim meld word over the
+   group's tiles; the strip starts at the wall-column count that
+   fits the widest side group's full tile row — three, four for a
+   kong — so a group never splits across two lines, two tiles over
+   one; up to the game's four-meld limit), the compact tier keeps
+   the compact text. The band's height is the worse side seat's
+   actual row count (`sm`, independent of the center's `mo`); the
+   band plus the space row must fit the content zone (`sm <= hi -
+   5`, the wall's rows are `5 + sm..=hi`), and a pass whose band
+   would not fit degrades instead of spilling. A zero budget
+   (`per_col == 0`, the space too small for one tile) shows no wall
+   tiles at all — the overflow column included — so a tile can
+   never render into the space or the band. Pinned by the updated
+   `side_melds_render_in_the_strips` (word + tile codes + borders in
+   the strips), `side_wall_starts_one_row_below_the_side_melds`
+   (the guaranteed space row, from the cells alone),
    `side_meld_tiles_render_on_one_row` (the exact bordered shape of
    a chow's one line), and
    `side_meld_tile_rows_stack_groups_and_wrap`; the golden layout

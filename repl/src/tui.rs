@@ -12,17 +12,17 @@
 //! ones. Each river's newest tile also wears a bold white border
 //! (the claim's red while it is under claim), so every seat's last
 //! discard stays visible in its own river — including when the
-//! middle zone's block degrades away on a tight window. The two side
-//! seats' rivers
+//! middle zone's block degrades away on a tight window. In the side
+//! strips the seats' exposed melds sit right below their labels,
+//! top-anchored at row 4: in the card tier each meld is a row band
+//! of bordered board tiles (the meld's word over its tiles — the
+//! strip widens as needed so the group's tiles sit on one row — up
+//! to the game's four-meld limit), in the compact tier the compact
+//! text. Below the meld band, with one row of space, the rivers
 //! grow vertically: columns of tiles, filled down and then toward
-//! the middle — with at least one row of space below the wall, and
-//! their exposed melds beneath that, bottom-anchored in the strip:
-//! in the card tier each meld is a row band of bordered board tiles
-//! (the meld's word over its tiles — the strip widens as needed so
-//! the group's tiles sit on one row — up to the game's four-meld
-//! limit), in the compact tier the compact text. Every seat —
-//! including yours — shows its score, river, and exposed melds, so
-//! the table reads like a physical mahjong table.
+//! the middle. Every seat — including yours — shows its score,
+//! river, and exposed melds, so the table reads like a physical
+//! mahjong table.
 //!
 //! The table has two tiers, chosen per frame:
 //! - the *card tier* — every river as full board tiles and every
@@ -54,11 +54,11 @@
 //! the geometry is *banded*: every seat's content lives in a fixed
 //! band of the content zone — the opposite seat's river and melds
 //! pinned to the top, your label, river and melds pinned to the
-//! bottom, the side strips' walls top-anchored below their labels
-//! (one row of space below the wall) and their melds bottom-anchored
-//! in the strips' own band, and the middle zone (wall back,
-//! last-discard tile, feed) between them at a fixed position. Adding
-//! tiles to a river or a
+//! bottom, the side strips' melds top-anchored below their labels
+//! and their walls top-anchored below the meld band (one row of
+//! space in between), and the middle zone (wall back, last-discard
+//! tile, feed) between them at a fixed position. Adding tiles to a
+//! river or a
 //! meld grows its band's content in place and never moves an anchor
 //! row; the wall block stays centered in the middle zone. The top
 //! border carries only the hand header — every seat's state lives
@@ -1060,6 +1060,11 @@ struct BandGeo {
     ro: usize,
     /// The top and bottom (center) meld bands' height (rows).
     mo: usize,
+    /// The side strips' meld band's height (rows) — the band is
+    /// top-anchored at row 4 (rows `4..=3 + sm`), the wall's
+    /// top-anchored block starts at row `5 + sm` (one row of space
+    /// in between).
+    sm: usize,
     /// The middle zone's top part — the wall block's budget (rows).
     t: usize,
     /// The feed's fixed slice of the middle zone's bottom (rows).
@@ -1603,14 +1608,14 @@ impl Repl {
     /// meld is rendered as board tiles — the same tiles as in hand.
     /// The three opponents sit relative to the viewer (opposite
     /// across the top, the left-hand and right-hand seats in the
-    /// side strips, the viewer across the bottom). The side seats'
-    /// rivers are vertical walls of tiles: columns of tiles, filled
-    /// down and then toward the middle, with at least one row of
-    /// space below the wall; their exposed melds sit beneath that
-    /// space, bottom-anchored in the strip (one meld per row band —
-    /// the meld's word over its tiles, the strip widened so the
-    /// group's tiles sit on one row — in the card tier, the compact
-    /// text in the compact tier). The middle
+    /// side strips, the viewer across the bottom). In the side
+    /// strips the exposed melds sit right below the seat labels,
+    /// top-anchored (one meld per row band — the meld's word over
+    /// its tiles, the strip widened so the group's tiles sit on one
+    /// row — in the card tier, the compact text in the compact
+    /// tier); below them, with one row of space, the rivers are
+    /// vertical walls of tiles: columns of tiles, filled down and
+    /// then toward the middle. The middle
     /// holds the remaining wall as a single blank tile (the tile
     /// back) with the wall's count beside it, and beneath it the
     /// last discard —
@@ -1784,10 +1789,10 @@ impl Repl {
         // area (rows 1..=hi). Every seat's content lives in a *fixed*
         // band of this zone, so adding tiles never moves an anchor —
         // the opposite seat's bands are pinned to the top, your
-        // bands to the bottom, the side strips' melds in their own
-        // bottom-anchored band (the wall keeps one row of space
-        // above it), and the middle zone keeps the wall block fully
-        // centered. The top seat's label and the wall's count live
+        // bands to the bottom, the side strips' melds top-anchored
+        // at row 4 (their walls top-anchored below the meld band,
+        // one row of space in between), and the middle zone keeps
+        // the wall block fully centered. The top seat's label and the wall's count live
         // in the top border (row 0), so they cost no content rows.
         // The river band holds the full river in both tiers: 18
         // discards — the rare extra tiles of an exhausted game spill
@@ -1946,12 +1951,11 @@ impl Repl {
                 // center's meld band, which the wall does not share
                 // rows with.
                 let sm = side_meld_rows(strip_w);
-                // The side wall's top-anchored column block starts at
-                // row 4 (below the opposite label row and its two
-                // label rows) and must clear the side meld band (top
-                // at `hi - sm + 1`) with one row of space between the
-                // wall's bottom and the band.
-                let sw_avail = hi.saturating_sub(4 + sm);
+                // The side strips' order: the meld band top-anchored
+                // at row 4 (rows `4..=3 + sm`), one row of space
+                // (row `4 + sm`), then the wall's top-anchored
+                // column block (rows `5 + sm..=hi`).
+                let sw_avail = hi.saturating_sub(5 + sm);
                 let per_col = sw_avail / side_rows_per;
                 if per_col > 0 && wall_hold.div_ceil(per_col) > strip_cols && strip_cols < max_strip
                 {
@@ -1968,11 +1972,12 @@ impl Repl {
             let ro = river_band(cw);
             let sm = side_meld_rows(strip_w);
             let mo = center_meld_band(cw);
-            // The side meld band is bottom-anchored at `hi` with
-            // `sm` rows: its top (`hi - sm + 1`) must not rise above
-            // row 4 (the wall's first row), and the wall's budget
-            // (rows `4 ..= hi - sm - 1`) is then non-negative.
-            if sm > hi.saturating_sub(3) {
+            // The side meld band is top-anchored at row 4 with `sm`
+            // rows (rows `4..=3 + sm`): the band plus the space row
+            // (row `4 + sm`) must fit in the content zone, i.e.
+            // `sm <= hi - 5` — the wall's budget
+            // (rows `5 + sm..=hi`) is then non-negative.
+            if sm > hi.saturating_sub(5) {
                 return None;
             }
             // The middle zone: the fixed band between the two meld
@@ -2023,15 +2028,14 @@ impl Repl {
                 (feed_n, cm - feed_n)
             };
             // The side wall's column capacity. The wall block is
-            // top-anchored at row 4 (below the opposite label row and
-            // the side seats' two label rows) and must clear the side
-            // meld band (top at `hi - sm + 1`) with one row of space
-            // below the wall, so it has rows `4 ..= hi - sm - 1`
-            // = `hi - sm - 4`. This must match the fit loop above
-            // exactly — the loop vetted `strip_cols` with this same
-            // budget, and a larger `per_col` here would render a wall
-            // block into the space (or the band).
-            let sw_avail = hi.saturating_sub(4 + sm);
+            // top-anchored at row `5 + sm`, below the side meld band
+            // (rows `4..=3 + sm`) and the space row (`4 + sm`), so it
+            // has rows `5 + sm..=hi` = `hi - sm - 5`. This must match
+            // the fit loop above exactly — the loop vetted
+            // `strip_cols` with this same budget, and a larger
+            // `per_col` here would render a wall block into the space
+            // (or the band).
+            let sw_avail = hi.saturating_sub(5 + sm);
             let per_col = sw_avail / side_rows_per;
             // The zone block degrades gracefully when the zone's top
             // part is too small: the last-discard tile drops out
@@ -2042,6 +2046,7 @@ impl Repl {
                 hi,
                 ro,
                 mo,
+                sm,
                 t,
                 feed_n,
                 strip_w,
@@ -2078,6 +2083,7 @@ impl Repl {
             hi,
             ro,
             mo,
+            sm,
             t,
             feed_n,
             strip_w,
@@ -2091,16 +2097,18 @@ impl Repl {
         // The bands' absolute rows (content zone rows 1..=hi): the
         // opposite seat's label pinned to row 1, its river and
         // melds below, yours to the bottom, the side strips' melds
-        // bottom-anchored in their own band (the wall keeps one row
-        // of space above it) — every anchor row is fixed for this
-        // window.
+        // top-anchored at row 4 (the wall below them keeps one row
+        // of space above itself) — every anchor row is fixed for
+        // this window.
         let top_river0 = 2usize;
         let top_meld0 = 2 + ro;
         let mid0 = 2 + ro + mo;
         let you_label0 = hi - ro - mo;
         let you_river0 = you_label0 + 1;
         let meld0 = hi - mo + 1;
-        let side_wall0 = 4usize;
+        // The side wall's first row: below the side meld band
+        // (rows `4..=3 + sm`) and the space row (`4 + sm`).
+        let side_wall0 = 5 + sm;
 
         // The side walls' overflow is bounded to one column per side:
         // beyond that, a long river in a deep game would eat the
@@ -2115,7 +2123,7 @@ impl Repl {
         let cs = 2 + strip_w;
         // A zero budget (`per_col == 0`) shows no wall tiles at all
         // (the river stays narrated in the feed) — a tile that does
-        // not fit its row budget would render into the space below
+        // not fit its row budget would render into the space above
         // the wall.
         let ov_cols_l = if per_col == 0 {
             0
@@ -2337,10 +2345,9 @@ impl Repl {
             ));
         }
         // The side strips: the labels in a fixed two-row block below
-        // the opposite label row, the vertical wall top-anchored
-        // below (one row of space between the wall's bottom and the
-        // meld band's top), the melds bottom-anchored in their own
-        // band at the content zone's bottom.
+        // the opposite label row, the melds top-anchored at row 4,
+        // and the vertical wall top-anchored below them (one row of
+        // space between the meld band's bottom and the wall's top).
         for (i, line) in label_l.iter().take(2).enumerate() {
             cells.push(Cell::new(2, 2 + i, line.clone()));
         }
@@ -2380,12 +2387,11 @@ impl Repl {
                 ));
             }
         }
-        // Bottom-anchored at `hi` (the block's last row): the wall's
-        // budget ends one row above the band's top, so the space
-        // stays clear of both.
-        let m0_l = hi.saturating_sub(m_l.len().saturating_sub(1));
+        // Top-anchored at row 4 (below the side seats' two label
+        // rows): the wall's first row (`5 + sm`) starts one row
+        // below the band's bottom, so the space stays clear of both.
         for (i, row) in m_l.iter().enumerate() {
-            cells.push(Cell::new(2, m0_l + i, row.clone()));
+            cells.push(Cell::new(2, 4 + i, row.clone()));
         }
         for (i, line) in label_r.iter().take(2).enumerate() {
             cells.push(cell_right(2 + i, line, w));
@@ -2419,9 +2425,8 @@ impl Repl {
                 ));
             }
         }
-        let m0_r = hi.saturating_sub(m_r.len().saturating_sub(1));
         for (i, row) in m_r.iter().enumerate() {
-            cells.push(cell_right(m0_r + i, row, w));
+            cells.push(cell_right(4 + i, row, w));
         }
         // The table's box always spans the full terminal height: the
         // vertical borders run through every row below the header
@@ -4488,16 +4493,16 @@ mod layout_tests {
         );
     }
 
-    /// The side wall keeps at least one row of space above the side
-    /// meld band: the wall's budget ends at `hi - sm - 1` and the
-    /// band's top is `hi - sm + 1`, so row `hi - sm` is always clear
-    /// (a long wall no longer grows into the melds' rows). Pinned
-    /// from the cells alone: in the left strip, column 2 carries the
-    /// wall's first column (a contiguous run from row 4) and the
-    /// meld band's left-aligned tile rows — the first meld row after
-    /// the wall's run must sit at least two rows below its end.
+    /// The side wall starts one row of space below the side meld
+    /// band: the band is top-anchored at row 4 (rows `4..=3 + sm`),
+    /// row `4 + sm` is always clear, and the wall's top-anchored
+    /// block starts at row `5 + sm`. Pinned from the cells: in the
+    /// left strip, column 2 carries the band's first tile row (row
+    /// 5), the space row (clear), and the wall's first row.
+    /// (The card tier's floor keeps every box group on one row, so
+    /// the band's height is exactly `4 × the meld count`.)
     #[test]
-    fn side_wall_keeps_space_above_the_side_melds() {
+    fn side_wall_starts_one_row_below_the_side_melds() {
         let mut repl = test_repl(Seat::East, 120, 40, Scheme::Box);
         let mut wall = TileId::all();
         let mut found = false;
@@ -4513,39 +4518,42 @@ mod layout_tests {
                 // discard (the wall is non-empty) and a meld (the
                 // band is non-empty)?
                 let has_discard = !obs.rivers[Seat::South.index()].is_empty();
-                let has_meld = obs.melds.iter().any(|m| m.by == Seat::South);
-                if has_discard && has_meld {
+                let left_melds = obs.melds.iter().filter(|m| m.by == Seat::South).count();
+                let right_melds = obs.melds.iter().filter(|m| m.by == Seat::North).count();
+                if has_discard && left_melds > 0 {
                     if let Ok((cells, _)) = repl.card_table(&engine, 2, false) {
                         let col2: BTreeSet<usize> =
                             cells.iter().filter(|c| c.col == 2).map(|c| c.row).collect();
-                        // The wall's run: the contiguous rows from
-                        // row 4 (the wall's first row; the label
-                        // rows are 2-3).
-                        let mut w = 3usize;
-                        while col2.contains(&(w + 1)) {
-                            w += 1;
-                        }
-                        if w >= 4 {
-                            // The wall is present on screen: the
-                            // next column-2 row is the meld band's
-                            // first tile row, and the guaranteed
-                            // space row separates the two.
-                            let next = col2
-                                .iter()
-                                .copied()
-                                .find(|r| *r > w)
-                                .expect("the meld's tile rows are present");
+                        // The card tier renders bordered tiles (the
+                        // compact tier's chips carry no `┌` at all).
+                        let card_tier = cells.iter().any(|c| strip_ansi(&c.text).contains('┌'));
+                        if card_tier {
+                            // The band's height: four rows per meld
+                            // (word row + one tile row of three),
+                            // the worse side seat's count.
+                            let sm = 4 * left_melds.max(right_melds);
                             assert!(
-                                next - w >= 2,
-                                "the wall's last row {w} is within one row of the meld's first row {next} — the space is missing"
+                                col2.contains(&5),
+                                "the meld band's first tile row (row 5) is missing at column 2"
                             );
-                            found = true;
-                            break;
+                            assert!(
+                                !col2.contains(&(4 + sm)),
+                                "the space row (row {}) is not clear of the wall",
+                                4 + sm
+                            );
+                            if col2.contains(&(5 + sm)) {
+                                // The wall is present on screen,
+                                // starting one row below the space.
+                                found = true;
+                                break;
+                            }
+                            // The wall's budget showed no tiles this
+                            // frame: keep stepping for one where it
+                            // does.
                         }
-                        // The wall's budget showed no tiles this
-                        // frame: keep stepping for a frame where it
-                        // does.
                     }
+                    // The compact tier served this frame: keep
+                    // stepping for a card-tier one.
                 }
                 if matches!(engine.state().phase, Phase::Terminal(_)) {
                     if let Phase::Terminal(outcome) = &engine.state().phase {
