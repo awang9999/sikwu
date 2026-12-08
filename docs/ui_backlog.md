@@ -74,8 +74,14 @@ is complete; the rest stay pending.
    chunk into the single-line buffer (every whitespace run — pasted text
    often carries newlines — becomes one space; a paste never leads with a
    space). Pinned by `paste_into_folds_whitespace`.
-9. `pending` — **Numbered selection in claims.** `1`/`2`/`3` for the n-th
-   selector item (today: arrow or type the full chow run).
+9. `done` — **Numbered selection in claims.** `1`/`2`/`3` picks the n-th
+   selector item and plays it (⏎ plays the selection, so the digit is the
+   whole interaction). A digit past the last entry falls back to a typed
+   character, and a digit typed into a non-empty buffer stays in the buffer
+   (digits are never command tokens — the parser takes letter verbs and tile
+   codes) — so the shortcut only fires on a bare digit at an empty buffer,
+   which in a claims window is exactly the claim pick. Documented in the
+   help screen.
 10. `done` — **Dealer marker inconsistent** (the card table marked only your
     seat; the result frame marked every seat). The marker now rides
     `seat_label` itself, so all four card-table labels and the result frame

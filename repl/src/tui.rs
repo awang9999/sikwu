@@ -2921,6 +2921,27 @@ impl Repl {
                     sel.move_left();
                     error = None;
                 }
+                Key::Char('1') | Key::Char('2') | Key::Char('3') => {
+                    // A claim option by position (backlog #9): in a
+                    // claims window the selector is short and
+                    // numbered, so a digit picks the n-th entry
+                    // (⏎ plays it). A digit typed into the buffer is
+                    // never a command token — the parser takes
+                    // letter verbs and tile codes — so a bare digit
+                    // here always means the selector. A digit past
+                    // the last entry stays a typed character.
+                    let ch = match key {
+                        Key::Char('1') => '1',
+                        Key::Char('2') => '2',
+                        _ => '3',
+                    };
+                    let n = ch as usize - '1' as usize;
+                    if n < sel.items.len() && buffer.is_empty() {
+                        sel.selected = n;
+                        return Some(sel.items[sel.selected].cmd);
+                    }
+                    buffer.push(ch);
+                }
                 Key::Right => {
                     sel.move_right();
                     error = None;
@@ -3385,6 +3406,7 @@ impl Repl {
         r += 1;
         for plain in [
             "← / →      move the underbracket",
+            "1 / 2 / 3  pick the n-th option (claims window)",
             "⏎          play the selected move · submit a typed command",
             "esc        clear the typed text (quit when the text is empty)",
             "f          the event log (any key closes it)",
@@ -3441,6 +3463,7 @@ impl Repl {
         for plain in [
             "reveals every hand; b toggles the final card table (the river, the winning discard)",
             "⏎ (or y) the next hand · q / n / esc end the match",
+            "1/2/3 pick the n-th claim option in a claims window",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
                 content.push((1, r, line));
