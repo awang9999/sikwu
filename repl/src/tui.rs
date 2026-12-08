@@ -116,10 +116,13 @@
 //! (F1) and is applied through `apply`; the TUI adds no engine data
 //! and no wire changes.
 //!
-//! `q`/Esc (with the typed text empty) leaves the table; at a
-//! terminal frame ⏎ (or `y`) starts the next hand and `q`/`n`/Esc
-//! ends the match. The terminal is restored on every exit path, even
-//! a panic (see [`TermGuard`]).
+//! `q`/Esc (with the typed text empty) leaves the table; Ctrl-C is
+//! the abort signal — in the input it clears the typed text (and,
+//! with it empty, leaves, like Esc), and in every other frame it
+//! leaves (the log overlay just closes). At a terminal frame ⏎ (or
+//! `y`) starts the next hand and `q`/`n`/Esc/Ctrl-C ends the match.
+//! The terminal is restored on every exit path, even a panic (see
+//! [`TermGuard`]).
 //!
 //! When a hand ends, the TUI shows a hand-result frame: every
 //! seat's concealed hand revealed as bordered board tiles (like the
@@ -244,6 +247,11 @@ enum Key {
     WallPulse,
     /// The window was resized — the caller simply redraws.
     Resize,
+    /// Ctrl-C — the abort signal (raw mode delivers it as the control
+    /// character `\u{3}`): it clears the typed command — and, with the
+    /// buffer empty, leaves the table, like Esc — and leaves every
+    /// other frame (the log overlay just closes).
+    CtrlC,
     Char(char),
 }
 
@@ -270,6 +278,18 @@ fn to_key(k: &KeyEvent) -> Option<Key> {
         // The wall-short pulse (backlog #15): uppercase `P` only —
         // lowercase `p` is typed into the buffer (it starts `pass`).
         KeyCode::Char('P') => Some(Key::WallPulse),
+        // Control characters never reach the command buffer: Ctrl-C
+        // is the abort signal (raw mode delivers it as the character
+        // `\u{3}` — pushing it would type an invisible cell that only
+        // fails at submit time), every other C0 control (Ctrl-D,
+        // Ctrl-L, …) is dropped.
+        KeyCode::Char(c) if c < ' ' => {
+            if c == '\u{3}' {
+                Some(Key::CtrlC)
+            } else {
+                None
+            }
+        }
         KeyCode::Char(c) => Some(Key::Char(c)),
         _ => None,
     }
@@ -742,7 +762,7 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
         if row_w > w.saturating_sub(2) {
             repl.draw_notice();
             match repl.wait_key(None) {
-                Some(Key::Q) | Some(Key::Esc) => return None,
+                Some(Key::Q) | Some(Key::Esc) | Some(Key::CtrlC) => return None,
                 _ => {}
             }
             continue;
@@ -808,7 +828,7 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
             }
             Key::Right => selected = (selected + 1) % items.len(),
             Key::Enter => return Some(selected),
-            Key::Q | Key::Esc => return None,
+            Key::Q | Key::Esc | Key::CtrlC => return None,
             _ => {}
         }
     }
@@ -2339,7 +2359,7 @@ impl Repl {
                 beat_left
             };
             match self.wait_key_timed(wait, None) {
-                Waited::Key(Key::Q) | Waited::End => {
+                Waited::Key(Key::Q) | Waited::Key(Key::CtrlC) | Waited::End => {
                     self.quit = true;
                     return;
                 }
@@ -2976,14 +2996,20 @@ impl Repl {
                 _ => unreachable!("a timed wait resolves to a key or an end here"),
             };
             // A pending declaration consumes the key: ⏎/y declares,
-            // any other key cancels and falls through to the normal
-            // handling below (an arrow moves the selection, esc clears
-            // the text, …).
+            // any other key cancels and goes back to the selection.
+            // Esc, q, and Ctrl-C do NOT fall through to the normal
+            // handling — with the buffer empty they would quit the
+            // game, but the confirm note promises "esc to go back".
+            // Other keys keep their normal effect (an arrow moves the
+            // selection, a typed character lands in the buffer, …).
             if let Some(cmd) = confirm {
                 if matches!(key, Key::Enter | Key::Char('y') | Key::Char('Y')) {
                     return Some(cmd);
                 }
                 confirm = None;
+                if matches!(key, Key::Esc | Key::Q | Key::CtrlC) {
+                    continue;
+                }
             }
             match key {
                 Key::Left => {
@@ -3041,6 +3067,14 @@ impl Repl {
                     buffer.pop();
                 }
                 Key::Esc => {
+                    if buffer.is_empty() {
+                        return None;
+                    }
+                    buffer.clear();
+                }
+                Key::CtrlC => {
+                    // The abort signal: exactly Esc's contract —
+                    // clear the typed text, quit when it is empty.
                     if buffer.is_empty() {
                         return None;
                     }
@@ -3259,7 +3293,7 @@ impl Repl {
             match self.wait_key(None) {
                 Some(Key::Enter) | Some(Key::Char('y')) | Some(Key::Char('Y')) => return,
                 Some(Key::Log) => self.show_log(),
-                Some(Key::Q) | Some(Key::Char('n')) | Some(Key::Esc) | None => {
+                Some(Key::Q) | Some(Key::Char('n')) | Some(Key::Esc) | Some(Key::CtrlC) | None => {
                     self.quit = true;
                     return;
                 }
@@ -3432,7 +3466,7 @@ impl Repl {
             if w < MIN_W || block_h > inner {
                 self.draw_notice();
                 match self.wait_key(None) {
-                    Some(Key::Q) | Some(Key::Esc) | None => return false,
+                    Some(Key::Q) | Some(Key::Esc) | Some(Key::CtrlC) | None => return false,
                     Some(_) => {}
                 }
                 continue;
@@ -3458,7 +3492,7 @@ impl Repl {
             self.draw(&cells);
             match self.wait_key(None) {
                 Some(Key::Enter) | Some(Key::Char('y')) | Some(Key::Char('Y')) => return true,
-                Some(Key::Q) | Some(Key::Esc) | None => return false,
+                Some(Key::Q) | Some(Key::Esc) | Some(Key::CtrlC) | None => return false,
                 Some(_) => {}
             }
         }
@@ -3483,7 +3517,7 @@ impl Repl {
             "← / →      move the underbracket",
             "1 / 2 / 3  pick the n-th option (claims window)",
             "⏎          play the selected move · submit a typed command",
-            "esc        clear the typed text (quit when the text is empty)",
+            "esc / ^c   clear the typed text (quit when the text is empty)",
             "f          the event log (any key closes it)",
             "T          switch the tile style (box ↔ english)",
             "h          this help · q leave the table",
@@ -3715,6 +3749,22 @@ mod layout_tests {
         let mut empty = String::new();
         paste_into(&mut empty, " \n ");
         assert!(empty.is_empty());
+    }
+
+    /// Ctrl-C is the abort key, not a typed character: raw mode
+    /// delivers it as the control character `\u{3}`, and it must map
+    /// to `Key::CtrlC` — pushing it into the command buffer would type
+    /// an invisible cell that only fails at submit time. Every other
+    /// C0 control (Ctrl-D, Ctrl-L, …) is dropped, too.
+    #[test]
+    fn ctrl_c_maps_to_the_abort_key_and_controls_are_dropped() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let ctrl_c = KeyEvent::new(KeyCode::Char('\u{3}'), KeyModifiers::CONTROL);
+        assert_eq!(to_key(&ctrl_c), Some(Key::CtrlC));
+        for c in ['\u{1}', '\u{4}', '\u{8}', '\u{1b}'] {
+            let ev = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+            assert_eq!(to_key(&ev), None, "control char {c:?} is dropped");
+        }
     }
 
     /// A test-only Repl: a fixed-seed wall, a human at `human`, a
