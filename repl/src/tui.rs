@@ -1830,9 +1830,30 @@ impl Repl {
             }
         };
         // The side strips are narrow: their melds are always compact
-        // text, and only when the strip can hold the widest group
-        // line at all (otherwise they would spill into the center).
-        let side_meld_visible = |strip_w: usize| strip_w >= group_widths[0];
+        // text (a board-tile group has no room there), joined with
+        // two spaces and wrapped to the strip's width — the same
+        // language as the center's compact meld band, and the same
+        // wrap (so a word wider than the strip is hard-split, never
+        // spilling into the center). The wrap line count of the worse
+        // side seat is part of the meld band's height, so the wall's
+        // budget clears the side melds exactly as it clears the
+        // center's.
+        let side_lines = |width: usize| -> usize {
+            let mut max = 0usize;
+            for seat in [left, right] {
+                let melds = melds_of(seat);
+                if melds.is_empty() {
+                    continue;
+                }
+                let text = melds
+                    .iter()
+                    .map(|m| tiles::meld_str(m, scheme))
+                    .collect::<Vec<_>>()
+                    .join("  ");
+                max = max.max(tiles::wrap_cells(&text, width.max(4), 0).len());
+            }
+            max
+        };
 
         // The seat holding the turn (an in-turn phase only — in a
         // claims window every seat is being asked, so no single
@@ -1878,11 +1899,7 @@ impl Repl {
                     strip_cols += 1;
                     continue;
                 }
-                let mo = center_meld_band(cw).max(if side_meld_visible(strip_w) {
-                    meld_lines(strip_w)
-                } else {
-                    0
-                });
+                let mo = center_meld_band(cw).max(side_lines(strip_w));
                 // The side wall's top-anchored column block starts at
                 // row 4 (below the opposite label row and its two
                 // label rows) and must clear your meld band.
@@ -1900,11 +1917,7 @@ impl Repl {
             let strip_w = strip_cols * wall_stride - 1;
             let cw = w.saturating_sub(4 + 2 * strip_w);
             let ro = river_band(cw);
-            let mo = center_meld_band(cw).max(if side_meld_visible(strip_w) {
-                meld_lines(strip_w)
-            } else {
-                0
-            });
+            let mo = center_meld_band(cw).max(side_lines(strip_w));
             // The middle zone: the fixed band between the two meld
             // bands and your label row (top: 1 + ro + mo rows — the
             // opposite label row plus the river and meld bands;
@@ -2106,16 +2119,10 @@ impl Repl {
                 self.meld_text_rows(&melds_of(you), scheme, cw),
             )
         };
-        let m_l = if side_meld_visible(strip_w) {
-            self.meld_text_rows(&melds_of(left), scheme, strip_w)
-        } else {
-            Vec::new()
-        };
-        let m_r = if side_meld_visible(strip_w) {
-            self.meld_text_rows(&melds_of(right), scheme, strip_w)
-        } else {
-            Vec::new()
-        };
+        // The side seats' melds (always on, wrapped to the strip —
+        // empty for a side seat with no exposed meld).
+        let m_l = self.meld_text_rows(&melds_of(left), scheme, strip_w);
+        let m_r = self.meld_text_rows(&melds_of(right), scheme, strip_w);
         let label_l = tiles::wrap_cells(&label_of(left), strip_w, 0);
         let label_r = tiles::wrap_cells(&label_of(right), strip_w, 0);
 
@@ -4270,6 +4277,103 @@ mod layout_tests {
                 _ => unreachable!("the engine's phase has exactly four forms"),
             }
         }
+    }
+
+    /// The side seats' exposed melds render in their strips: always
+    /// on, as compact text wrapped to the strip's width. (The old
+    /// guard hid them whenever the strip was too narrow for a whole
+    /// group line — which, at the strip's natural width, was always:
+    /// the side strips showed walls and labels, but never melds.)
+    #[test]
+    fn side_melds_render_in_the_strips() {
+        let mut repl = test_repl(Seat::East, 120, 40, Scheme::Box);
+        let w = repl.term_w;
+        let mut wall = TileId::all();
+        let mut found = false;
+        for _hand in 0..12 {
+            repl.rng.shuffle(&mut wall);
+            repl.last_wall = wall;
+            let setup = repl.match_.next_setup(wall);
+            let (mut engine, _deal) = Engine::begin_hand(setup)
+                .unwrap_or_else(|e| panic!("the test's setup must be valid: {e}"));
+            loop {
+                // A side seat (for the East viewer: left is South,
+                // right is North) with an exposed meld?
+                let side = engine
+                    .observe(Seat::East)
+                    .melds
+                    .iter()
+                    .find(|m| matches!(m.by, Seat::South | Seat::North))
+                    .cloned();
+                if let Some(meld) = side {
+                    if let Ok((cells, _)) = repl.card_table(&engine, 2, false) {
+                        let plain = strip_ansi(&tiles::meld_str(&meld, Scheme::Box));
+                        let words: Vec<&str> =
+                            plain.split(' ').filter(|tok| !tok.is_empty()).collect();
+                        // The side strips' columns: the left strip
+                        // starts at col 1 behind the border, the
+                        // right ends at col w-2 — every cell whose
+                        // column sits in either strip.
+                        let strip_text: String = cells
+                            .iter()
+                            .filter(|c| c.col < 21 || c.col >= w - 21)
+                            .map(|c| strip_ansi(&c.text))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        for word in &words {
+                            assert!(
+                                strip_text.contains(word),
+                                "the side meld's {word:?} token is missing from the strips:\n{strip_text}"
+                            );
+                        }
+                        found = true;
+                        break;
+                    }
+                    // The table did not fit this state: keep stepping
+                    // (the next frame may fit — the golden sweep
+                    // covers the not-fit frames).
+                }
+                match &engine.state().phase {
+                    Phase::Terminal(outcome) => {
+                        repl.match_.record(outcome);
+                        break; // no side meld this hand: the next one
+                    }
+                    Phase::InTurn { seat, .. } => {
+                        let commands = engine.legal_commands(*seat);
+                        let cmd = repl.rng.pick(&commands);
+                        let events = engine.apply(cmd).expect("legal_commands is never rejected");
+                        if let Some(last) = events.iter().find_map(|e| match &e.kind {
+                            EventKind::Discard { by, tile } => Some((*by, *tile)),
+                            _ => None,
+                        }) {
+                            repl.last_discard = Some(last);
+                        }
+                    }
+                    Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
+                        for index in 0..4 {
+                            let seat = Seat::from_index(index).expect("a seat index is in 0..4");
+                            if matches!(engine.state().phase, Phase::Terminal(_)) {
+                                break;
+                            }
+                            let commands = engine.legal_commands(seat);
+                            if commands.is_empty() {
+                                continue;
+                            }
+                            let cmd = repl.rng.pick(&commands);
+                            engine.apply(cmd).expect("legal_commands is never rejected");
+                        }
+                    }
+                    _ => unreachable!("the engine's phase has exactly four forms"),
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        assert!(
+            found,
+            "no side meld appeared in 12 hands — the test's seed needs a different one"
+        );
     }
 
     /// The golden sweep: every seat × a grid of terminal sizes × a few

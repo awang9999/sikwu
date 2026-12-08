@@ -223,6 +223,23 @@ fully in, the following is still open. Same verification bar.
    the moment a claim opens.
 5. `pending` — **A side seat with four exposed melds on a very tight
    window spills its fourth meld line onto the note row.**
+16. `done` — **The side seats' melds were invisible.** The left/right
+   strips showed their labels and river walls, but an exposed meld
+   only rendered when the strip was wide enough to hold the widest
+   group line whole (19 cells in the box scheme, 35 in English) —
+   and the strip's natural width is 1–2 columns, so the condition
+   never held and the left/right seats' pungs, kongs and chows
+   simply vanished from the table. They now render always, as
+   compact text (the bracketed meld strings joined with two spaces
+   and wrapped to the strip's width — the same language and wrap as
+   the center's compact meld band, so a word wider than the strip is
+   hard-split rather than spilling into the center), and the meld
+   band's height accounts for the actual wrap line count of the
+   worse side seat, so the side walls' budget clears the melds the
+   way it clears the center's band. Pinned by
+   `side_melds_render_in_the_strips`; the golden layout sweep
+   re-asserts the in-window/no-overlap invariants with side melds
+   on.
 
 ### Followability
 
