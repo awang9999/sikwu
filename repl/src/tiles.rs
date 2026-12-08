@@ -510,6 +510,23 @@ pub fn tile_back(scheme: Scheme) -> Vec<String> {
     }
 }
 
+/// The meld's dim word and the board kinds of its tiles (a chow's
+/// three tiles, a pung's three, a kong's four — a concealed kong
+/// the viewer cannot see is a run of `None`, the `??` tiles, FR-K4).
+fn meld_word_kinds(meld: &sikwu::observation::MeldView) -> (String, Vec<Option<TileKind>>) {
+    match &meld.kind {
+        sikwu::meld::MeldKind::Chow(chow) => {
+            let [a, b, c] = chow.tiles();
+            ("chow".to_string(), vec![Some(a), Some(b), Some(c)])
+        }
+        sikwu::meld::MeldKind::Pung => ("pung".to_string(), vec![meld.tile; 3]),
+        sikwu::meld::MeldKind::Kong { concealed } => {
+            let word = if *concealed { "ckong" } else { "kong" };
+            (word.to_string(), vec![meld.tile; 4])
+        }
+    }
+}
+
 /// One exposed meld as board tiles: the dim meld word plus the
 /// tiles' display rows and the group's width in cells (the tiles
 /// space-joined). A concealed kong the viewer cannot see renders
@@ -518,17 +535,7 @@ pub fn meld_group(
     meld: &sikwu::observation::MeldView,
     scheme: Scheme,
 ) -> (String, Vec<String>, usize) {
-    let (word, kinds) = match &meld.kind {
-        sikwu::meld::MeldKind::Chow(chow) => {
-            let [a, b, c] = chow.tiles();
-            ("chow", vec![Some(a), Some(b), Some(c)])
-        }
-        sikwu::meld::MeldKind::Pung => ("pung", vec![meld.tile, meld.tile, meld.tile]),
-        sikwu::meld::MeldKind::Kong { concealed } => {
-            let word = if *concealed { "ckong" } else { "kong" };
-            (word, vec![meld.tile; 4])
-        }
-    };
+    let (word, kinds) = meld_word_kinds(meld);
     let rows_per = board_tile_rows(scheme);
     let tiles: Vec<Vec<String>> = kinds.iter().map(|k| board_tile(*k, scheme)).collect();
     let width = tiles.iter().map(|t| cells(&t[0])).sum::<usize>() + (kinds.len() - 1);
@@ -544,6 +551,57 @@ pub fn meld_group(
         rows.push(line);
     }
     (word.to_string(), rows, width)
+}
+
+/// A side seat's exposed melds as bordered board tiles, laid out
+/// vertically down the strip: each meld group occupies its own row
+/// band — the dim meld word (centered on the strip's width) above
+/// the group's board tiles, which are greedily wrapped to `wrap`
+/// cells (a group wider than the strip wraps its tiles onto extra
+/// tile rows, never spilling into the center). Each group yields
+/// `1 + lines × board_tile_rows` display rows (the word row plus its
+/// wrapped tile rows); the four-meld limit is the game's own (a hand
+/// is four melds and a pair), so the band holds every exposed meld.
+/// An empty meld list yields no rows.
+pub fn side_meld_tile_rows(
+    melds: &[sikwu::observation::MeldView],
+    scheme: Scheme,
+    wrap: usize,
+) -> Vec<String> {
+    if melds.is_empty() {
+        return Vec::new();
+    }
+    let rows_per = board_tile_rows(scheme);
+    let wrap = wrap.max(2);
+    let mut out = Vec::new();
+    for m in melds.iter() {
+        let (word, kinds) = meld_word_kinds(m);
+        // A group's tiles share one kind, so one width covers the
+        // group (a chow's ranks differ, but the labels are
+        // same-length — suited tiles of one suit are one width).
+        let tile_w = board_tile_width(kinds[0], scheme);
+        // A line of `k` tiles takes `k × tile_w + (k - 1)` cells.
+        let per_line = ((wrap + 1) / (tile_w + 1)).max(1);
+        let tiles: Vec<Vec<String>> = kinds.iter().map(|k| board_tile(*k, scheme)).collect();
+        // The word row: the dim word centered on the strip.
+        let wc = cells(&word);
+        let pad = wrap.saturating_sub(wc) / 2;
+        let mut rows = vec![format!("{}{}", " ".repeat(pad), word.dim().to_string())];
+        for line in tiles.chunks(per_line) {
+            for r in 0..rows_per {
+                let mut row = String::new();
+                for (i, t) in line.iter().enumerate() {
+                    if i > 0 {
+                        row.push(' ');
+                    }
+                    row.push_str(&t[r]);
+                }
+                rows.push(row);
+            }
+        }
+        out.extend(rows);
+    }
+    out
 }
 
 /// A seat's exposed melds as board tiles: the meld groups are joined
@@ -1016,6 +1074,83 @@ mod tests {
             source: None,
         };
         assert!(meld_str(&ck, Scheme::Box).contains("??"), "hidden tile");
+    }
+
+    /// The side strips' meld band: one group per row band (the dim
+    /// word over the group's bordered tiles), a group wider than the
+    /// strip wraps its tiles onto extra tile rows, and the row count
+    /// is exactly `1 + lines × board_tile_rows` per group.
+    #[test]
+    fn side_meld_tile_rows_stack_groups_and_wrap() {
+        use sikwu::meld::{Chow, MeldKind};
+        use sikwu::observation::MeldView;
+        use sikwu::tile::TileKind::Suited;
+        let pung = MeldView {
+            by: sikwu::hand::Seat::South,
+            kind: MeldKind::Pung,
+            tile: Some(Suited(Suit::Dots, 2)),
+            source: Some(sikwu::hand::Seat::East),
+        };
+        let chow = MeldView {
+            by: sikwu::hand::Seat::South,
+            kind: MeldKind::Chow(
+                Chow::try_new([
+                    Suited(Suit::Characters, 1),
+                    Suited(Suit::Characters, 2),
+                    Suited(Suit::Characters, 3),
+                ])
+                .unwrap(),
+            ),
+            tile: Some(Suited(Suit::Characters, 2)),
+            source: Some(sikwu::hand::Seat::West),
+        };
+        let kong = MeldView {
+            by: sikwu::hand::Seat::North,
+            kind: MeldKind::Kong { concealed: false },
+            tile: Some(Suited(Suit::Bamboo, 4)),
+            source: Some(sikwu::hand::Seat::East),
+        };
+        // Box scheme, a strip wide enough for a chow (14 cells):
+        // each group is one word row plus one tile row of three (a
+        // kong's four tiles fit too at 19 cells — the test's wrap).
+        let rows = side_meld_tile_rows(&[chow, pung], Scheme::Box, 19);
+        assert_eq!(rows.len(), 8, "two box groups = 2 × (1 + 3) rows: {rows:?}");
+        for r in &rows {
+            assert!(cells(r) <= 19, "row {r:?} spills the strip");
+        }
+        // The word rows are the dim words, centered.
+        assert!(rows[0].contains("chow"), "word row: {rows:?}");
+        assert!(rows[4].contains("pung"), "word row: {rows:?}");
+        // The tile rows are bordered tiles.
+        assert!(
+            rows[1].contains('┌') && rows[3].contains('└'),
+            "tiles: {rows:?}"
+        );
+        // A 14-cell strip (three wall columns) wraps a kong onto two
+        // tile lines (3 + 1) — the group still stays in the strip.
+        let rows = side_meld_tile_rows(&[kong], Scheme::Box, 14);
+        assert_eq!(rows.len(), 1 + 2 * 3, "wrapped kong: {rows:?}");
+        for r in &rows {
+            assert!(cells(r) <= 14, "row {r:?} spills the strip");
+        }
+        // English: one row per tile in a one-column strip (15 cells),
+        // so a chow is a word row plus three tile rows.
+        let rows = side_meld_tile_rows(&[chow], Scheme::English, 15);
+        assert_eq!(rows.len(), 1 + 3, "english chow: {rows:?}");
+        for r in &rows {
+            assert!(cells(r) <= 15, "row {r:?} spills the strip");
+        }
+        // A concealed kong renders `??` tiles (FR-K4).
+        let ckong = MeldView {
+            by: sikwu::hand::Seat::North,
+            kind: MeldKind::Kong { concealed: true },
+            tile: None,
+            source: None,
+        };
+        let rows = side_meld_tile_rows(&[ckong], Scheme::Box, 19);
+        assert!(rows.iter().any(|r| r.contains("??")), "ckong: {rows:?}");
+        // An empty meld list yields no rows.
+        assert!(side_meld_tile_rows(&[], Scheme::Box, 14).is_empty());
     }
 
     #[test]

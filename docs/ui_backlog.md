@@ -221,8 +221,12 @@ fully in, the following is still open. Same verification bar.
    area's height changes between phases** (a claims frame is a row
    taller than a discard frame) — the "fixed bands" promise breaks at
    the moment a claim opens.
-5. `pending` — **A side seat with four exposed melds on a very tight
-   window spills its fourth meld line onto the note row.**
+5. `done` — **A side seat with four exposed melds on a very tight
+   window spilled its fourth meld line onto the note row.** Closed
+   by #17: the side melds live in their own bottom-anchored band in
+   the strips (not the shared note-row-adjacent band), and a pass
+   whose band would not fit degrades to the compact tier or the
+   resize notice instead of spilling.
 16. `done` — **The side seats' melds were invisible.** The left/right
    strips showed their labels and river walls, but an exposed meld
    only rendered when the strip was wide enough to hold the widest
@@ -239,7 +243,30 @@ fully in, the following is still open. Same verification bar.
    way it clears the center's band. Pinned by
    `side_melds_render_in_the_strips`; the golden layout sweep
    re-asserts the in-window/no-overlap invariants with side melds
-   on.
+   on. (Superseded in the card tier by #17 — the text form remains
+   the compact tier's rendering.)
+17. `done` — **The side melds were cramped text under the river.**
+   #16's compact text shared the bottom band with your melds, and
+   a long wall grew right up against it. The side strips are
+   restructured: the wall keeps at least one row of space below it,
+   and the melds sit in their own bottom-anchored band at the
+   content zone's bottom — in the card tier each meld is a row band
+   of bordered board tiles (the dim meld word over the group's
+   tiles, wrapped to the strip's width when a group outgrows it; up
+   to the game's four-meld limit), the compact tier keeps the
+   compact text. The band's height is the worse side seat's actual
+   row count (`sm`, independent of the center's `mo`), the wall's
+   budget is rows `4 ..= hi - sm - 1`, and a pass whose band would
+   rise above the wall's first row degrades instead of spilling.
+   A zero budget (`per_col == 0`, the space too small for one tile)
+   shows no wall tiles at all — the overflow column included — so a
+   tile can never render into the space or the band. Pinned by the
+   updated `side_melds_render_in_the_strips` (word + tile codes +
+   borders in the strips), the new
+   `side_wall_keeps_space_above_the_side_melds` (the guaranteed
+   space row, from the cells alone), and
+   `side_meld_tile_rows_stack_groups_and_wrap`; the golden layout
+   sweep re-asserts the in-window/no-overlap invariants.
 
 ### Followability
 

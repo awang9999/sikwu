@@ -15,13 +15,18 @@
 //! middle zone's block degrades away on a tight window. The two side
 //! seats' rivers
 //! grow vertically: columns of tiles, filled down and then toward
-//! the middle. Every seat — including yours — shows its score, river,
-//! and exposed melds, so the table reads like a physical mahjong
-//! table.
+//! the middle — with at least one row of space below the wall, and
+//! their exposed melds beneath that, bottom-anchored in the strip:
+//! in the card tier each meld is a row band of bordered board tiles
+//! (the meld's word over its tiles, up to the game's four-meld
+//! limit), in the compact tier the compact text. Every seat —
+//! including yours — shows its score, river, and exposed melds, so
+//! the table reads like a physical mahjong table.
 //!
 //! The table has two tiers, chosen per frame:
 //! - the *card tier* — every river as full board tiles and every
-//!   meld as tile groups; the richest board, served while it fits;
+//!   meld as tile groups (the side seats' as one group per row band
+//!   down their strip); the richest board, served while it fits;
 //! - the *compact tier* — the top and bottom rivers as one line of
 //!   suit-colored compact codes, the side rivers as vertical walls
 //!   of 2-row bordered chips (`╭4p╮`/`╰──╯`), the melds as compact
@@ -48,9 +53,11 @@
 //! the geometry is *banded*: every seat's content lives in a fixed
 //! band of the content zone — the opposite seat's river and melds
 //! pinned to the top, your label, river and melds pinned to the
-//! bottom, the side strips' walls and melds sharing those same
-//! bands, and the middle zone (wall back, last-discard tile, feed)
-//! between them at a fixed position. Adding tiles to a river or a
+//! bottom, the side strips' walls top-anchored below their labels
+//! (one row of space below the wall) and their melds bottom-anchored
+//! in the strips' own band, and the middle zone (wall back,
+//! last-discard tile, feed) between them at a fixed position. Adding
+//! tiles to a river or a
 //! meld grows its band's content in place and never moves an anchor
 //! row; the wall block stays centered in the middle zone. The top
 //! border carries only the hand header — every seat's state lives
@@ -67,11 +74,13 @@
 //! last discard's full tile drops to the one-line form first, then
 //! the line drops out (the discard stays narrated in the feed), then
 //! the wall back itself (the count drops with it).
-//! Two known limits: the bottom band moves one row when the
-//! action area's height changes between phases (a claims frame is a
-//! row taller than a discard frame), and a side seat holding four
-//! exposed melds on a very tight window can spill its fourth meld
-//! line onto the note row.
+//! One known limit: the bottom band moves one row when the action
+//! area's height changes between phases (a claims frame is a row
+//! taller than a discard frame). (The side seats' melds used to spill
+//! onto the note row on a very tight window when a side seat held
+//! four exposed melds; they now have their own bottom-anchored band
+//! in the strips, and a pass whose band would not fit degrades to
+//! the compact tier or the resize notice instead.)
 //!
 //! ```text
 //! ┌──────────hand 1 · round East (1/4) · dealer East─────────────────┐
@@ -1048,7 +1057,7 @@ struct BandGeo {
     strip_cols: usize,
     /// The top and bottom river bands' height (rows).
     ro: usize,
-    /// The top and bottom meld bands' height (rows).
+    /// The top and bottom (center) meld bands' height (rows).
     mo: usize,
     /// The middle zone's top part — the wall block's budget (rows).
     t: usize,
@@ -1417,10 +1426,12 @@ impl Repl {
         label
     }
 
-    /// The side seat's melds as board tiles when the widest meld
-    /// group fits the strip width, otherwise the compact bracketed
-    /// text wrapped to the strip width (the tiles would spill into
-    /// the middle, where the opposite seat and your seat live).
+    /// A center-seat's melds (the opposite seat's and yours) as
+    /// board tiles when the widest meld group fits the center width,
+    /// otherwise the compact bracketed text wrapped to it (the tiles
+    /// would spill into the side strips). The side seats' melds have
+    /// their own rendering — [`tiles::side_meld_tile_rows`], one
+    /// group per row band down the strip.
     fn meld_rows(&self, melds: &[MeldView], scheme: Scheme, wrap: usize) -> Vec<String> {
         if melds.is_empty() {
             return Vec::new();
@@ -1593,9 +1604,14 @@ impl Repl {
     /// across the top, the left-hand and right-hand seats in the
     /// side strips, the viewer across the bottom). The side seats'
     /// rivers are vertical walls of tiles: columns of tiles, filled
-    /// down and then toward the middle. The middle holds the
-    /// remaining wall as a single blank tile (the tile back) with
-    /// the wall's count beside it, and beneath it the last discard —
+    /// down and then toward the middle, with at least one row of
+    /// space below the wall; their exposed melds sit beneath that
+    /// space, bottom-anchored in the strip (one meld per row band —
+    /// the meld's word over its tiles, wrapped to the strip — in the
+    /// card tier, the compact text in the compact tier). The middle
+    /// holds the remaining wall as a single blank tile (the tile
+    /// back) with the wall's count beside it, and beneath it the
+    /// last discard —
     /// a full tile labelled with its discarding seat in the roomiest
     /// zones, one labelled line in the compact language in the
     /// tighter ones; the recent feed fills the spare middle rows.
@@ -1766,16 +1782,19 @@ impl Repl {
         // area (rows 1..=hi). Every seat's content lives in a *fixed*
         // band of this zone, so adding tiles never moves an anchor —
         // the opposite seat's bands are pinned to the top, your
-        // bands to the bottom, the side strips share your meld band,
-        // and the middle zone keeps the wall block fully centered.
-        // The top seat's label and the wall's count live in the top
-        // border (row 0), so they cost no content rows.
+        // bands to the bottom, the side strips' melds in their own
+        // bottom-anchored band (the wall keeps one row of space
+        // above it), and the middle zone keeps the wall block fully
+        // centered. The top seat's label and the wall's count live
+        // in the top border (row 0), so they cost no content rows.
         // The river band holds the full river in both tiers: 18
         // discards — the rare extra tiles of an exhausted game spill
         // into the middle zone instead of moving the bands. (The
         // side walls keep their own hold and spill into extra
-        // columns beside the strip.) The meld band holds three
-        // groups; a fourth meld is rare and spills.
+        // columns beside the strip.) The center's meld band holds
+        // three groups; a fourth meld is rare and spills. The side
+        // meld band holds the game's four-meld limit, one group per
+        // row band.
         let river_max = 18usize;
         let meld_max = 3usize;
         // The worst-case group widths, widest first (a chow of
@@ -1829,28 +1848,28 @@ impl Repl {
                 meld_lines(cw)
             }
         };
-        // The side strips are narrow: their melds are always compact
-        // text (a board-tile group has no room there), joined with
-        // two spaces and wrapped to the strip's width — the same
-        // language as the center's compact meld band, and the same
-        // wrap (so a word wider than the strip is hard-split, never
-        // spilling into the center). The wrap line count of the worse
-        // side seat is part of the meld band's height, so the wall's
-        // budget clears the side melds exactly as it clears the
-        // center's.
-        let side_lines = |width: usize| -> usize {
+        // The side strips' meld band, at the strip's width: the card
+        // tier's bordered board tiles (one group per row band — the
+        // dim word over the group's tiles, wrapped to the strip), the
+        // compact tier's compact text (the bracketed meld strings
+        // wrapped to the strip, hard-split when a word outgrows it).
+        // The band's height is the worse side seat's actual row
+        // count — the band is bottom-anchored at `hi`, and the wall's
+        // budget clears it (with one row of space) exactly as it
+        // clears the center's meld band.
+        let side_meld_rows = |width: usize| -> usize {
             let mut max = 0usize;
             for seat in [left, right] {
                 let melds = melds_of(seat);
                 if melds.is_empty() {
                     continue;
                 }
-                let text = melds
-                    .iter()
-                    .map(|m| tiles::meld_str(m, scheme))
-                    .collect::<Vec<_>>()
-                    .join("  ");
-                max = max.max(tiles::wrap_cells(&text, width.max(4), 0).len());
+                let rows = if card_rivers {
+                    tiles::side_meld_tile_rows(&melds, scheme, width)
+                } else {
+                    self.meld_text_rows(&melds, scheme, width)
+                };
+                max = max.max(rows.len());
             }
             max
         };
@@ -1899,13 +1918,20 @@ impl Repl {
                     strip_cols += 1;
                     continue;
                 }
-                let mo = center_meld_band(cw).max(side_lines(strip_w));
+                // The side strips' meld band at this strip width (the
+                // worse side seat's rows) — independent of the
+                // center's meld band, which the wall does not share
+                // rows with.
+                let sm = side_meld_rows(strip_w);
                 // The side wall's top-anchored column block starts at
                 // row 4 (below the opposite label row and its two
-                // label rows) and must clear your meld band.
-                let sw_avail = hi.saturating_sub(3 + mo);
-                let per_col = (sw_avail / side_rows_per).max(1);
-                if wall_hold.div_ceil(per_col) > strip_cols && strip_cols < max_strip {
+                // label rows) and must clear the side meld band (top
+                // at `hi - sm + 1`) with one row of space between the
+                // wall's bottom and the band.
+                let sw_avail = hi.saturating_sub(4 + sm);
+                let per_col = sw_avail / side_rows_per;
+                if per_col > 0 && wall_hold.div_ceil(per_col) > strip_cols && strip_cols < max_strip
+                {
                     // Not enough wall columns for the full river:
                     // widen the strip (the center keeps at least 21
                     // columns).
@@ -1917,7 +1943,15 @@ impl Repl {
             let strip_w = strip_cols * wall_stride - 1;
             let cw = w.saturating_sub(4 + 2 * strip_w);
             let ro = river_band(cw);
-            let mo = center_meld_band(cw).max(side_lines(strip_w));
+            let sm = side_meld_rows(strip_w);
+            let mo = center_meld_band(cw);
+            // The side meld band is bottom-anchored at `hi` with
+            // `sm` rows: its top (`hi - sm + 1`) must not rise above
+            // row 4 (the wall's first row), and the wall's budget
+            // (rows `4 ..= hi - sm - 1`) is then non-negative.
+            if sm > hi.saturating_sub(3) {
+                return None;
+            }
             // The middle zone: the fixed band between the two meld
             // bands and your label row (top: 1 + ro + mo rows — the
             // opposite label row plus the river and meld bands;
@@ -1967,14 +2001,15 @@ impl Repl {
             };
             // The side wall's column capacity. The wall block is
             // top-anchored at row 4 (below the opposite label row and
-            // the side seats' two label rows) and must clear your meld
-            // band (top at `hi - mo + 1`), so it has rows
-            // `4 ..= hi - mo` = `hi - 3 - mo`. This must match the fit
-            // loop above exactly — the loop vetted `strip_cols` with
-            // this same budget, and a larger `per_col` here would
-            // render a wall block one row into the meld band.
-            let sw_avail = hi.saturating_sub(3 + mo);
-            let per_col = (sw_avail / side_rows_per).max(1);
+            // the side seats' two label rows) and must clear the side
+            // meld band (top at `hi - sm + 1`) with one row of space
+            // below the wall, so it has rows `4 ..= hi - sm - 1`
+            // = `hi - sm - 4`. This must match the fit loop above
+            // exactly — the loop vetted `strip_cols` with this same
+            // budget, and a larger `per_col` here would render a wall
+            // block into the space (or the band).
+            let sw_avail = hi.saturating_sub(4 + sm);
+            let per_col = sw_avail / side_rows_per;
             // The zone block degrades gracefully when the zone's top
             // part is too small: the last-discard tile drops out
             // first (the discard stays narrated in the feed), then
@@ -2033,8 +2068,9 @@ impl Repl {
         // The bands' absolute rows (content zone rows 1..=hi): the
         // opposite seat's label pinned to row 1, its river and
         // melds below, yours to the bottom, the side strips' melds
-        // sharing your meld band — every anchor row is fixed for
-        // this window.
+        // bottom-anchored in their own band (the wall keeps one row
+        // of space above it) — every anchor row is fixed for this
+        // window.
         let top_river0 = 2usize;
         let top_meld0 = 2 + ro;
         let mid0 = 2 + ro + mo;
@@ -2054,16 +2090,28 @@ impl Repl {
         // them can spill into an overflow column.
         const MAX_OVERFLOW_COLS: usize = 1;
         let cs = 2 + strip_w;
-        let ov_cols_l = obs.rivers[left.index()]
-            .len()
-            .saturating_sub(strip_cols * per_col)
-            .div_ceil(per_col)
-            .min(MAX_OVERFLOW_COLS);
-        let ov_cols_r = obs.rivers[right.index()]
-            .len()
-            .saturating_sub(strip_cols * per_col)
-            .div_ceil(per_col)
-            .min(MAX_OVERFLOW_COLS);
+        // A zero budget (`per_col == 0`) shows no wall tiles at all
+        // (the river stays narrated in the feed) — a tile that does
+        // not fit its row budget would render into the space below
+        // the wall.
+        let ov_cols_l = if per_col == 0 {
+            0
+        } else {
+            obs.rivers[left.index()]
+                .len()
+                .saturating_sub(strip_cols * per_col)
+                .div_ceil(per_col)
+                .min(MAX_OVERFLOW_COLS)
+        };
+        let ov_cols_r = if per_col == 0 {
+            0
+        } else {
+            obs.rivers[right.index()]
+                .len()
+                .saturating_sub(strip_cols * per_col)
+                .div_ceil(per_col)
+                .min(MAX_OVERFLOW_COLS)
+        };
         let ovl_zone = wall_stride * ov_cols_l;
         let ovr_zone = wall_stride * ov_cols_r;
         let zone_avail = cw.saturating_sub(ovl_zone).saturating_sub(ovr_zone).max(1);
@@ -2079,7 +2127,9 @@ impl Repl {
         // The top and bottom seats: their rivers (full board tiles in
         // the card tier, compact code lines in the compact tier) and
         // their melds (tile groups while they fit, compact text
-        // otherwise). The side seats' melds are always compact text.
+        // otherwise). The side seats' melds are bordered board tiles
+        // (one group per row band, wrapped to the strip) in the card
+        // tier, compact text in the compact tier.
         let (opp_river, you_river): (Vec<String>, Vec<String>) = if card_rivers {
             (
                 tiles::river_tile_rows(
@@ -2119,10 +2169,20 @@ impl Repl {
                 self.meld_text_rows(&melds_of(you), scheme, cw),
             )
         };
-        // The side seats' melds (always on, wrapped to the strip —
-        // empty for a side seat with no exposed meld).
-        let m_l = self.meld_text_rows(&melds_of(left), scheme, strip_w);
-        let m_r = self.meld_text_rows(&melds_of(right), scheme, strip_w);
+        // The side seats' melds in their own band (always on —
+        // empty for a side seat with no exposed meld): bordered
+        // board tiles in the card tier, compact text in the compact
+        // tier, both wrapped to the strip.
+        let m_l = if card_rivers {
+            tiles::side_meld_tile_rows(&melds_of(left), scheme, strip_w)
+        } else {
+            self.meld_text_rows(&melds_of(left), scheme, strip_w)
+        };
+        let m_r = if card_rivers {
+            tiles::side_meld_tile_rows(&melds_of(right), scheme, strip_w)
+        } else {
+            self.meld_text_rows(&melds_of(right), scheme, strip_w)
+        };
         let label_l = tiles::wrap_cells(&label_of(left), strip_w, 0);
         let label_r = tiles::wrap_cells(&label_of(right), strip_w, 0);
 
@@ -2255,9 +2315,9 @@ impl Repl {
         }
         // The side strips: the labels in a fixed two-row block below
         // the opposite label row, the vertical wall top-anchored
-        // below, the melds in the same band as yours (bottom of the
-        // content zone) — so every seat's melds sit at the same
-        // fixed rows.
+        // below (one row of space between the wall's bottom and the
+        // meld band's top), the melds bottom-anchored in their own
+        // band at the content zone's bottom.
         for (i, line) in label_l.iter().take(2).enumerate() {
             cells.push(Cell::new(2, 2 + i, line.clone()));
         }
@@ -2279,8 +2339,11 @@ impl Repl {
         // The bounded overflow: the wall's most recent tiles beyond the
         // strip's capacity take one extra column beside the strip,
         // top-anchored in the wall band — the feed's slice and the zone
-        // block stay clear (the fit check reserved their rows and cells).
-        if main_l < ids_l.len() {
+        // block stay clear (the fit check reserved their rows and
+        // cells). A zero budget shows no wall tiles at all — the
+        // overflow included (its `per_col` would clamp back to one and
+        // render the whole river into the clear region).
+        if per_col > 0 && main_l < ids_l.len() {
             let (extra, _) = if card_rivers {
                 tiles::river_tile_wall(&ids_l[main_l..], scheme, per_col, tail_l)
             } else {
@@ -2294,8 +2357,12 @@ impl Repl {
                 ));
             }
         }
+        // Bottom-anchored at `hi` (the block's last row): the wall's
+        // budget ends one row above the band's top, so the space
+        // stays clear of both.
+        let m0_l = hi.saturating_sub(m_l.len().saturating_sub(1));
         for (i, row) in m_l.iter().enumerate() {
-            cells.push(Cell::new(2, meld0 + i, row.clone()));
+            cells.push(Cell::new(2, m0_l + i, row.clone()));
         }
         for (i, line) in label_r.iter().take(2).enumerate() {
             cells.push(cell_right(2 + i, line, w));
@@ -2315,7 +2382,7 @@ impl Repl {
         for (i, row) in r_wall.iter().enumerate() {
             cells.push(cell_right(side_wall0 + i, row, w));
         }
-        if main_r < ids_r.len() {
+        if per_col > 0 && main_r < ids_r.len() {
             let (extra, _) = if card_rivers {
                 tiles::river_tile_wall(&ids_r[main_r..], scheme, per_col, tail_r)
             } else {
@@ -2329,8 +2396,9 @@ impl Repl {
                 ));
             }
         }
+        let m0_r = hi.saturating_sub(m_r.len().saturating_sub(1));
         for (i, row) in m_r.iter().enumerate() {
-            cells.push(cell_right(meld0 + i, row, w));
+            cells.push(cell_right(m0_r + i, row, w));
         }
         // The table's box always spans the full terminal height: the
         // vertical borders run through every row below the header
@@ -4058,7 +4126,7 @@ mod layout_tests {
     use sikwu::rules::Ruleset;
     use sikwu::session::Match;
     use sikwu::tile::Honor;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     /// Pasted chunks are folded into the single-line buffer (#8):
     /// every whitespace run (pasted text often carries newlines)
@@ -4280,10 +4348,12 @@ mod layout_tests {
     }
 
     /// The side seats' exposed melds render in their strips: always
-    /// on, as compact text wrapped to the strip's width. (The old
-    /// guard hid them whenever the strip was too narrow for a whole
-    /// group line — which, at the strip's natural width, was always:
-    /// the side strips showed walls and labels, but never melds.)
+    /// on, as bordered board tiles in the card tier (the meld word
+    /// over the group's tiles, wrapped to the strip's width) — the
+    /// compact tier keeps the compact text. (The guard before that
+    /// hid them whenever the strip was too narrow for a whole group
+    /// line — which, at the strip's natural width, was always: the
+    /// side strips showed walls and labels, but never melds.)
     #[test]
     fn side_melds_render_in_the_strips() {
         let mut repl = test_repl(Seat::East, 120, 40, Scheme::Box);
@@ -4307,25 +4377,44 @@ mod layout_tests {
                     .cloned();
                 if let Some(meld) = side {
                     if let Ok((cells, _)) = repl.card_table(&engine, 2, false) {
+                        // The meld's tokens: the word (the first
+                        // token of the compact string, minus its
+                        // bracket) and the tile codes (a concealed
+                        // kong's hidden tile is `??`).
                         let plain = strip_ansi(&tiles::meld_str(&meld, Scheme::Box));
-                        let words: Vec<&str> =
+                        let tokens: Vec<&str> =
                             plain.split(' ').filter(|tok| !tok.is_empty()).collect();
+                        let word = tokens[0].trim_start_matches('[');
                         // The side strips' columns: the left strip
-                        // starts at col 1 behind the border, the
+                        // starts at col 2 behind the border, the
                         // right ends at col w-2 — every cell whose
-                        // column sits in either strip.
+                        // column sits in either strip (a generous
+                        // bound: the center's clear region starts a
+                        // couple of columns past the strips).
                         let strip_text: String = cells
                             .iter()
-                            .filter(|c| c.col < 21 || c.col >= w - 21)
+                            .filter(|c| c.col < 22 || c.col >= w - 22)
                             .map(|c| strip_ansi(&c.text))
                             .collect::<Vec<_>>()
                             .join(" ");
-                        for word in &words {
+                        assert!(
+                            strip_text.contains(word),
+                            "the side meld's {word:?} word is missing from the strips:\n{strip_text}"
+                        );
+                        for code in &tokens[1..] {
+                            let code = code.trim_end_matches(']');
                             assert!(
-                                strip_text.contains(word),
-                                "the side meld's {word:?} token is missing from the strips:\n{strip_text}"
+                                strip_text.contains(code),
+                                "the side meld's {code:?} tile is missing from the strips:\n{strip_text}"
                             );
                         }
+                        // The card tier renders the meld as bordered
+                        // board tiles (the compact tier would not
+                        // carry a border at all).
+                        assert!(
+                            strip_text.contains('┌'),
+                            "no bordered tile in the strips — the meld is not tile-rendered:\n{strip_text}"
+                        );
                         found = true;
                         break;
                     }
@@ -4373,6 +4462,110 @@ mod layout_tests {
         assert!(
             found,
             "no side meld appeared in 12 hands — the test's seed needs a different one"
+        );
+    }
+
+    /// The side wall keeps at least one row of space above the side
+    /// meld band: the wall's budget ends at `hi - sm - 1` and the
+    /// band's top is `hi - sm + 1`, so row `hi - sm` is always clear
+    /// (a long wall no longer grows into the melds' rows). Pinned
+    /// from the cells alone: in the left strip, column 2 carries the
+    /// wall's first column (a contiguous run from row 4) and the
+    /// meld band's left-aligned tile rows — the first meld row after
+    /// the wall's run must sit at least two rows below its end.
+    #[test]
+    fn side_wall_keeps_space_above_the_side_melds() {
+        let mut repl = test_repl(Seat::East, 120, 40, Scheme::Box);
+        let mut wall = TileId::all();
+        let mut found = false;
+        for _hand in 0..12 {
+            repl.rng.shuffle(&mut wall);
+            repl.last_wall = wall;
+            let setup = repl.match_.next_setup(wall);
+            let (mut engine, _deal) = Engine::begin_hand(setup)
+                .unwrap_or_else(|e| panic!("the test's setup must be valid: {e}"));
+            loop {
+                let obs = engine.observe(Seat::East);
+                // The left seat (South for the East viewer): a
+                // discard (the wall is non-empty) and a meld (the
+                // band is non-empty)?
+                let has_discard = !obs.rivers[Seat::South.index()].is_empty();
+                let has_meld = obs.melds.iter().any(|m| m.by == Seat::South);
+                if has_discard && has_meld {
+                    if let Ok((cells, _)) = repl.card_table(&engine, 2, false) {
+                        let col2: BTreeSet<usize> =
+                            cells.iter().filter(|c| c.col == 2).map(|c| c.row).collect();
+                        // The wall's run: the contiguous rows from
+                        // row 4 (the wall's first row; the label
+                        // rows are 2-3).
+                        let mut w = 3usize;
+                        while col2.contains(&(w + 1)) {
+                            w += 1;
+                        }
+                        if w >= 4 {
+                            // The wall is present on screen: the
+                            // next column-2 row is the meld band's
+                            // first tile row, and the guaranteed
+                            // space row separates the two.
+                            let next = col2
+                                .iter()
+                                .copied()
+                                .find(|r| *r > w)
+                                .expect("the meld's tile rows are present");
+                            assert!(
+                                next - w >= 2,
+                                "the wall's last row {w} is within one row of the meld's first row {next} — the space is missing"
+                            );
+                            found = true;
+                            break;
+                        }
+                        // The wall's budget showed no tiles this
+                        // frame: keep stepping for a frame where it
+                        // does.
+                    }
+                }
+                if matches!(engine.state().phase, Phase::Terminal(_)) {
+                    if let Phase::Terminal(outcome) = &engine.state().phase {
+                        repl.match_.record(outcome);
+                    }
+                    break; // the hand is over: the next one
+                }
+                match &engine.state().phase {
+                    Phase::InTurn { seat, .. } => {
+                        let commands = engine.legal_commands(*seat);
+                        let cmd = repl.rng.pick(&commands);
+                        let events = engine.apply(cmd).expect("legal_commands is never rejected");
+                        if let Some(last) = events.iter().find_map(|e| match &e.kind {
+                            EventKind::Discard { by, tile } => Some((*by, *tile)),
+                            _ => None,
+                        }) {
+                            repl.last_discard = Some(last);
+                        }
+                    }
+                    Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
+                        for index in 0..4 {
+                            let seat = Seat::from_index(index).expect("a seat index is in 0..4");
+                            if matches!(engine.state().phase, Phase::Terminal(_)) {
+                                break;
+                            }
+                            let commands = engine.legal_commands(seat);
+                            if commands.is_empty() {
+                                continue;
+                            }
+                            let cmd = repl.rng.pick(&commands);
+                            engine.apply(cmd).expect("legal_commands is never rejected");
+                        }
+                    }
+                    _ => unreachable!("the engine's phase has exactly four forms"),
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        assert!(
+            found,
+            "no frame with a left-side wall and meld appeared in 12 hands — the test's seed needs a different one"
         );
     }
 
