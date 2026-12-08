@@ -2781,11 +2781,11 @@ impl Repl {
         cells
     }
 
-    /// One beat of pacing after an AI move (the AIs otherwise play
-    /// back-to-back and the human misses the hand — the default beat
-    /// is 200 ms, zero with `--instant`): the board frame with the
-    /// last action as the note. Any key hurries (skips the rest of
-    /// the beat), `f` the log, `q` quits.
+    /// One beat of pacing after an AI move (play is instant by
+    /// default — the AIs play back-to-back; `--pace` adds a ~200 ms
+    /// beat so the human can follow the hand): the board frame with
+    /// the last action as the note. Any key hurries (skips the rest
+    /// of the beat), `f` the log, `q` quits.
     ///
     /// While the wall is short (backlog #15), the beat also pulses
     /// the wall count bold ↔ dim on a 500 ms timer (the claim

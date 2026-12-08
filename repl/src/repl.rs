@@ -237,10 +237,10 @@ pub(crate) struct Repl {
     /// tier that fits the new size. TUI-only; `--auto` never reads
     /// it.
     pub(crate) sticky_pass: Option<usize>,
-    /// The beat between the AIs' moves (the default 200 ms keeps the
-    /// table readable — the AIs otherwise play back-to-back and the
-    /// human misses the hand); zero with `--instant`. TUI-only; the
-    /// `--auto` line mode never paces.
+    /// The beat between the AIs' moves. The default is instant (the
+    /// AIs play back-to-back); `--pace` adds a ~200 ms beat so the
+    /// table stays readable (any key hurries). TUI-only; the `--auto`
+    /// line mode never paces.
     pub(crate) ai_pace: Duration,
     /// The TUI's pulses are off by default (the `--flash` flag brings
     /// them back): the claim prompt and the short-wall count keep
@@ -894,10 +894,10 @@ options:
       Play with dealer_stays_on_draw = true (the FR-R1 default). Without
       it the dealer rotates on a draw, so a match against random AIs
       (which draw most hands) finishes in a playable number of hands.
-  --instant
-      No pause between the AIs' moves. Default: a ~200 ms beat so the
-      table stays readable; any key hurries. TUI only — line mode never
-      paces.
+  --pace
+      A ~200 ms beat between the AIs' moves so the table stays readable
+      (any key hurries). Default: instant — the AIs play back-to-back.
+      TUI only — line mode never paces.
   --flash
       Bring back the pulses: the claim window's prompt and the
       short-wall count pulse bold ↔ dim on the 500 ms timer. Off by
@@ -946,7 +946,7 @@ pub fn run() {
     let mut cli_seat: Option<Seat> = None;
     let mut seed = DEFAULT_SEED;
     let mut stay_on_draw = false;
-    let mut instant = false;
+    let mut pace = false;
     let mut flash = false;
     let mut scheme = Scheme::Box;
     let mut i = 0;
@@ -955,7 +955,7 @@ pub fn run() {
             "-h" | "--help" => print_help(),
             "--auto" => auto = true,
             "--stay" => stay_on_draw = true,
-            "--instant" => instant = true,
+            "--pace" => pace = true,
             "--flash" => flash = true,
             "--seat" => {
                 i += 1;
@@ -1026,10 +1026,10 @@ pub fn run() {
         term_w: 0,
         term_h: 0,
         sticky_pass: None,
-        ai_pace: if instant {
-            Duration::ZERO
-        } else {
+        ai_pace: if pace {
             Duration::from_millis(200)
+        } else {
+            Duration::ZERO
         },
         flash,
     };
@@ -1175,18 +1175,8 @@ mod tests {
     #[test]
     fn help_lists_every_option() {
         for token in [
-            "-h",
-            "--help",
-            "--auto",
-            "--seat",
-            "--seed",
-            "--stay",
-            "--instant",
-            "--flash",
-            "--tiles",
-            "box",
-            "english",
-            "0xC0FFEE",
+            "-h", "--help", "--auto", "--seat", "--seed", "--stay", "--pace", "--flash", "--tiles",
+            "box", "english", "0xC0FFEE",
         ] {
             assert!(
                 HELP.contains(token),
