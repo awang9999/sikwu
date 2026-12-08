@@ -242,11 +242,11 @@ pub(crate) struct Repl {
     /// human misses the hand); zero with `--instant`. TUI-only; the
     /// `--auto` line mode never paces.
     pub(crate) ai_pace: Duration,
-    /// The TUI's pulses stay still (the `--no-flash` flag): the claim
-    /// prompt and the short-wall count keep their marks but stop
-    /// blinking bold ↔ dim. TUI-only; the `--auto` line mode never
-    /// pulses.
-    pub(crate) no_flash: bool,
+    /// The TUI's pulses are off by default (the `--flash` flag brings
+    /// them back): the claim prompt and the short-wall count keep
+    /// their marks but pulse bold ↔ dim only when asked. TUI-only;
+    /// the `--auto` line mode never pulses.
+    pub(crate) flash: bool,
 }
 
 impl Repl {
@@ -898,10 +898,11 @@ options:
       No pause between the AIs' moves. Default: a ~200 ms beat so the
       table stays readable; any key hurries. TUI only — line mode never
       paces.
-  --no-flash
-      Still prompts: the claim window's prompt and the short-wall
-      count keep their marks but stop pulsing bold ↔ dim on the
-      500 ms timer. TUI only.
+  --flash
+      Bring back the pulses: the claim window's prompt and the
+      short-wall count pulse bold ↔ dim on the 500 ms timer. Off by
+      default — the marks stay either way (the bold red claim, the !
+      at ≤ 10 tiles). TUI only.
   --tiles <box|english>
       How tiles render (client-side only — the wire names 1m, 5s, E
       never change). This is the starting style; `T` in the TUI
@@ -946,7 +947,7 @@ pub fn run() {
     let mut seed = DEFAULT_SEED;
     let mut stay_on_draw = false;
     let mut instant = false;
-    let mut no_flash = false;
+    let mut flash = false;
     let mut scheme = Scheme::Box;
     let mut i = 0;
     while i < args.len() {
@@ -955,7 +956,7 @@ pub fn run() {
             "--auto" => auto = true,
             "--stay" => stay_on_draw = true,
             "--instant" => instant = true,
-            "--no-flash" => no_flash = true,
+            "--flash" => flash = true,
             "--seat" => {
                 i += 1;
                 match args.get(i) {
@@ -1030,7 +1031,7 @@ pub fn run() {
         } else {
             Duration::from_millis(200)
         },
-        no_flash,
+        flash,
     };
 
     if auto {
@@ -1181,7 +1182,7 @@ mod tests {
             "--seed",
             "--stay",
             "--instant",
-            "--no-flash",
+            "--flash",
             "--tiles",
             "box",
             "english",

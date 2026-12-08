@@ -261,12 +261,14 @@ fully in, the following is still open. Same verification bar.
 
 10. `pending` — **No colorless mode** (`--no-color` / `NO_COLOR`)
     for monochrome terminals.
-11. `done` — **No opt-out of the flashing** (`--no-flash` for the
-    claim prompt and short-wall pulses). The TUI flag gates both
-    pulses: the claim prompt stays still in its own colors (the red
-    discard under claim stays the marker; only the blink goes), and
-    the short-wall pulse is skipped (the wall count still shows). The
-    help screen's pulse line mentions the opt-out.
+11. `done` — **The flashing is on by default and obnoxious** (the
+    claim prompt and the short-wall count pulse bold ↔ dim on a 500
+    ms timer). First shipped as an opt-out (`--no-flash`, the pulses
+    on by default); the default flipped the same day: the pulses are
+    now OFF by default and `--flash` is the opt-in. The marks stay
+    either way — the claim prompt keeps its own colors, the wall
+    count keeps its ! at ≤ 10 tiles; only the blink is gated. The
+    help screen's pulse lines advertise the flag.
 12. `done` — **Help silently truncates on short windows** (no
     "… more" marker, no pagination). A truncated help block now ends
     in a yellow marker on the last row — `… more help — resize taller

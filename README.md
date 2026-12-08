@@ -67,7 +67,7 @@ cargo run -p sikwu-repl -- --seed 123        # different walls/AI dice; same see
 cargo run -p sikwu-repl -- --stay            # dealer stays on a draw (the FR-R1 default)
 cargo run -p sikwu-repl -- --auto            # no human: four AIs play a full match on stdout
 cargo run -p sikwu-repl -- --instant         # no pause between the AIs' moves
-cargo run -p sikwu-repl -- --no-flash        # still prompts: the pulsing stops (claims, short wall)
+cargo run -p sikwu-repl -- --flash           # pulses: the claim prompt + short-wall count (off by default)
 cargo run -p sikwu-repl -- --tiles english   # bracketed labels instead of box-drawn tiles
 ```
 

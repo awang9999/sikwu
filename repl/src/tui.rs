@@ -2579,9 +2579,10 @@ impl Repl {
         }
         let note = self.feed.last().cloned().unwrap_or_default();
         let wall_short = engine.observe(self.viewer()).wall.live_remaining <= 10;
-        // `--no-flash`: the count keeps its "!" mark but stays still
-        // (the pulse is what the flag disables, not the marker).
-        let pulse_ok = wall_short && !self.no_flash;
+        // The pulses are off by default: the count keeps its "!" mark
+        // but stays still — `--flash` is what brings the pulse back
+        // (the marker stays either way).
+        let pulse_ok = wall_short && self.flash;
         let deadline = std::time::Instant::now() + self.ai_pace;
         let mut pulse_on = false;
         loop {
@@ -3241,14 +3242,14 @@ impl Repl {
         // The pending tsumo/win declaration (see the function docs).
         let mut confirm: Option<Command> = None;
         // A claim/rob window is a decision: the discard is marked red
-        // (see the middle zone) and the prompt pulses bold ↔ dim on a
-        // timer to draw the eye. The in-turn hand selector is left
-        // still — there is no window to answer there. `--no-flash`
-        // leaves the prompt still too (the red discard stays the
-        // marker; only the blink goes).
-        let flash = !hand_is_selector
-            && !engine.observe(self.viewer()).my_claims.is_empty()
-            && !self.no_flash;
+        // (see the middle zone) and — with `--flash` — the prompt
+        // pulses bold ↔ dim on a timer to draw the eye. The pulses
+        // are off by default: the prompt stays still in its own
+        // colors (the red discard stays the marker either way). The
+        // in-turn hand selector is left still — there is no window
+        // to answer there.
+        let flash =
+            !hand_is_selector && !engine.observe(self.viewer()).my_claims.is_empty() && self.flash;
         let mut on = true;
         loop {
             let claim_flash = if flash { Some(on) } else { None };
@@ -3856,9 +3857,9 @@ impl Repl {
             "bold white border — that seat's most recent discard",
             "yellow border — your selection · red, bold — the discard under claim",
             "a green tenpai line — one draw from a win",
-            "a pulsing prompt — answer the open claim window",
-            "the wall count — × N, plain dim; × N ! pulsing bold when ≤ 10 tiles remain",
-            "--no-flash — the pulses stay still (the marks remain)",
+            "the claim prompt — bold red; pulsing bold ↔ dim with --flash",
+            "the wall count — × N, plain dim; × N ! when ≤ 10 tiles remain",
+            "pulses are off by default — --flash brings them back (the marks stay either way)",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
                 content.push((1, r, line));
@@ -4139,7 +4140,7 @@ mod layout_tests {
             term_h: h,
             sticky_pass: None,
             ai_pace: Duration::ZERO,
-            no_flash: false,
+            flash: false,
         }
     }
 
