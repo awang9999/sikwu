@@ -9,7 +9,7 @@ presentation layer over the public observation; F1 is unchanged).
 
 **Status legend:** `done` = landed (see git log) · `pending` = not started.
 The 2026-12-07 implementation run — **#3 → #4+#6 → #1+#2 → #11+#12 → #17 → #5+#8 → #13 → #10** —
-is complete; the rest stay pending.
+is complete. A 2026-12-08 run landed **#7 → #9 → #14 → #16 → #15**; the backlog is now fully done.
 
 ## High value — followability
 
@@ -141,8 +141,21 @@ is complete; the rest stay pending.
     "you" (bold, like in-game). Pinned by
     `ranked_scores_orders_and_marks_the_human` (every human seat; an
     all-tie match is all 1st).
-15. `pending` — Low-wall indicator (the wall count pulses when short —
-    exhaustion is a strategic signal).
+15. `done` — Low-wall indicator. The wall count in the middle zone
+    (`× N` beside the tile back) is the strategic signal: when ≤ 10
+    live tiles remain (one seat's draw cycle — exhaustion, and the
+    draw hands random AIs lean on, are within reach) it carries a
+    "!" marker — red+bold while a discard is under claim, yellow
+    otherwise — and, on the pacing frame between AI moves, pulses
+    bold ↔ dim on a 500 ms timer (the claim flash's period). A pulse
+    timeout is not a hurry: the beat's remaining time runs on, and
+    only a key or the beat's end leaves the loop (treating a pulse as
+    a hurry would end the beat at the first pulse). The threshold and
+    the marker live in `zone_rows` (pure over the wall count —
+    pinned by `wall_count_marks_the_short_wall`: marker present in
+    every phase at 10, absent at 11, pulse bold only on the on
+    phase, no effect on a long wall), and the help screen's tile
+    legend documents the count's forms.
 16. `done` — Cosmetics: the seat-choice labels now wear the same wind-blue
     as the in-game seat labels (the seat chosen wears the color it wears at
     the table); the status-row's `.to_string().as_str()` concat is a named

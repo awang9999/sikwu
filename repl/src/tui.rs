@@ -238,6 +238,10 @@ enum Key {
     /// Cycle the tile scheme (box ↔ english). Uppercase `T` only —
     /// lowercase `t` is the first letter of a typed `tsumo`.
     Tiles,
+    /// The wall is short (≤ 10 live tiles): the board frame's count
+    /// pulses bold ↔ dim on a timer (backlog #15) — the caller
+    /// redraws on each pulse.
+    WallPulse,
     /// The window was resized — the caller simply redraws.
     Resize,
     Char(char),
@@ -263,6 +267,9 @@ fn to_key(k: &KeyEvent) -> Option<Key> {
         // Uppercase `T` only — lowercase `t` is typed into the buffer
         // (it starts `tsumo`).
         KeyCode::Char('T') => Some(Key::Tiles),
+        // The wall-short pulse (backlog #15): uppercase `P` only —
+        // lowercase `p` is typed into the buffer (it starts `pass`).
+        KeyCode::Char('P') => Some(Key::WallPulse),
         KeyCode::Char(c) => Some(Key::Char(c)),
         _ => None,
     }
@@ -923,6 +930,9 @@ struct BandGeo {
     strip_w: usize,
     /// The zone block's form (see [`ZoneVariant`]).
     variant: ZoneVariant,
+    /// The short-wall count's pulse is on (backlog #15) — the
+    /// board frame's timer phase, passed through to `zone_rows`.
+    pulse: bool,
     /// The center's width (cells).
     cw: usize,
     /// The side walls' tiles per column.
@@ -1280,11 +1290,31 @@ impl Repl {
         scheme: Scheme,
         variant: ZoneVariant,
         emphasize: bool,
+        pulse: bool,
     ) -> Vec<String> {
         let back = tiles::tile_back(scheme);
         // The count sits beside the back's middle row (the glyph
         // schemes' single row is its own middle).
-        let count = format!("× {wall_n}").dim().to_string();
+        // The count: the short-wall marker ("!", backlog #15) — ≤ 10
+        // live tiles, the threshold `pace` pulses against — is
+        // red+bold while a discard is under claim, yellow otherwise;
+        // the pulse adds the bold beat (the on phase of `pace`'s
+        // timer), so the eye goes to the count even mid-hand. A long
+        // wall keeps the plain dim count, pulse or not.
+        let count = if wall_n <= 10 {
+            let base = if emphasize {
+                format!("× {wall_n} !").red()
+            } else {
+                format!("× {wall_n} !").yellow()
+            };
+            if pulse {
+                base.bold().to_string()
+            } else {
+                base.to_string()
+            }
+        } else {
+            format!("× {wall_n}").dim().to_string()
+        };
         let mid = back.len() / 2;
         let mut out = back
             .iter()
@@ -1361,6 +1391,7 @@ impl Repl {
         &mut self,
         engine: &Engine,
         action_h: usize,
+        pulse: bool,
     ) -> Result<(Vec<Cell>, usize), (usize, usize)> {
         // The passes in preference order: full board tiles (the
         // richest board) with the stable wide strip, then the same
@@ -1404,6 +1435,7 @@ impl Repl {
                 self.term_h,
                 PASSES[i].0,
                 PASSES[i].1,
+                pulse,
             ) {
                 Ok(out) => {
                     if out.zone >= line_zone {
@@ -1434,6 +1466,7 @@ impl Repl {
 
     /// One card-table pass: the fitted bands and the positioned
     /// cells, or the smallest taller window that would fit them.
+    #[allow(clippy::too_many_arguments)] // a full-pass renderer: each input is distinct
     fn card_table_pass(
         &self,
         engine: &Engine,
@@ -1442,6 +1475,7 @@ impl Repl {
         h: usize,
         card_rivers: bool,
         wall_hold: usize,
+        pulse: bool,
     ) -> Result<PassOut, (usize, usize)> {
         let obs = engine.observe(self.viewer());
         let scheme = self.glyphs;
@@ -1705,6 +1739,7 @@ impl Repl {
                 per_col,
                 strip_cols,
                 variant,
+                pulse,
             })
         };
         // The bands for this window, or the smallest *taller*
@@ -1740,6 +1775,7 @@ impl Repl {
             per_col,
             strip_cols,
             variant,
+            pulse,
         } = geo;
 
         // The bands' absolute rows (content zone rows 1..=hi): the
@@ -1902,7 +1938,7 @@ impl Repl {
             if t < form_rows(v) {
                 continue; // the top part is too short for this form
             }
-            let z = self.zone_rows(wall_n, last, scheme, v, emphasize);
+            let z = self.zone_rows(wall_n, last, scheme, v, emphasize, pulse);
             let zw = z.iter().map(|r| tiles::cells(r)).max().unwrap_or(0);
             if zw <= zone_avail {
                 zone = z;
@@ -2131,7 +2167,7 @@ impl Repl {
             + usize::from(caret.is_some())
             + 1; // the status row
         let mut action_h = base_action_h + tenpai_wrap.len();
-        let (mut cells, _) = match self.card_table(engine, action_h) {
+        let (mut cells, _) = match self.card_table(engine, action_h, false) {
             Ok(t) => t,
             Err((rw, rh)) => {
                 // The tenpai line pushed the table past its fit: drop
@@ -2143,7 +2179,7 @@ impl Repl {
                 }
                 tenpai_wrap.clear();
                 action_h = base_action_h;
-                match self.card_table(engine, action_h) {
+                match self.card_table(engine, action_h, false) {
                     Ok(t) => t,
                     Err((rw, rh)) => {
                         self.draw_notice_req(rw, rh);
@@ -2239,15 +2275,23 @@ impl Repl {
     /// a dim note above the bottom border, and the hurry hint as the
     /// status row (the pacing frame shown while the AIs move).
     /// `status` overrides the status row (the terminal pause shows
-    /// the final table with its own prompt).
-    fn board_frame(&mut self, engine: &Engine, note: &str, status: Option<&str>) -> Vec<Cell> {
+    /// the final table with its own prompt), and `pulse` is the on
+    /// phase of the short-wall count pulse (backlog #15) — `None` or
+    /// `false` is the dim phase.
+    fn board_frame(
+        &mut self,
+        engine: &Engine,
+        note: &str,
+        status: Option<&str>,
+        pulse: Option<bool>,
+    ) -> Vec<Cell> {
         let w = self.term_w;
         let h = self.term_h;
         if w < MIN_W {
             return self.notice_req_cells(MIN_W, MIN_H);
         }
         let action_h = usize::from(!note.is_empty()) + 1; // note + status
-        let (mut cells, _) = match self.card_table(engine, action_h) {
+        let (mut cells, _) = match self.card_table(engine, action_h, pulse == Some(true)) {
             Ok(t) => t,
             Err((rw, rh)) => return self.notice_req_cells(rw, rh),
         };
@@ -2264,27 +2308,52 @@ impl Repl {
         cells
     }
 
-    fn draw_board_frame(&mut self, engine: &Engine, note: &str) {
-        let cells = self.board_frame(engine, note, None);
-        self.draw(&cells);
-    }
-
     /// One beat of pacing after an AI move (the AIs otherwise play
     /// back-to-back and the human misses the hand — the default beat
     /// is 200 ms, zero with `--instant`): the board frame with the
     /// last action as the note. Any key hurries (skips the rest of
     /// the beat), `f` the log, `q` quits.
+    ///
+    /// While the wall is short (backlog #15), the beat also pulses
+    /// the wall count bold ↔ dim on a 500 ms timer (the claim
+    /// flash's period). A pulse timeout is NOT a hurry: the beat's
+    /// remaining time runs on, and only a key (or the beat's end)
+    /// leaves the loop — treating a pulse as a hurry would end the
+    /// beat at the first pulse.
     fn pace(&mut self, engine: &Engine) {
         if self.ai_pace == Duration::ZERO {
             return;
         }
         let note = self.feed.last().cloned().unwrap_or_default();
-        self.draw_board_frame(engine, &note);
-        match self.wait_key_timed(self.ai_pace, None) {
-            Waited::Key(Key::Q) | Waited::End => self.quit = true,
-            Waited::Key(Key::Log) => self.show_log(),
-            // A timeout or any other key: the beat is over.
-            _ => {}
+        let wall_short = engine.observe(self.viewer()).wall.live_remaining <= 10;
+        let deadline = std::time::Instant::now() + self.ai_pace;
+        let mut pulse_on = false;
+        loop {
+            let cells = self.board_frame(engine, &note, None, Some(wall_short && pulse_on));
+            self.draw(&cells);
+            let now = std::time::Instant::now();
+            let beat_left = deadline.saturating_duration_since(now);
+            let wait = if wall_short {
+                Duration::from_millis(500).min(beat_left)
+            } else {
+                beat_left
+            };
+            match self.wait_key_timed(wait, None) {
+                Waited::Key(Key::Q) | Waited::End => {
+                    self.quit = true;
+                    return;
+                }
+                Waited::Key(Key::Log) => self.show_log(),
+                Waited::Key(_) => return, // any other key hurries (incl. a stray P)
+                Waited::Timeout => {
+                    if wall_short && beat_left > Duration::ZERO {
+                        pulse_on = !pulse_on;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return;
+                    }
+                }
+            }
         }
     }
 
@@ -2399,7 +2468,7 @@ impl Repl {
         let h = self.term_h;
         let reveal = self.terminal_lines(engine, outcome);
         let action_h = reveal.len() + 1; // the status row
-        let (mut cells, _) = match self.card_table(engine, action_h) {
+        let (mut cells, _) = match self.card_table(engine, action_h, false) {
             Ok(t) => t,
             Err((rw, rh)) => {
                 self.draw_notice_req(rw, rh);
@@ -2998,6 +3067,11 @@ impl Repl {
                         buffer.push('h');
                     }
                 }
+                Key::WallPulse => {
+                    // The pulse is driven by `pace`'s timer — the key
+                    // exists so a stray `P` is not typed into the
+                    // buffer (lowercase `p` starts `pass`).
+                }
                 Key::Tiles => {
                     if buffer.is_empty() {
                         self.cycle_scheme();
@@ -3178,6 +3252,7 @@ impl Repl {
                     engine,
                     "the final table — b back to the result",
                     Some("b the result · ⏎ next hand · f the log · q end the match"),
+                    None, // no pulse at the terminal pause
                 );
                 self.draw(&cells);
             }
@@ -3445,6 +3520,7 @@ impl Repl {
             "yellow border — your selection · red, bold — the discard under claim",
             "a green tenpai line — one draw from a win",
             "a pulsing prompt — answer the open claim window",
+            "the wall count — × N, plain dim; × N ! pulsing bold when ≤ 10 tiles remain",
         ] {
             for line in tiles::wrap_cells(plain, w.saturating_sub(6), 4) {
                 content.push((1, r, line));
@@ -3730,7 +3806,7 @@ mod layout_tests {
             );
             match &engine.state().phase {
                 Phase::InTurn { seat, .. } => {
-                    if let Ok((cells, _)) = repl.card_table(&engine, action_h) {
+                    if let Ok((cells, _)) = repl.card_table(&engine, action_h, false) {
                         assert_layout(&cells, repl.term_w, repl.term_h);
                     }
                     let commands = engine.legal_commands(*seat);
@@ -3745,7 +3821,7 @@ mod layout_tests {
                     }
                 }
                 Phase::ClaimsOpen { .. } | Phase::RobKongClaims { .. } => {
-                    if let Ok((cells, _)) = repl.card_table(&engine, action_h) {
+                    if let Ok((cells, _)) = repl.card_table(&engine, action_h, false) {
                         assert_layout(&cells, repl.term_w, repl.term_h);
                     }
                     for index in 0..4 {
@@ -3765,7 +3841,7 @@ mod layout_tests {
                     // The final table (the result frame's `b` toggle,
                     // #5) is drawn on this phase too — it must hold
                     // the same invariants.
-                    if let Ok((cells, _)) = repl.card_table(&engine, action_h) {
+                    if let Ok((cells, _)) = repl.card_table(&engine, action_h, false) {
                         assert_layout(&cells, repl.term_w, repl.term_h);
                     }
                     repl.match_.record(outcome);
@@ -3808,6 +3884,77 @@ mod layout_tests {
                 }
             }
         }
+    }
+
+    /// The wall count's short-wall marker (backlog #15): ≤ 10 live
+    /// tiles (one seat's draw cycle) get the "!" — red+bold while a
+    /// discard is under claim, yellow otherwise, bold on the pulse's
+    /// on phase — and the full count's plain dim form beyond that.
+    /// Driven headlessly through the real `zone_rows` path (the same
+    /// one the board frame renders): the count rides the tile back's
+    /// middle row, so the assertion reads row 1 of the `Back` block.
+    #[test]
+    fn wall_count_marks_the_short_wall() {
+        // The plain-cell projection (ANSI stripped) for text checks;
+        // the styled row itself is read for the bold-SGR checks.
+        let plain = |s: &str| -> String {
+            let mut out = String::new();
+            let mut ch = s.chars().peekable();
+            while let Some(c) = ch.next() {
+                if c == '\x1b' {
+                    for c2 in ch.by_ref() {
+                        if c2 == '[' {
+                            continue; // CSI introducer, not a terminator
+                        }
+                        if ('@'..='~').contains(&c2) {
+                            break;
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        let zone = |wall_n: usize, emphasize: bool, pulse: bool| -> Vec<String> {
+            test_repl(Seat::East, 80, 24, Scheme::Box).zone_rows(
+                wall_n,
+                None,
+                Scheme::Box,
+                ZoneVariant::Back,
+                emphasize,
+                pulse,
+            )
+        };
+        // Short (≤ 10): the "!" marker is present, in every phase.
+        for (emphasize, pulse) in [(false, false), (false, true), (true, false), (true, true)] {
+            let count_row = zone(10, emphasize, pulse)[1].clone();
+            assert!(
+                plain(&count_row).contains("× 10 !"),
+                "the short wall (10) carries the marker: {count_row:?}"
+            );
+        }
+        // The pulse adds bold: the on phase carries a bold SGR (1)
+        // that the off phase's count does not — checked in the
+        // non-emphasize form (emphasize already carries bold, so it
+        // would confound the check).
+        let off = zone(10, false, false)[1].clone();
+        let on = zone(10, false, true)[1].clone();
+        assert!(on.contains("\u{1b}[1m"), "the pulse's on phase is bold");
+        assert!(
+            !off.contains("\u{1b}[1m"),
+            "the pulse's off phase is not bold"
+        );
+        // Long (> 10): the plain dim count, no marker, and the pulse
+        // is a no-op.
+        let long_off = zone(11, false, false)[1].clone();
+        let long_on = zone(11, false, true)[1].clone();
+        assert_eq!(long_off, long_on, "the pulse does not touch a long wall");
+        let p = plain(&long_off);
+        assert!(
+            p.contains("× 11") && !p.contains("× 11 !"),
+            "no marker on a long wall"
+        );
     }
 
     /// The closing frame's ranking (backlog #14): 1st-to-4th by
@@ -3897,7 +4044,7 @@ mod layout_tests {
             repl.rng.shuffle(&mut wall);
             let setup = repl.match_.next_setup(wall);
             let (engine, _deal) = Engine::begin_hand(setup).expect("valid setup");
-            let Ok((cells, _)) = repl.card_table(&engine, 2) else {
+            let Ok((cells, _)) = repl.card_table(&engine, 2, false) else {
                 panic!("the deal state must fit a 44×20 window (seat {seat:?})");
             };
             assert_layout(&cells, 44, 20);
@@ -3919,7 +4066,9 @@ mod layout_tests {
             repl.last_wall = wall;
             let setup = repl.match_.next_setup(wall);
             let (engine, _deal) = Engine::begin_hand(setup).expect("valid setup");
-            let (cells, _) = repl.card_table(&engine, 2).expect("the deal fits 100×30");
+            let (cells, _) = repl
+                .card_table(&engine, 2, false)
+                .expect("the deal fits 100×30");
             // The header names the dealer absolutely ("hand 1 · round
             // East · dealer East"), so the bare marker substring
             // matches it too; the per-seat mark is the label that
