@@ -807,13 +807,15 @@ fn static_select(repl: &mut Repl, title: &str, items: &[StaticItem], help: &str)
     }
 }
 
-/// The seat labels, colored like the winds (bold white).
+/// The seat labels, colored like the winds (bold blue — the same
+/// direction color the in-game seat labels use, so the seat chosen
+/// here wears the color it wears at the table).
 fn seat_items() -> [StaticItem; 4] {
     [
-        StaticItem::new("[east]".white().bold().to_string()),
-        StaticItem::new("[south]".white().bold().to_string()),
-        StaticItem::new("[west]".white().bold().to_string()),
-        StaticItem::new("[north]".white().bold().to_string()),
+        StaticItem::new("[east]".blue().bold().to_string()),
+        StaticItem::new("[south]".blue().bold().to_string()),
+        StaticItem::new("[west]".blue().bold().to_string()),
+        StaticItem::new("[north]".blue().bold().to_string()),
     ]
 }
 
@@ -2215,9 +2217,12 @@ impl Repl {
             // the real cursor is hidden for the whole TUI. It sits
             // where the trailing spaces used to be, so the line's
             // total width is unchanged.
-            format!("> {}", buffer).bold().to_string()
-                + " ".reverse().to_string().as_str()
-                + "  ⏎ submit · esc clear".dim().to_string().as_str()
+            format!(
+                "{prefix} {caret} {hint}",
+                prefix = format!("> {}", buffer).bold(),
+                caret = " ".reverse(),
+                hint = "  ⏎ submit · esc clear".dim()
+            )
         };
         cells.push(Cell::new(1, h - 2, status));
         self.draw(&cells);

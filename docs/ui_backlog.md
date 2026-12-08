@@ -129,10 +129,11 @@ is complete; the rest stay pending.
 14. `pending` — Closing frame ranks the seats (1st–4th) instead of raw scores.
 15. `pending` — Low-wall indicator (the wall count pulses when short —
     exhaustion is a strategic signal).
-16. `pending` — Cosmetics: seat-choice labels are white-bold but in-game
-    seat labels are wind-blue; the status-row string concat
-    (`.to_string().as_str()`) is clunky; the `feed` doc comments say the
-    frame shows "the most recent four" lines but the code shows three.
+16. `done` — Cosmetics: the seat-choice labels now wear the same wind-blue
+    as the in-game seat labels (the seat chosen wears the color it wears at
+    the table); the status-row's `.to_string().as_str()` concat is a named
+    `format!`; the `feed` doc comments were already consistent ("the most
+    recent three") — re-checked and left as-is.
 17. `done` — **Launcher: `--help` lists every option.** `--help` was
     unhandled (it fell into the parse-error path and exited 2). `-h`/
     `--help` now print a full option reference (stdout, exit 0): the
