@@ -74,7 +74,7 @@
 //! line onto the note row.
 //!
 //! ```text
-//! ┌──────────hand 1 · round East · dealer East──────────────┐
+//! ┌──────────hand 1 · round East (1/4) · dealer East─────────────────┐
 //! │                      west · 0 pts                       │
 //! │ south · 0 pts      ┌──┐ ┌──┐ ┌──┐        north · 0 pts │
 //! │                    │8s│ │ E│ │9m│                      │
@@ -168,7 +168,7 @@ use sikwu::hand::Seat;
 use sikwu::observation::MeldView;
 use sikwu::phase::{Outcome, Phase, PhasePublic, TurnSource};
 use sikwu::scoring::payout::Points;
-use sikwu::tile::{TileId, TileKind};
+use sikwu::tile::{Honor, TileId, TileKind};
 
 /// The minimum window width at which a game frame is coherent; below
 /// it the TUI shows the resize notice instead.
@@ -1029,6 +1029,21 @@ fn paragraph_cells(top: usize, w: usize, paras: &[String]) -> Vec<Cell> {
         .collect()
 }
 
+/// The prevailing wind's place in the full game: the East round
+/// is 1/4, the South 2/4, the West 3/4, the North 4/4 (the game
+/// runs all four winds, FR-M3). A dragon is never a prevailing
+/// wind (the match layer rejects it), so the fallback is
+/// unreachable in a live frame.
+fn wind_number(wind: Honor) -> u8 {
+    match wind {
+        Honor::East => 1,
+        Honor::South => 2,
+        Honor::West => 3,
+        Honor::North => 4,
+        _ => 0,
+    }
+}
+
 impl Repl {
     /// Draw a frame: a full-screen clear, then every element at its
     /// absolute (col, row). Line wrap is disabled, so each element
@@ -1166,18 +1181,25 @@ impl Repl {
 
     /// The frame's top border with the hand header centered (the
     /// card table and the hand-result frame share it). The header
+    /// carries the wind's place in the full game (`round East
+    /// (1/4)` — the match's progress; there is no fixed hand total,
+    /// since the dealer stays on a win and false hands replay) and
     /// degrades to its short form, then to an empty border, as the
     /// window narrows.
     fn header_border(&self, obs: &sikwu::observation::Observation, w: usize) -> Cell {
+        let wn = wind_number(obs.round_wind);
         let full = format!(
-            "hand {} · round {:?} · dealer {:?}",
+            "hand {} · round {:?} ({wn}/4) · dealer {:?}",
             self.hand_no, obs.round_wind, obs.dealer
         )
         .bold()
         .to_string();
-        let short = format!("hand {} · round {:?}", self.hand_no, obs.round_wind)
-            .bold()
-            .to_string();
+        let short = format!(
+            "hand {} · round {:?} ({wn}/4)",
+            self.hand_no, obs.round_wind
+        )
+        .bold()
+        .to_string();
         let border_w = w.saturating_sub(2);
         let header = if tiles::cells(&full) <= border_w {
             full
@@ -3922,6 +3944,29 @@ mod layout_tests {
         }
     }
 
+    /// The plain text of a styled cell (its SGR escapes stripped —
+    /// styled cells carry ANSI resets, so a styled substring check
+    /// must run on the plain form).
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut ch = s.chars().peekable();
+        while let Some(c) = ch.next() {
+            if c == '\x1b' {
+                for c2 in ch.by_ref() {
+                    if c2 == '[' {
+                        continue; // CSI introducer, not a terminator
+                    }
+                    if ('@'..='~').contains(&c2) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     /// Drive one hand headlessly to its terminal outcome (the AIs pick
     /// from `legal_commands` with the fixed-seed RNG), rendering the
     /// card table at every in-game state and asserting the layout
@@ -4211,25 +4256,6 @@ mod layout_tests {
             // East · dealer East"), so the bare marker substring
             // matches it too; the per-seat mark is the label that
             // ENDS with it (styled cells carry ANSI resets).
-            let strip_ansi = |s: &str| -> String {
-                let mut out = String::new();
-                let mut ch = s.chars().peekable();
-                while let Some(c) = ch.next() {
-                    if c == '\x1b' {
-                        for c2 in ch.by_ref() {
-                            if c2 == '[' {
-                                continue; // CSI introducer, not a terminator
-                            }
-                            if ('@'..='~').contains(&c2) {
-                                break;
-                            }
-                        }
-                    } else {
-                        out.push(c);
-                    }
-                }
-                out
-            };
             let marks = cells
                 .iter()
                 .filter(|c| strip_ansi(&c.text).trim_end().ends_with("· dealer"))
@@ -4239,5 +4265,37 @@ mod layout_tests {
                 "exactly one seat label marks the dealer (human = {seat:?})"
             );
         }
+    }
+
+    /// The header carries the wind's place in the full game —
+    /// `round East (1/4)` … `round North (4/4)` — the match's
+    /// progress (there is no fixed hand total: the dealer stays on a
+    /// win and false hands replay, so a "hand N of M" would lie). The
+    /// full header is chosen while it fits the border; the short form
+    /// keeps the progress (the dealer name drops first).
+    #[test]
+    fn header_shows_the_wind_progress() {
+        use sikwu::tile::Honor;
+        assert_eq!(wind_number(Honor::East), 1);
+        assert_eq!(wind_number(Honor::South), 2);
+        assert_eq!(wind_number(Honor::West), 3);
+        assert_eq!(wind_number(Honor::North), 4);
+        let mut repl = test_repl(Seat::East, 80, 24, Scheme::Box);
+        repl.hand_no = 5;
+        let mut wall = TileId::all();
+        repl.rng.shuffle(&mut wall);
+        let setup = repl.match_.next_setup(wall);
+        let (engine, _deal) = Engine::begin_hand(setup).expect("valid setup");
+        let obs = engine.observe(Seat::East);
+        // A fresh match is in its East round: the full header carries
+        // the progress and the dealer name.
+        let full = strip_ansi(&repl.header_border(&obs, 80).text);
+        assert!(full.contains("(1/4)"), "progress: {full:?}");
+        assert!(full.contains("dealer"), "full form: {full:?}");
+        // A narrow window degrades to the short form: the progress
+        // stays, the dealer name drops.
+        let short = strip_ansi(&repl.header_border(&obs, 30).text);
+        assert!(short.contains("(1/4)"), "progress: {short:?}");
+        assert!(!short.contains("dealer"), "short form: {short:?}");
     }
 }
