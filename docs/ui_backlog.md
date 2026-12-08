@@ -8,7 +8,7 @@ engine in `src/` stays frozen and terminal-free (the TUI is a pure
 presentation layer over the public observation; F1 is unchanged).
 
 **Status legend:** `done` = landed (see git log) · `pending` = not started.
-The 2026-12-07 implementation run — **#3 → #4+#6 → #1+#2 → #11+#12 → #17 → #5+#8 → #13** —
+The 2026-12-07 implementation run — **#3 → #4+#6 → #1+#2 → #11+#12 → #17 → #5+#8 → #13 → #10** —
 is complete; the rest stay pending.
 
 ## High value — followability
@@ -74,9 +74,13 @@ is complete; the rest stay pending.
    space). Pinned by `paste_into_folds_whitespace`.
 9. `pending` — **Numbered selection in claims.** `1`/`2`/`3` for the n-th
    selector item (today: arrow or type the full chow run).
-10. `pending` — **Dealer marker only on your seat** in the card table (the
-    header names the dealer absolutely on a relative table; the result frame
-    marks every seat — inconsistent).
+10. `done` — **Dealer marker inconsistent** (the card table marked only your
+    seat; the result frame marked every seat). The marker now rides
+    `seat_label` itself, so all four card-table labels and the result frame
+    agree; the header still names the dealer absolutely. Pinned by
+    `exactly_one_seat_label_marks_the_dealer` (every human seat; the header's
+    "dealer East" is a different string and is excluded via
+    ends-with-after-ANSI-strip).
 
 ## Robustness
 

@@ -35,10 +35,12 @@ question batch, each verdict, pause, completion — and a fresh orchestrator
 session reads it first. "Open questions" is the single register the human
 answers from.
 
-- Current task (2026-12-07, after the #5/#8 run): repl UI backlog
-  item #13 — runtime glyph-scheme toggle (owner request: "Can we
-  implement the tile/letter toggling too?"). Repl-crate-only; the
-  engine in `src/` stayed frozen.
+- Current task (2026-12-07, after the #13 run): repl UI backlog
+  item #10 — dealer-marker consistency (owner: "Let's fix the dealer
+  marker inconsistency"). Marker consolidated into `seat_label` (all four
+  card-table labels + result frame agree); pinned by
+  `exactly_one_seat_label_marks_the_dealer`. Repl-crate-only; the engine
+  in `src/` stayed frozen. Remaining: #7, #9, #14, #15, #16.
   * `T` (uppercase — lowercase `t` stays in the buffer, it starts
     `tsumo`) cycles box ↔ english mid-game. `Key::Tiles` is routed in
     `to_key`; `Repl::cycle_scheme` flips `glyphs` AND clears
@@ -2824,3 +2826,40 @@ green: build, 7 test groups, clippy 0 both feature modes, fmt, doc.
 
 - Client-side only (`examples/repl/tui.rs` + `tiles.rs` + this note);
   no engine/wire/serde changes.
+
+## Failure log (continued — 2026-12-07)
+
+- 23:48 `Context size has been exceeded` — **not this session's fault**: the rejected
+  tasks (379642/379645, slot 3) were another client's cold ~134K prompt. The unified KV
+  pool (199,680, kv_unified) was already holding ~135K (this session) + ~129K (slot 1,
+  a second pi session) of cached state, so the pool could not fit the new prompt:
+  `decode: failed to find a memory slot for batch of size 2048/1024/512` then the
+  context-exceeded error. Our own turns all completed (last one released at 138,754).
+  Diagnostic signature: `failed to find a memory slot for batch` = shared-pool
+  exhaustion under concurrent large sessions; pi's per-session 150.5K compaction trigger
+  cannot see the other sessions' footprint. Recovery: competing slots released; no
+  restart needed. Rule: two ~130K pi sessions do not fit one 200K pool at the same
+  time.
+
+## Architecture correction — the `llama-server` user unit is a ROUTER (2026-12-07)
+
+`systemctl --user cat llama-server` → pid on port 9931 = a **per-model router**:
+it spawns one worker `llama-server` per model on demand (`load: spawning server
+instance with name=... on port <N>`) and unloads idle ones
+(`unload: stopping model instance ... exited with status 0` — one instance lived
+22s). The Qwen worker (port 34039, pid 19304 at last check) loaded with
+`n_ctx_slot = 151,040, kv_unified = 'true'` — **smaller than the nominal 199,680
+window pi uses for its 150,528 compaction trigger**, because the pool is sized
+from free RAM at spawn time (17:31 load got 206,592; 18:31 load got 151,040).
+
+Consequence: pi's trigger (per-session, vs nominal window) can be *past due*
+while the live pool is already smaller than our prompt. Our last prompt was
+151,483 tokens > the 151,040 pool → the next turn risks a hard
+`Context size has been exceeded`, and even a compaction request (≈ full
+conversation) would not fit that pool. Remedy: `systemctl --user restart
+llama-server` (flushes stale slot state; the router re-spawns the model with a
+fresh pool sized from current free RAM — 111 GiB available at the time of
+writing, so expect ~200K+). Cost: model reload + ~1 min one-time prompt
+re-eval. Check the live pool after any restart:
+`curl -s localhost:<worker-port>/slots | python3 -m json.tool` (port from
+`ss -tlnp | grep llama`).

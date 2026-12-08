@@ -930,7 +930,7 @@ struct BandGeo {
 /// One card-table pass's result: the positioned cells, the height
 /// the pass served, and the middle zone's height (`t + feed_n` —
 /// the wall block's top part plus the feed's slice). The zone's
-/// height lets the pass choice in [`card_table`] prefer a pass
+/// height lets the pass choice in `card_table` prefer a pass
 /// whose zone still holds the wall block over one whose bands fit
 /// but whose zone would go dark.
 struct PassOut {
@@ -1195,6 +1195,14 @@ impl Repl {
                     .collect::<Vec<_>>()
                     .join(" "),
             );
+        }
+        // The dealer marker rides EVERY seat label — the card table
+        // and the result frame alike (backlog #10: the table used to
+        // mark only your seat while the result frame marked all
+        // seats). The header names the dealer absolutely ("dealer
+        // East"); this is the per-seat mark.
+        if obs.dealer == seat {
+            label.push_str(" · dealer");
         }
         label
     }
@@ -1932,9 +1940,6 @@ impl Repl {
         if on_turn == Some(you) {
             you_label = you_label.bold().to_string();
         }
-        if obs.dealer == you {
-            you_label.push_str(" · dealer");
-        }
         // Constrained to the clear region (the center minus the rare
         // overflow columns beside the strips), exactly like the zone
         // block and the feed — a full-window centering would spill the
@@ -2661,9 +2666,6 @@ impl Repl {
                 self.seat_label(obs, seat, Some(seat) == self.human, scores[seat.index()]);
             if is_winner {
                 label = format!("★ {label}");
-            }
-            if obs.dealer == seat {
-                label.push_str(" · dealer");
             }
             let ids = hand_of(seat);
             let hand_rows = if board {
@@ -3776,6 +3778,56 @@ mod layout_tests {
                 panic!("the deal state must fit a 44×20 window (seat {seat:?})");
             };
             assert_layout(&cells, 44, 20);
+        }
+    }
+
+    /// The dealer mark sits on exactly one seat label, no matter
+    /// which seat the human holds (backlog #10 — the table used to
+    /// mark the dealer only on the human's seat; the result frame
+    /// marked every seat, and the table now agrees with it). The
+    /// header names the dealer absolutely ("dealer East") — a
+    /// different string, not counted here.
+    #[test]
+    fn exactly_one_seat_label_marks_the_dealer() {
+        for &seat in [Seat::East, Seat::South, Seat::West, Seat::North].iter() {
+            let mut repl = test_repl(seat, 100, 30, Scheme::Box);
+            let mut wall = TileId::all();
+            repl.rng.shuffle(&mut wall);
+            repl.last_wall = wall;
+            let setup = repl.match_.next_setup(wall);
+            let (engine, _deal) = Engine::begin_hand(setup).expect("valid setup");
+            let (cells, _) = repl.card_table(&engine, 2).expect("the deal fits 100×30");
+            // The header names the dealer absolutely ("hand 1 · round
+            // East · dealer East"), so the bare marker substring
+            // matches it too; the per-seat mark is the label that
+            // ENDS with it (styled cells carry ANSI resets).
+            let strip_ansi = |s: &str| -> String {
+                let mut out = String::new();
+                let mut ch = s.chars().peekable();
+                while let Some(c) = ch.next() {
+                    if c == '\x1b' {
+                        for c2 in ch.by_ref() {
+                            if c2 == '[' {
+                                continue; // CSI introducer, not a terminator
+                            }
+                            if ('@'..='~').contains(&c2) {
+                                break;
+                            }
+                        }
+                    } else {
+                        out.push(c);
+                    }
+                }
+                out
+            };
+            let marks = cells
+                .iter()
+                .filter(|c| strip_ansi(&c.text).trim_end().ends_with("· dealer"))
+                .count();
+            assert_eq!(
+                marks, 1,
+                "exactly one seat label marks the dealer (human = {seat:?})"
+            );
         }
     }
 }

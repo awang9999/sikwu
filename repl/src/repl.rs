@@ -622,7 +622,7 @@ pub(crate) enum ParseError {
     /// A well-formed command the engine does not offer for the seat
     /// right now. For a discard the legal-set miss means the tile is
     /// not in the hand (discards are always legal), so the message is
-    /// "you don't hold X"; otherwise "you can't <phrase> right now".
+    /// "you don't hold X"; otherwise "you can't `phrase` right now".
     NotLegal {
         /// What was tried, as a phrase ("a tsumo", "that chow").
         phrase: String,
